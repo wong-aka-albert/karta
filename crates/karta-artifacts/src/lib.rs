@@ -18,7 +18,10 @@
 //!   Actix 属性宏、显式 `(method, path) =>` 分支;JS/TS Express/Fastify `.get/.post`
 //!   (+`app.use(prefix, router)`);Python FastAPI/Flask 装饰器(+`APIRouter(prefix=)`
 //!   /`include_router(prefix=)`);Go Gin 方法路由(+`Group(prefix)`);Java Spring
-//!   `@GetMapping`/`@RequestMapping`(+类级 `@RequestMapping` 前缀);
+//!   `@GetMapping`/`@RequestMapping`(+类级 `@RequestMapping` 前缀);注册与调用两侧
+//!   共用按 HTTP method 分桶的**段前缀 Trie**([`route_trie`],实现放在
+//!   `karta_core::route`):逐段匹配、重复 pattern 去重、同精度多义直接放弃,不做跨段
+//!   substring/regex 猜测;同一实现也供核心链接阶段做**跨文件**参数路由汇合;
 //! - **HTTP 客户端**:JS/TS `fetch`/`axios.*`/封装型 `this.request(...)`,Rust
 //!   `reqwest::get`/`reqwest::Client`/`.send()` 链;
 //! - **MCP 工具**:`tools/list` 注册名与分发器匹配臂的交集;
@@ -36,13 +39,16 @@ mod clients;
 mod data;
 mod embedded;
 mod events;
+pub mod manifests;
 mod mask;
 mod mcp;
 mod methods;
+pub mod module_resolver;
 mod openapi;
 mod orm;
 mod prefix;
 mod proto;
+mod route_trie;
 mod routes;
 mod sql;
 mod text;
@@ -55,7 +61,7 @@ use std::path::Path;
 use karta_core::{
     ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ExtractorRegistry, FileFragment, Graph,
     IndexCache, IndexManifest, IndexOptions, IndexResult, KartaError, Result, SourceFile,
-    build_index_cached_with_artifacts, build_index_with_artifacts,
+    build_index_cached_with_artifacts_and_manifests,
 };
 
 pub use data::DataExtractor;
@@ -150,7 +156,16 @@ pub fn build_index(
     options: &IndexOptions,
     languages: &ExtractorRegistry,
 ) -> Result<(Graph, IndexManifest)> {
-    build_index_with_artifacts(root, options, languages, &registry())
+    let provider = manifests::StaticManifestProvider::new();
+    build_index_cached_with_artifacts_and_manifests(
+        root,
+        options,
+        languages,
+        &registry(),
+        Some(&provider),
+        &IndexCache::default(),
+    )
+    .map(|result| (result.graph, result.manifest))
 }
 
 /// 增量索引入口(取消、缓存与增量口径由 core 保证),始终带上 [`registry`]。
@@ -160,5 +175,13 @@ pub fn build_index_cached(
     languages: &ExtractorRegistry,
     cache: &IndexCache,
 ) -> Result<IndexResult> {
-    build_index_cached_with_artifacts(root, options, languages, &registry(), cache)
+    let provider = manifests::StaticManifestProvider::new();
+    build_index_cached_with_artifacts_and_manifests(
+        root,
+        options,
+        languages,
+        &registry(),
+        Some(&provider),
+        cache,
+    )
 }

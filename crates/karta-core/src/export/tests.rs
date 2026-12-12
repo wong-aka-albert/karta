@@ -25,6 +25,8 @@ fn node(id: &str, label: &str, kind: NodeKind, file: &str, line: u32) -> Node {
 
 fn edge(src: &str, dst: &str, relation: Relation, file: &str, line: u32) -> Edge {
     Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: src.into(),
         dst: dst.into(),
         relation,

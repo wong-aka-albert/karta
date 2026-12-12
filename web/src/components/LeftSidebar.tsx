@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ArchNode, ArchitectureView, Relation, ViewFilters, ViewKind } from "../api/types";
-import { ALL_RELATIONS, BOUNDARY_RELATIONS, SOURCE_RELATIONS, type ViewRecipe } from "../state/recipe";
+import {
+  ALL_RELATIONS,
+  BOUNDARY_RELATIONS,
+  MANIFEST_RELATIONS,
+  SOURCE_RELATIONS,
+  type ViewRecipe,
+} from "../state/recipe";
 import { NumberFilter, TextFilter } from "./FilterFields";
 import { relationShortLabel } from "./ui";
 import {
@@ -19,8 +25,9 @@ import {
   toggleEventValue,
 } from "../views/eventsShared";
 
-/** 跨边界关系的点名说明：按钮只放关系名，悬停给出人话。 */
+/** 关系名的点名说明：按钮只放关系名，悬停给出人话。 */
 const RELATION_HINTS: Partial<Record<Relation, string>> = {
+  manifest_dep: "清单声明依赖：Cargo.toml / package.json 等静态解析出的包级依赖",
   calls_endpoint: "客户端函数调用 HTTP/RPC/MCP 端点",
   handled_by: "端点由哪个服务端 Handler 实现",
   reads_table: "函数/方法读取数据表",
@@ -537,6 +544,17 @@ export function LeftSidebar(props: Props) {
               <summary>关系类型筛选</summary>
               <div className="relation-filter">
                 {SOURCE_RELATIONS.map((relation) => (
+                  <button
+                    key={relation}
+                    className={props.filters.relations.includes(relation) ? "selected" : ""}
+                    onClick={() => toggleRelation(relation)}
+                    title={RELATION_HINTS[relation]}
+                  >{relationShortLabel(relation)}</button>
+                ))}
+              </div>
+              <div className="relation-filter" title="清单声明依赖：Cargo.toml / package.json 等静态解析出的包级依赖">
+                <span className="relation-label">清单</span>
+                {MANIFEST_RELATIONS.map((relation) => (
                   <button
                     key={relation}
                     className={props.filters.relations.includes(relation) ? "selected" : ""}

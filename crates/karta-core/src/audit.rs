@@ -218,23 +218,19 @@ pub fn audit(graph: &Graph, root: &Path, options: &AuditOptions) -> AuditReport 
         types: type_labels,
         traits: trait_labels,
     };
-    // 文件 → 它 import 了哪些文件/包(调用方 import 收缩是链接阶段用到的证据)。
-    // Java/Go 的导入指向包节点 `dir:<path>`,这里同时记下来,判定时按目录前缀匹配。
-    let mut imports: HashMap<&str, Imports<'_>> = HashMap::new();
-    for edge in graph.edges() {
-        if edge.relation != Relation::Imports {
-            continue;
-        }
-        let Some(file) = edge.file.as_deref() else {
-            continue;
-        };
-        let entry = imports.entry(file).or_default();
-        if let Some(target) = edge.dst.strip_prefix("dir:") {
-            entry.directories.push(target);
-        } else if let Some(target) = edge.dst.strip_prefix("file:") {
-            entry.files.push(target);
-        }
-    }
+    // 与链接器共用直接导入 + 有界门面重导出闭包，审计不能再只认第一层 import。
+    let mut import_sites: Vec<&str> = graph
+        .edges()
+        .iter()
+        .filter(|edge| edge.relation == Relation::Imports)
+        .filter_map(|edge| edge.file.as_deref())
+        .collect();
+    import_sites.sort_unstable();
+    import_sites.dedup();
+    let imports: HashMap<&str, crate::link::Imported<'_>> = import_sites
+        .into_iter()
+        .map(|file| (file, crate::link::imported_files(graph, file)))
+        .collect();
 
     let mut contents: HashMap<&str, Option<Vec<String>>> = HashMap::new();
     let mut budget = if options.max_edges == 0 {
@@ -515,30 +511,11 @@ fn table_matches(node: &Node, text: &str) -> bool {
 }
 
 /// 身份证据:抽取事实 → 唯一名 → 限定路径 → 导入。
-/// 一个文件导入的目标:具体文件 + 包目录。
-#[derive(Default)]
-#[cfg(feature = "fs")]
-struct Imports<'a> {
-    files: Vec<&'a str>,
-    directories: Vec<&'a str>,
-}
-
-#[cfg(feature = "fs")]
-impl Imports<'_> {
-    fn covers(&self, file: &str) -> bool {
-        self.files.contains(&file)
-            || self.directories.iter().any(|directory| {
-                file.strip_prefix(*directory)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-    }
-}
-
 #[cfg(feature = "fs")]
 fn evidence<'a>(
     graph: &Graph,
     label_counts: &LabelCounts<'a>,
-    imports: &HashMap<&'a str, Imports<'a>>,
+    imports: &HashMap<&'a str, crate::link::Imported<'a>>,
     edge: &Edge,
     lines: &[String],
 ) -> EdgeEvidence {
@@ -596,10 +573,13 @@ fn evidence<'a>(
     {
         return EdgeEvidence::Qualified;
     }
+    if local_line(edge, lines).is_some_and(|text| qualified_name(text, &dst.label)) {
+        return EdgeEvidence::Qualified;
+    }
     if let Some(file) = edge.file.as_deref() {
         if imports
             .get(file)
-            .is_some_and(|targets| targets.covers(&dst.file))
+            .is_some_and(|targets| targets.reaches(&dst.file))
         {
             return EdgeEvidence::Imported;
         }
@@ -613,6 +593,20 @@ fn evidence<'a>(
         }
     }
     EdgeEvidence::Unexplained
+}
+
+/// 调用行是否写出 `crate::name` / `receiver.name`，且名字边界完整。
+#[cfg(feature = "fs")]
+fn qualified_name(text: &str, label: &str) -> bool {
+    text.match_indices(label).any(|(index, _)| {
+        let prefix = text.get(..index).unwrap_or("");
+        let suffix = text.get(index + label.len()..).unwrap_or("");
+        (prefix.ends_with("::") || prefix.ends_with('.'))
+            && suffix
+                .chars()
+                .next()
+                .is_none_or(|ch| ch != '_' && !ch.is_alphanumeric())
+    })
 }
 
 /// 记录行本身(不扩散到 window),用于判断调用点写法。
@@ -667,6 +661,8 @@ mod tests {
             dst: dst.to_string(),
             relation: Relation::Calls,
             confidence,
+            scope: Default::default(),
+            provenance: Default::default(),
             file: Some(file.to_string()),
             line,
         }
@@ -816,6 +812,121 @@ mod tests {
     }
 
     #[test]
+    fn qualified_free_function_is_identity_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("crates/a/src")).unwrap();
+        fs::write(
+            dir.path().join("crates/a/src/lib.rs"),
+            "pub fn caller() { b::run(); }\n",
+        )
+        .unwrap();
+        let graph = Graph::from_parts(
+            vec![
+                Node::file("crates/a/src/lib.rs"),
+                Node::file("crates/b/src/lib.rs"),
+                Node::file("crates/c/src/lib.rs"),
+                node(
+                    "crates/a/src/lib.rs::caller",
+                    NodeKind::Function,
+                    "crates/a/src/lib.rs",
+                    1,
+                ),
+                node(
+                    "crates/b/src/lib.rs::run",
+                    NodeKind::Function,
+                    "crates/b/src/lib.rs",
+                    1,
+                ),
+                node(
+                    "crates/c/src/lib.rs::run",
+                    NodeKind::Function,
+                    "crates/c/src/lib.rs",
+                    1,
+                ),
+            ],
+            vec![call_edge(
+                "crates/a/src/lib.rs::caller",
+                "crates/b/src/lib.rs::run",
+                Confidence::Inferred,
+                "crates/a/src/lib.rs",
+                1,
+            )],
+        );
+        let report = audit(&graph, dir.path(), &AuditOptions::default());
+        assert_eq!(report.by_evidence.get("qualified"), Some(&1));
+        assert_eq!(report.explained, 1);
+    }
+
+    #[test]
+    fn facade_reexport_is_the_same_import_evidence_as_linking() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("crates/a/src")).unwrap();
+        fs::write(
+            dir.path().join("crates/a/src/lib.rs"),
+            "use b::run;\npub fn caller() { run(); }\n",
+        )
+        .unwrap();
+        let import = |src: &str, dst: &str, file: &str| Edge {
+            src: format!("file:{src}"),
+            dst: format!("file:{dst}"),
+            relation: Relation::Imports,
+            confidence: Confidence::Extracted,
+            file: Some(file.into()),
+            line: 1,
+            scope: crate::graph::EdgeScope::Production,
+            provenance: crate::graph::Provenance::StaticNormalized,
+        };
+        let graph = Graph::from_parts(
+            vec![
+                Node::file("crates/a/src/lib.rs"),
+                Node::file("crates/b/src/lib.rs"),
+                Node::file("crates/b/src/run.rs"),
+                Node::file("crates/c/src/run.rs"),
+                node(
+                    "crates/a/src/lib.rs::caller",
+                    NodeKind::Function,
+                    "crates/a/src/lib.rs",
+                    2,
+                ),
+                node(
+                    "crates/b/src/run.rs::run",
+                    NodeKind::Function,
+                    "crates/b/src/run.rs",
+                    1,
+                ),
+                node(
+                    "crates/c/src/run.rs::run",
+                    NodeKind::Function,
+                    "crates/c/src/run.rs",
+                    1,
+                ),
+            ],
+            vec![
+                import(
+                    "crates/a/src/lib.rs",
+                    "crates/b/src/lib.rs",
+                    "crates/a/src/lib.rs",
+                ),
+                import(
+                    "crates/b/src/lib.rs",
+                    "crates/b/src/run.rs",
+                    "crates/b/src/lib.rs",
+                ),
+                call_edge(
+                    "crates/a/src/lib.rs::caller",
+                    "crates/b/src/run.rs::run",
+                    Confidence::Inferred,
+                    "crates/a/src/lib.rs",
+                    2,
+                ),
+            ],
+        );
+        let report = audit(&graph, dir.path(), &AuditOptions::default());
+        assert_eq!(report.by_evidence.get("imported"), Some(&1));
+        assert_eq!(report.explained, 1);
+    }
+
+    #[test]
     fn missing_source_is_not_counted() {
         let dir = workspace();
         let graph = Graph::from_parts(
@@ -909,6 +1020,8 @@ mod tests {
                 node("src/model.rs::Item", NodeKind::Struct, "src/model.rs", 4),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "src/model.rs::Order".into(),
                 dst: "src/model.rs::Item".into(),
                 relation: Relation::HasField,
@@ -996,6 +1109,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "web/src/api/client.ts::load".into(),
                 dst: "endpoint:http:GET:/api/users/{param}".into(),
                 relation: Relation::CallsEndpoint,
@@ -1037,6 +1152,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "web/src/api/client.ts::load".into(),
                 dst: "endpoint:http:GET:/api/orders/{param}".into(),
                 relation: Relation::CallsEndpoint,
@@ -1078,6 +1195,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "web/src/api/client.ts::load".into(),
                 dst: "endpoint:http:GET:/api/users".into(),
                 relation: Relation::CallsEndpoint,
@@ -1106,6 +1225,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "src/repo.rs::load".into(),
                 dst: "table:users".into(),
                 relation: Relation::ReadsTable,
@@ -1146,6 +1267,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "src/repo.rs::load".into(),
                 dst: "table:users".into(),
                 relation: Relation::ReadsTable,
@@ -1218,6 +1341,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "endpoint:http:GET:/api/view/arch".into(),
                 dst: "crates/server/src/api.rs::Bridge::arch".into(),
                 relation: Relation::HandledBy,
@@ -1272,6 +1397,8 @@ mod tests {
                 ),
             ],
             vec![Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "endpoint:http:GET:/api/view/arch".into(),
                 dst: "crates/a/src/h.rs::arch".into(),
                 relation: Relation::HandledBy,

@@ -93,6 +93,69 @@ int main() { return 0; }
     );
 }
 
+/// 两种 include 形式都把**原始说明符**交给索引阶段(编译数据库才能补边),
+/// 引号形式另有相对候选兜底 —— 两条通道互不替代。
+#[test]
+fn both_include_forms_emit_raw_module_requests() {
+    let source = r#"
+#include "util.h"
+#include <engine/core.h>
+#include "./local.h"
+#include ""
+"#;
+    let fragment = fragment("src/engine/main.cpp", source);
+    let requests: Vec<(&str, &str, u32)> = fragment
+        .unresolved
+        .iter()
+        .filter(|reference| reference.relation == Relation::Imports)
+        .map(|reference| {
+            (
+                reference.src.as_str(),
+                reference.name.as_str(),
+                reference.line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        vec![
+            ("file:src/engine/main.cpp", "util.h", 2),
+            ("file:src/engine/main.cpp", "engine/core.h", 3),
+            ("file:src/engine/main.cpp", "./local.h", 4),
+        ],
+        "引号与尖括号都要发原始请求(`#include \"\"` 是无效请求): {requests:?}"
+    );
+    assert!(
+        fragment.unresolved.iter().all(|reference| {
+            reference.relation == Relation::Imports && !reference.name.is_empty()
+        }),
+        "只会留下 include 的导入请求,且都不为空: {:?}",
+        fragment.unresolved
+    );
+    // 相对候选兜底不变:引号形式仍按引用方目录展开,尖括号形式猜不到源码根。
+    for expected in [
+        "src/engine/util.h",
+        "src/engine/local.h",
+        "src/util.h",
+        "include/util.h",
+    ] {
+        assert!(
+            has_import(&fragment, &format!("file:{expected}")),
+            "缺少相对候选 {expected}: {:?}",
+            fragment.edges
+        );
+    }
+    assert!(
+        !fragment
+            .edges
+            .iter()
+            .any(|edge| edge.relation == Relation::Imports
+                && (edge.dst.contains("vector") || edge.dst.contains("core.h"))),
+        "尖括号形式不许按源码根猜: {:?}",
+        fragment.edges
+    );
+}
+
 #[test]
 fn cpp_field_templates_and_pointers_are_unwrapped() {
     let source = r#"
@@ -125,21 +188,34 @@ class Order { std::vector<Item> items; User* owner; };
 }
 
 #[test]
-fn cpp_includes() {
-    assert_eq!(
-        include_candidates("src/engine/core.cpp", "util.h"),
-        vec![
-            "src/engine/util.cc".to_string(),
-            "src/engine/util.cpp".to_string(),
-            "src/engine/util.cxx".to_string(),
-            "src/engine/util.h".to_string(),
-            "util.cc".to_string(),
-            "util.cpp".to_string(),
-            "util.cxx".to_string(),
-            "util.h".to_string(),
-        ]
+fn cpp_includes_expand_source_roots_and_implementations() {
+    let candidates = include_candidates("src/engine/core.cpp", "util.h");
+    for expected in [
+        // 引用方目录相对(原来的口径)
+        "src/engine/util.h",
+        "src/engine/util.cpp",
+        // 工作区根相对
+        "util.h",
+        "util.cpp",
+        // 逐级祖先(同源根)
+        "src/util.h",
+        "src/util.cpp",
+        // `include/` 约定
+        "include/util.h",
+        "include/util.cpp",
+    ] {
+        assert!(
+            candidates.contains(&expected.to_string()),
+            "缺少候选 {expected}: {candidates:?}"
+        );
+    }
+    assert!(
+        include_candidates("src/a.cpp", "<vector>").is_empty(),
+        "尖括号交给 system_include_fact,不走引号候选"
     );
-    assert!(include_candidates("src/a.cpp", "<vector>").is_empty());
+    let mut sorted = candidates.clone();
+    sorted.sort();
+    assert_eq!(candidates, sorted, "候选必须按字典序输出(确定性)");
 }
 
 #[test]
@@ -225,10 +301,10 @@ struct Outer { struct { int inner; } nested; };
 }
 
 #[test]
-fn system_includes_do_not_create_import_edges() {
+fn system_includes_keep_only_the_raw_specifier() {
     let source = r#"
 #include <vector>
-#include <string>
+#include <internal/core.h>
 #include "local.h"
 
 int main() { return 0; }
@@ -240,9 +316,23 @@ int main() { return 0; }
         .filter(|edge| edge.relation == Relation::Imports)
         .map(|edge| edge.dst.as_str())
         .collect();
+    // 尖括号说明符作为未解析原始事实保留，由索引期 compile_commands 搜索。
+    let requests: Vec<&str> = fragment
+        .unresolved
+        .iter()
+        .filter(|reference| reference.relation == Relation::Imports)
+        .map(|reference| reference.name.as_str())
+        .collect();
+    assert!(requests.contains(&"vector"), "{requests:?}");
+    assert!(requests.contains(&"internal/core.h"), "{requests:?}");
+    // 引号形式同样留原始说明符(编译数据库的 `-iquote`/`-I` 表才知道真实搜索根)。
+    assert!(requests.contains(&"local.h"), "{requests:?}");
+    // 但绝不按源码根展开:没有 `src/app/internal/core.h` 这类猜测。
     assert!(
-        imports.iter().all(|dst| !dst.contains("vector")),
-        "系统头不产生导入边: {imports:?}"
+        imports
+            .iter()
+            .all(|dst| !dst.contains("src/app/internal") && !dst.contains("/internal/core.cpp")),
+        "尖括号不展开源码根: {imports:?}"
     );
     assert!(has_import(&fragment, "file:src/app/local.h"), "{imports:?}");
     assert!(has_import(&fragment, "file:src/app/local.cpp"));

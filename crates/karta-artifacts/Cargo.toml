@@ -9,10 +9,20 @@ license.workspace = true
 [dependencies]
 karta-core = { path = "../karta-core" }
 serde_json = { workspace = true }
+# 静态解析 Cargo.toml / pyproject.toml(`src/manifests.rs`)。
+# 绝不进 `karta-core` 默认特性或 `karta-viz-web` 依赖树;本 crate 也不执行任何构建命令。
+toml = { workspace = true }
 # SQL DDL/迁移与源码嵌入式 SQL 的 AST 解析(Phase 2B)。
 # 只开 `std`;serde/bigdecimal/visitor/recursive-protection 等可选特性全部关闭。
 # 解析深度由 Parser 自带的 recursion limit(默认 50)兜底,不引入 stacker 依赖树。
 sqlparser = { version = "0.58", default-features = false, features = ["std"] }
+# JS/TS 索引期模块解析(`src/module_resolver.rs`)：tsconfig paths/extends/references、
+# package.json#exports 与 `.js` → `.ts` 回溯。MIT、纯 Rust；解析只经本模块实现的
+# 内存 `FileSystem`，不让 oxc 直接读 OS 文件系统。
+# 版本由根 `Cargo.toml` 的 `oxc_resolver = "11.23"` + workspace `rust-version = 1.88`
+# 共同锁定:11.24+ 要求 Rust 1.95,MSRV 感知解析会自动留在 11.23.0。不要手动升到 11.24+,
+# 除非同步抬高全仓 `rust-version`(会波及所有 crate 与 CI)。
+oxc_resolver = { workspace = true }
 
 [dev-dependencies]
 karta-rust = { path = "../karta-rust" }

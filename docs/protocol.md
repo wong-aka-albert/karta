@@ -1,6 +1,6 @@
 # karta MCP 协议
 
-> 状态：v0.1（stdio）。本文是工具契约的唯一事实源；实现改动必须同步这里。
+> 状态：v1（stdio）。本文是工具契约的唯一事实源；实现改动必须同步这里。v1 不提供历史协议适配层。
 
 ## 1. 传输与编码
 
@@ -50,7 +50,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 - 这五个工具的成功结果增加 `structuredContent`：
   `{version:1,kind,title,budget:{maxNodes:20,maxEdges:40},truncated,nodes,edges,recipe}`。
   节点只含 `id/label/kind/file/line/depth/side`，边保留关系、置信度与 `file:line`；
-- **兼容保证**：`content[0].text`、`isError` 及原有文本 JSON 字段不变；微视图是额外投影，
+- `content[0].text` 与 `structuredContent` 是当前并列输出面；微视图只消费后者，
   不返回整图。不支持 MCP Apps 的客户端可完全忽略 `structuredContent` 与 `_meta`；
 - 微视图 HTML 由 `cd web && npm run build:mcp` 重建。它只通过 postMessage 接收
   `ui/notifications/tool-result`，按钮发送 `ui/open-link` 并携带 ViewRecipe；CSP 禁止联网。
@@ -87,10 +87,10 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 
 - `core`（9 个高正交工具）：`find_symbol`、`symbol_context`、`impact`、`trace_path`、
   `code_map`、`query_contracts`、`query_tables`、`query_architecture_check`、`status`；
-- `full`：上面全量 19 个（库 API `McpServer::new` 的默认值，兼容历史客户端）。
+- `full`：上面全量 19 个（库 API `McpServer::new` 的默认值）。
 
-档位只收敛 `tools/list`；`tools/call` 在任何档位下都能调度全部 19 个工具，旧 Prompt 与
-内嵌微视图的内部调用不受影响。每个工具定义都带标准只读标记：
+档位只收敛 `tools/list`；`tools/call` 在任何档位下都能调度全部 19 个工具，
+内嵌微视图也走同一调度入口。每个工具定义都带标准只读标记：
 `annotations:{readOnlyHint:true,idempotentHint:true,destructiveHint:false,openWorldHint:false}`。
 
 ### 4.1 `find_symbol`
@@ -278,8 +278,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 ```
 
 `target` 与 `targets` 至少给一个，否则返回 `INVALID_ARGUMENT`。多目标按**并集**算：
-同一条调用点只出现一次，文件计数按节点去重。响应的 `target` 是首个目标（兼容旧
-客户端），`targets` 是全部目标。
+同一条调用点只出现一次，文件计数按节点去重。响应的 `target` 是首个目标，`targets` 是全部目标。
 
 响应：
 
@@ -527,7 +526,7 @@ src — 5 files, 30 symbols
 
 ### 4.12 `architecture`
 
-返回模块/crate 级分层拓扑（`topo_layer`、跨组聚合边、循环反馈边与孤立组）；同时传入 `src` 与 `dst` 时下钻两个模块或文件之间的精确引用证据（`contributing_links`）。
+返回物理包树或逻辑业务域树上的分层拓扑。节点带 `unit_kind`、拓扑层与 Martin 不稳定性；聚合边带 `unique_file_pairs`、`raw_ref_count`、六通道计数、来源精度与 MFAS 标记。`cycle_report=true` 时附双层 SCC 归因和极小拆环边集。同时传入 `src` 与 `dst` 时返回唯一的 Package → FilePair → CallSite 无损证据树。
 
 请求（总览模式）：
 
@@ -537,6 +536,9 @@ src — 5 files, 30 symbols
   "arguments": {
     "expanded": [],
     "hide_tests": true,
+    "include_type_only": false,
+    "tree_mode": "physical",
+    "cycle_report": true,
     "reduce": false,
     "limit": 50
   }
@@ -553,6 +555,53 @@ src — 5 files, 30 symbols
     "dst": "crates/karta-core",
     "limit": 50
   }
+}
+```
+
+总览响应摘要：
+
+```json
+{
+  "groups": [{"id":"group:crates/karta-cli","path":"crates/karta-cli","topo_layer":0,"has_cycle":false}],
+  "edges": [{
+    "src":"group:crates/karta-cli", "dst":"group:crates/karta-core",
+    "raw_ref_count":12, "unique_file_pairs":4,
+    "channel_counts":{"code":11,"type_only":0,"manifest":1,"http_rpc":0,"event":0,"shared_table":0},
+    "max_provenance":"exact_compiler", "mfas_break_recommended":false
+  }],
+  "tree_mode":"physical",
+  "metrics":{"ccd":24,"acd":2.4,"nccd":0.24},
+  "scc_attributions":[],
+  "mfas_edges":[],
+  "isolated_groups":[],
+  "truncated":false
+}
+```
+
+下钻响应（`limit` 上限 200，`src/dst` 必须成对）：
+
+```json
+{
+  "src":"crates/karta-mcp",
+  "dst":"crates/karta-core",
+  "total":1,
+  "truncated":false,
+  "packages":[{
+    "id":"crates/karta-mcp → crates/karta-core",
+    "src_package":"crates/karta-mcp",
+    "dst_package":"crates/karta-core",
+    "file_pairs":[{
+      "src_file":"crates/karta-mcp/src/tools.rs",
+      "dst_file":"crates/karta-core/src/lib.rs",
+      "callsites":[{
+        "edge_id":17,"src":"crates/karta-mcp/src/tools.rs::architecture_tool",
+        "dst":"crates/karta-core/src/lib.rs::architecture_view",
+        "relation":"calls","confidence":"INFERRED",
+        "file":"crates/karta-mcp/src/tools.rs","line":42,
+        "scope":"production","provenance":"static_normalized"
+      }]
+    }]
+  }]
 }
 ```
 
@@ -597,7 +646,7 @@ src — 5 files, 30 symbols
 - `steps.i` 从 1 连续编号；`kind` 为 `call/back_edge/revisit`。环回由活动栈判断，重复展开由全局
   expanded 集判断；`utility_stops` 是达到高入度阈值的停展节点；
 - 截断时 `truncate_reason` 为 `max_depth/max_steps/max_nodes/max_visited`；不返回整图；
-- `content[0].text` 为单行紧凑 JSON。新工具不增加 MCP Apps `structuredContent`，旧客户端字段不变。
+- `content[0].text` 为单行紧凑 JSON。本工具不增加 MCP Apps `structuredContent`。
 
 ### 4.14 `domain_model`
 
@@ -1141,17 +1190,13 @@ flowchart LR
 }
 ```
 
-## 6. 版本与兼容
+## 6. v1 协议边界
 
-- MCP 协议版本在 `initialize` 中声明；v0.1 为 `2025-06-18`；
-- 工具名稳定；新增参数只做可选；
-- 删除/改语义 = major 变更，并在本文记录迁移；
-- 图文件 `schema` 与协议版本独立；图不兼容时 `status` 报 `failed`/加载错误，
-  不返回半份结果。
-- 本批次（工具面人体工学）的迁移点：
-  - `karta mcp` 的 `--toolset` 默认是 `core`（9 个工具）。想让模型看到全量 19 个，
-    显式传 `--toolset full`；`tools/call` 不受档位限制，旧调用不会失效。
-  - 成功结果新增 `freshness` / `blindspot_warning` / `unresolved_in_file` 字段，
-    `NOT_FOUND` / `AMBIGUOUS` / `GRAPH_MISSING` 从 `isError:true` 改为 `isError:false`
-    的引导体。按 `isError` 判定"工具坏了"的客户端需要改读 `code` / `status`。
-  - `--watch` 允许不带值（默认防抖 2 秒），`--watch 5` 的老写法继续有效。
+- MCP 握手声明 `2025-06-18`，karta 工具契约以本文 v1 为准；
+- 工具名、参数和响应只使用本文当前定义，不提供历史迁移或旧字段映射；
+- 图文件 `schema` 与协议版本独立；`schema != 3` 时 `status` 报 `failed`/加载错误，
+  不返回半份结果，索引侧只能全量重建；
+- `--toolset core` 只压缩 `tools/list` 的首轮上下文，`--toolset full` 展示全部 19 个；
+  两档的 `tools/call` 使用同一当前协议；
+- 成功结果的 `freshness` / `blindspot_warning` / `unresolved_in_file` 是诚实度信息；
+  判断工具是否执行失败必须同时读 `isError` 与 `code/status`。

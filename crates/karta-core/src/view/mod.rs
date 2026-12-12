@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{Confidence, Edge, Graph, Node, Relation};
+use crate::graph::{Confidence, Edge, EdgeScope, Graph, Node, Provenance, Relation};
 
 mod arch;
 mod arch_baseline;
@@ -16,10 +16,12 @@ pub(crate) mod arch_toml;
 mod butterfly;
 mod cluster;
 mod contracts;
+pub mod cycles;
 mod data_model;
 mod domain;
 mod dsm;
 mod events;
+pub mod file_graph;
 mod flow;
 mod overlay;
 mod reflexion;
@@ -27,8 +29,9 @@ mod topology;
 mod treemap;
 
 pub use arch::{
-    ArchEdge, ArchNode, ArchNodeKind, ArchOptions, ArchitectureView, architecture_view,
-    contributing_links, contributing_links_for_endpoints,
+    ArchChannelCounts, ArchEdge, ArchMetrics, ArchNode, ArchNodeKind, ArchOptions,
+    ArchitectureView, ContributingCallSite, ContributingFilePair, ContributingOptions,
+    ContributingPackage, ContributingView, HierarchyTreeMode, architecture_view, contributing_view,
 };
 pub use arch_baseline::{
     ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ArchBaseline, BaselineDiff, BaselineEntry,
@@ -50,6 +53,11 @@ pub use contracts::{
     ContractSide, ContractSummary, ContractsView, DEFAULT_CONTRACT_LIMIT, MAX_CONTRACT_EDGES,
     MAX_CONTRACT_LIMIT, MIN_CONTRACT_LIMIT, contracts_view,
 };
+pub use cycles::{
+    COST_SCALE, ComponentCoupling, ContainerGraph, CouplingMetrics, CycleCause, MfasBreakEdge,
+    SccAttribution, WeightedEdge, attribute_sccs, cost_factor_milli, coupling_metrics, has_cycle,
+    instability, minimum_feedback_arc_set, relation_cost_factor_milli, weight_milli,
+};
 pub use data_model::{
     DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataContainer, DataModelEdge, DataModelOptions,
     DataModelSummary, DataModelView, DataPartyNode, DataPartySide, DataTableNode, MAX_DATA_EDGES,
@@ -61,13 +69,15 @@ pub use domain::{
     DomainTypeNode, domain_model_view,
 };
 pub use dsm::{
-    DSM_MAX_LIMIT, DsmCell, DsmCycleBlock, DsmGranularity, DsmItem, DsmOptions, DsmView, dsm_view,
+    DSM_MAX_LIMIT, DsmCell, DsmCycleBlock, DsmDirection, DsmGranularity, DsmItem, DsmOptions,
+    DsmSequencing, DsmView, dsm_view,
 };
 pub use events::{
     DEFAULT_EVENT_LIMIT, EventBroker, EventChannelCard, EventChannelHealth, EventContainer,
     EventEdge, EventPartyNode, EventSide, EventSummary, EventsOptions, EventsView, MAX_EVENT_EDGES,
     MAX_EVENT_LIMIT, MIN_EVENT_LIMIT, events_view,
 };
+pub use file_graph::{EdgeId, FileEdgeBucket, FileGraph, FileId};
 pub use flow::{
     EntryCandidate, EntryFlowView, EntryKind, FlowEdgeKind, FlowLane, FlowLaneGranularity,
     FlowNode, FlowOptions, FlowStep, discover_entry_points, entry_flow_view,
@@ -95,18 +105,28 @@ pub struct FilterOptions {
     pub extracted_only: bool,
     /// 允许的依赖关系；空数组表示全部非归属关系。
     pub relations: Vec<Relation>,
+    /// 是否纳入只在类型检查期存在的边。
+    pub include_type_only: bool,
+    /// 是否纳入构建脚本与开发依赖。
+    pub include_build_dev: bool,
+    /// 可选的最低来源精度；`None` 保留全部精度用于审计。
+    pub min_provenance: Option<Provenance>,
 }
 
 impl Default for FilterOptions {
     fn default() -> Self {
         Self {
-            hide_tests: false,
+            hide_tests: true,
             extracted_only: false,
+            include_type_only: false,
+            include_build_dev: false,
+            min_provenance: None,
             relations: vec![
                 Relation::Calls,
                 Relation::References,
                 Relation::HasField,
                 Relation::Imports,
+                Relation::ManifestDep,
                 Relation::Implements,
                 Relation::Inherits,
                 Relation::Uses,
@@ -132,6 +152,12 @@ impl FilterOptions {
 
     pub(crate) fn allows_edge(&self, edge: &Edge) -> bool {
         !matches!(edge.relation, Relation::Contains | Relation::Defines)
+            && (!self.hide_tests || edge.scope != EdgeScope::Test)
+            && (edge.scope != EdgeScope::TypeOnly || self.include_type_only)
+            && (edge.scope != EdgeScope::BuildDev || self.include_build_dev)
+            && self
+                .min_provenance
+                .is_none_or(|minimum| edge.provenance.cap_score() >= minimum.cap_score())
             && (!self.extracted_only || edge.confidence == Confidence::Extracted)
             && (self.relations.is_empty() || self.relations.contains(&edge.relation))
     }
@@ -411,6 +437,8 @@ pub(crate) fn canonical_graph(graph: &Graph) -> Graph {
             .then_with(|| left.file.cmp(&right.file))
             .then_with(|| left.line.cmp(&right.line))
             .then_with(|| left.confidence.cmp(&right.confidence))
+            .then_with(|| left.scope.cmp(&right.scope))
+            .then_with(|| left.provenance.cmp(&right.provenance))
     });
     Graph::from_parts(nodes, edges)
 }
@@ -422,6 +450,66 @@ pub(crate) fn label_of_group(group: &str) -> String {
         .filter(|label| !label.is_empty())
         .unwrap_or(group)
         .to_string()
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    fn scoped_edge(scope: EdgeScope, provenance: Provenance) -> Edge {
+        Edge {
+            src: "file:a.rs".into(),
+            dst: "file:b.rs".into(),
+            relation: Relation::Imports,
+            confidence: Confidence::Extracted,
+            file: Some("a.rs".into()),
+            line: 1,
+            scope,
+            provenance,
+        }
+    }
+
+    #[test]
+    fn default_filters_isolate_non_production_scopes() {
+        let filters = FilterOptions::default();
+        assert!(filters.hide_tests);
+        assert!(filters.allows_edge(&scoped_edge(
+            EdgeScope::Production,
+            Provenance::HeuristicAst
+        )));
+        for scope in [EdgeScope::Test, EdgeScope::TypeOnly, EdgeScope::BuildDev] {
+            assert!(!filters.allows_edge(&scoped_edge(scope, Provenance::HeuristicAst)));
+        }
+        let audit = FilterOptions {
+            hide_tests: false,
+            include_type_only: true,
+            include_build_dev: true,
+            ..FilterOptions::default()
+        };
+        assert!(audit.allows_edge(&scoped_edge(EdgeScope::Test, Provenance::HeuristicAst)));
+        assert!(audit.allows_edge(&scoped_edge(EdgeScope::TypeOnly, Provenance::HeuristicAst)));
+        assert!(audit.allows_edge(&scoped_edge(EdgeScope::BuildDev, Provenance::HeuristicAst)));
+    }
+
+    #[test]
+    fn provenance_threshold_uses_precision_scores() {
+        let filters = FilterOptions {
+            min_provenance: Some(Provenance::StaticNormalized),
+            ..FilterOptions::default()
+        };
+        assert!(!filters.allows_edge(&scoped_edge(
+            EdgeScope::Production,
+            Provenance::HeuristicAst
+        )));
+        assert!(filters.allows_edge(&scoped_edge(
+            EdgeScope::Production,
+            Provenance::StaticNormalized
+        )));
+        assert!(filters.allows_edge(&scoped_edge(
+            EdgeScope::Production,
+            Provenance::ExactCompiler
+        )));
+    }
 }
 
 #[cfg(test)]

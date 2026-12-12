@@ -13,7 +13,9 @@
 //!   链走到 `qualified_identifier`,把 `scope` 按 `::` 拆成作用域段、`name` 当名字;
 //! - **成员调用不猜**:receiver 类型未知(`obj.method()` / `ptr->method()`)时丢弃,
 //!   连未解析引用都不记——名字对上不等于同一个实体;
-//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_core::link`。
+//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_core::link`;
+//! - **include 的两种形式都留原始说明符**:引号形式另有「引用方目录/祖先/`include/`」
+//!   候选兜底,尖括号形式只靠 `compile_commands.json` 的搜索表(索引阶段补边)。
 
 use karta_core::{
     FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
@@ -24,7 +26,7 @@ use karta_treesitter::{
 };
 
 use crate::builtins::is_builtin;
-use crate::paths::include_candidates;
+use crate::paths::{include_candidates, include_fact};
 
 /// C/C++ 的限定路径策略(与 Go/Java/JS/Python 同为 `Standard`)。
 const POLICY: QualifierPolicy = QualifierPolicy::Standard;
@@ -274,15 +276,46 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         }
     }
 
-    /// `#include "x.h"` → 文件级导入边;`#include <x>` 跳过。
+    /// `#include "x.h"` / `#include <x>` → 原始请求(两种形式都发)。
+    ///
+    /// 原始说明符只做「去外壳」:真实搜索根(`-iquote`/`-I`/`-isystem`)只有
+    /// `compile_commands.json` 知道,单文件解析碰不到磁盘。引号形式另外给相对候选
+    /// (引用方目录 → 祖先 → `include/` 约定)兜底;编译数据库命中时两条边各自成立。
     fn visit_import(&mut self, node: TsNode<'tree>) {
         let Some(path) = node.child_by_field_name("path") else {
             return;
         };
         let line = line_of(node);
         let specifier = text_of(path, self.source);
-        for target in include_candidates(self.file, &specifier) {
-            self.builder.push_file_import(&target, line);
+        match path.kind() {
+            // 引号形式:原始请求 + 相对候选(兜底)。
+            "string_literal" => {
+                if let Some(fact) = include_fact(&specifier) {
+                    self.builder.push_unresolved(
+                        &format!("file:{}", self.file),
+                        Relation::Imports,
+                        &fact,
+                        "",
+                        line,
+                    );
+                }
+                for target in include_candidates(self.file, &specifier) {
+                    self.builder.push_file_import(&target, line);
+                }
+            }
+            // 尖括号形式:原始说明符就是全部事实,`-I`/`-isystem` 表留给索引阶段。
+            "system_lib_string" => {
+                if let Some(fact) = include_fact(&specifier) {
+                    self.builder.push_unresolved(
+                        &format!("file:{}", self.file),
+                        Relation::Imports,
+                        &fact,
+                        "",
+                        line,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 

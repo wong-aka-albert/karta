@@ -1,8 +1,9 @@
-//! 依赖结构矩阵(DSM):SCC 分块、三角化排序与稀疏单元格。
+//! 依赖结构矩阵(DSM)：SCC 分块、Lattix/AEAP/ALAP 排序与 Direct/Indirect 稀疏单元格。
+//!
+//! 默认不内联源码样本；每格保留原始 `EdgeId` 与文件对计数，详情统一走
+//! `contributing_view`，避免大矩阵的序列化体积随证据样本膨胀。
 
-use std::collections::HashSet;
-
-use crate::ordered::{OrderedMap, OrderedSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,10 +11,12 @@ use super::arch::{
     ArchNodeKind, DependencyLink, dependency_links, file_in_scope, is_pure_module_declaration,
     normalize_scope, relative_in_group, symbol_counts,
 };
+use super::cycles::{ContainerGraph, MfasBreakEdge, WeightedEdge, cost_factor_milli};
 use super::topology::Topology;
-use super::{FilterOptions, group_of, label_of_group};
-use crate::graph::{Graph, Node, NodeKind};
-use crate::query::PathEdge;
+use super::{FilterOptions, canonical_graph, group_of, label_of_group};
+use crate::graph::{EdgeScope, Graph, Node, NodeKind, Provenance};
+use crate::ordered::{OrderedMap, OrderedSet};
+use crate::view::file_graph::EdgeId;
 
 /// DSM 矩阵安全上限(稀疏单元格 + Canvas 2D 虚拟视口可流畅支撑 20,000 行/列)。
 pub const DSM_MAX_LIMIT: usize = 20_000;
@@ -22,7 +25,9 @@ pub const DSM_MAX_LIMIT: usize = 20_000;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DsmGranularity {
-    /// 顶层分组(或当前 `scope` 下的直接子模块)。
+    /// 清单包粒度（`pkg:`）。
+    Package,
+    /// 顶层分组(或当前 `scope` 下的直接子模块)，保留旧 URL 语义。
     #[default]
     Group,
     /// 目录/子模块粒度。
@@ -31,18 +36,50 @@ pub enum DsmGranularity {
     File,
 }
 
+/// 行列排序策略。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DsmSequencing {
+    /// Lattix 风格 SCC 分区 + 缩点拓扑排序。
+    #[default]
+    ComponentPartition,
+    /// AEAP：被依赖的底座尽量沉底。
+    AeapBanding,
+    /// ALAP：被依赖的底座尽量靠前。
+    AlapBanding,
+}
+
+/// 单元格方向与可达性语义。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DsmDirection {
+    /// 列项直接使用行项。
+    ColUsesRow,
+    /// 行项直接使用列项。
+    #[default]
+    RowUsesCol,
+    /// 两个方向直接或经传递闭包互相可达。
+    Mutual,
+    /// 仅经多跳传递闭包可达，没有伪造直接引用。
+    IndirectReachable,
+}
+
 /// DSM 投影选项。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DsmOptions {
     /// 降噪与关系过滤。
     pub filters: FilterOptions,
-    /// 分组、目录或文件矩阵。
+    /// 包、分组、目录或文件矩阵。
     pub granularity: DsmGranularity,
     /// 最大行列数;`0` 表示全部(受 [`DSM_MAX_LIMIT`] 封顶)。
     pub limit: usize,
-    /// 可选作用域目录前缀(如 `"src"` 或 `"src/api"`);给出时仅矩阵化该目录内部依赖。
+    /// 可选作用域目录前缀。
     pub scope: Option<String>,
+    /// Lattix/AEAP/ALAP 行列排序。
+    pub sequencing: DsmSequencing,
+    /// 是否补充传递闭包可达格。
+    pub indirect: bool,
 }
 
 impl Default for DsmOptions {
@@ -52,6 +89,8 @@ impl Default for DsmOptions {
             granularity: DsmGranularity::Group,
             limit: 0,
             scope: None,
+            sequencing: DsmSequencing::ComponentPartition,
+            indirect: false,
         }
     }
 }
@@ -59,88 +98,111 @@ impl Default for DsmOptions {
 /// 矩阵行/列共享的有序项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DsmItem {
-    /// 视图节点 ID。
     pub id: String,
-    /// 短名。
     pub label: String,
-    /// 分组、目录或文件路径。
     pub path: String,
-    /// 节点种类。
     pub kind: ArchNodeKind,
-    /// 文件与符号统计。
     pub file_count: usize,
-    /// 符号数。
     pub symbol_count: usize,
-    /// LOC 汇总。
     pub loc: u64,
-    /// SCC 编号。
     pub scc_id: Option<usize>,
-    /// 缩点拓扑层。
     pub topo_layer: usize,
-    /// 是否属于循环块。
     pub is_cycle: bool,
 }
 
 /// 稀疏矩阵单元格。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DsmCell {
     /// 起点项下标(行)。
     pub row: usize,
     /// 终点项下标(列)。
     pub column: usize,
-    /// 去重后的引用数。
+    /// 去重后的直接引用数；间接格为 0。
     pub count: usize,
     /// 是否位于循环 SCC 内。
     pub is_cycle: bool,
-    /// 是否落在右上三角;非环依赖正常应全在左下。
+    /// 是否落在右上三角;纯模块声明与间接格不算违例。
     pub in_upper_triangle: bool,
-    /// 最多 10 条精确引用证据。
-    pub sample_callsites: Vec<PathEdge>,
+    /// 方向/互依/间接可达语义。
+    pub uses_direction: DsmDirection,
+    /// 是否为 MFAS 推荐拆环格。
+    pub mfas_recommended: bool,
+    /// 不同有向文件对数。
+    pub unique_file_pairs: usize,
+    /// 直接证据的最高来源精度。
+    pub max_provenance: Provenance,
+    /// 无损下钻使用的原始边 ID；间接格为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_ids: Vec<EdgeId>,
 }
 
 /// 主对角线上的循环块,`end` 为开区间。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DsmCycleBlock {
-    /// SCC 编号。
     pub scc_id: usize,
-    /// 起始下标。
     pub start: usize,
-    /// 结束下标(不含)。
     pub end: usize,
-    /// 块内节点 ID。
     pub items: Vec<String>,
 }
 
 /// 虚拟化 DSM 所需的全部稀疏数据。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DsmView {
-    /// 三角化后的行列项。
     pub items: Vec<DsmItem>,
-    /// 非零单元格,按 row/column 排序。
     pub cells: Vec<DsmCell>,
-    /// 对角线循环块。
     pub cycle_blocks: Vec<DsmCycleBlock>,
-    /// 是否达到行列数上限。
     pub truncated: bool,
-    /// 截断前的分组/文件总数(用于诚实地写出「已显示 N / 总数」)。
     #[serde(default)]
     pub total_items: usize,
-    /// 回显归一化后的作用域目录前缀(无作用域时省略)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// 实际排序模式。
+    pub sequencing: DsmSequencing,
+    /// 是否包含传递闭包。
+    pub indirect: bool,
+    /// 供单元格角标与局部拓扑共用的拆环建议。
+    pub mfas_edges: Vec<MfasBreakEdge>,
 }
 
 #[derive(Default)]
 struct CellAccumulator {
-    seen: HashSet<PathEdge>,
-    count: usize,
-    samples: Vec<PathEdge>,
-    /// 这一格是否存在参与拓扑(非纯模块声明)的边。
-    ///
-    /// 纯 `mod x;` 边留在矩阵里是为了能看见它,但它不参与 SCC:依赖方可能因此排在
-    /// 被依赖方之后,格子落到 row < column。若拿它去判"上三角违例",就会给一条
-    /// 模块声明画红色告警 —— 那是假警报,不是设计问题。
+    seen: BTreeSet<EdgeId>,
+    file_pairs: BTreeSet<(String, String)>,
+    pair_costs: BTreeMap<(String, String), u64>,
+    max_provenance: Option<Provenance>,
     has_topology_edge: bool,
+}
+
+impl CellAccumulator {
+    fn add(&mut self, link: &DependencyLink, graph: &Graph, pure_declaration: bool) {
+        if !pure_declaration {
+            self.has_topology_edge = true;
+        }
+        if !self.seen.insert(link.edge_id) {
+            return;
+        }
+        let pair = (link.src_file.clone(), link.dst_file.clone());
+        self.file_pairs.insert(pair.clone());
+        let edge = graph.edges().get(link.edge_id as usize);
+        let scope = edge.map_or(EdgeScope::Production, |edge| edge.scope);
+        let cost = cost_factor_milli(scope, link.evidence.relation);
+        self.pair_costs
+            .entry(pair)
+            .and_modify(|current| *current = (*current).max(cost))
+            .or_insert(cost);
+        if let Some(edge) = edge {
+            self.max_provenance = Some(match self.max_provenance {
+                Some(current) if current.cap_score() >= edge.provenance.cap_score() => current,
+                _ => edge.provenance,
+            });
+        }
+    }
+
+    fn weight(&self) -> u64 {
+        self.pair_costs
+            .values()
+            .fold(0u64, |total, cost| total.saturating_add(*cost))
+    }
 }
 
 /// 一行/一列的分桶累计,`file_to_item` 与它是唯一真值来源。
@@ -155,8 +217,10 @@ struct Bucket {
     degree: usize,
 }
 
-/// 计算三角化 DSM;缩点拓扑反转后,无环 src→dst 全落在左下三角。
+/// 计算 DSM；缩点拓扑反转后，默认无环 src→dst 全落在左下三角。
 pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
+    let canonical = canonical_graph(graph);
+    let graph = &canonical;
     let filters = &options.filters;
     let scope = normalize_scope(options.scope.as_deref());
     let scope_ref = scope.as_deref();
@@ -178,8 +242,6 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
     } else {
         options.limit.clamp(1, DSM_MAX_LIMIT)
     };
-    // 截断时优先保留耦合最重的行/列:按路径字典序切前 N 会让大仓库的矩阵
-    // 只剩"文件名靠前"的那一段,看起来像项目真的没有别的依赖。
     let degree = link_degree(&links);
     let (mut buckets, file_to_item) = buckets(
         &files,
@@ -213,8 +275,6 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
         })
         .collect();
     let selected_items: OrderedSet<String> = items.iter().map(|item| item.id.clone()).collect();
-    // `adjacency` 只喂拓扑(环判定);矩阵格子另算——纯模块声明边在矩阵里照常显示,
-    // 但不参与 SCC,否则 `mod.rs` 声明一遍就能把整个目录连成一个假环。
     let mut adjacency: OrderedMap<String, OrderedSet<String>> = items
         .iter()
         .map(|item| (item.id.clone(), OrderedSet::new()))
@@ -237,28 +297,31 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
                 .or_default()
                 .insert(dst.clone());
         }
-        let accumulator = cells.entry((src.clone(), dst.clone())).or_default();
-        if !pure_declaration {
-            accumulator.has_topology_edge = true;
-        }
-        if accumulator.seen.insert(link.evidence.clone()) {
-            accumulator.count += 1;
-            accumulator.samples.push(link.evidence);
-        }
+        cells
+            .entry((src.clone(), dst.clone()))
+            .or_default()
+            .add(&link, graph, pure_declaration);
     }
 
     let topology = Topology::build(&adjacency);
+    let component_of = topology.component_of.clone();
+    let component_order: Vec<usize> = match options.sequencing {
+        DsmSequencing::AeapBanding => topology.order.clone(),
+        DsmSequencing::ComponentPartition | DsmSequencing::AlapBanding => {
+            topology.order.iter().rev().copied().collect()
+        }
+    };
     let mut ordered_ids = Vec::with_capacity(items.len());
     let mut cycle_blocks = Vec::new();
-    for component_index in topology.order.iter().rev() {
-        let Some(members) = topology.components.get(*component_index) else {
+    for component_index in component_order {
+        let Some(members) = topology.components.get(component_index) else {
             continue;
         };
         let start = ordered_ids.len();
         ordered_ids.extend(members.iter().cloned());
         if members.first().is_some_and(|id| topology.has_cycle(id)) {
             cycle_blocks.push(DsmCycleBlock {
-                scc_id: *component_index,
+                scc_id: component_index,
                 start,
                 end: ordered_ids.len(),
                 items: members.clone(),
@@ -278,33 +341,120 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
         .map(|(index, id)| (id.clone(), index))
         .collect();
     for item in &mut items {
-        item.scc_id = topology.component(&item.id);
+        item.scc_id = component_of.get(&item.id).copied();
         item.topo_layer = topology.layer(&item.id);
         item.is_cycle = topology.has_cycle(&item.id);
     }
     items.sort_by_key(|item| positions.get(&item.id).copied().unwrap_or(usize::MAX));
 
-    // 大矩阵逐格只留少量样本:计数与环标记精度不变,JSON 体积与首屏可交互性显著改善。
-    let sample_cap = if items.len() > 1_000 { 3 } else { 10 };
+    let weighted_edges: Vec<WeightedEdge> = cells
+        .iter()
+        .map(|((src, dst), accumulator)| {
+            WeightedEdge::new(
+                src.clone(),
+                dst.clone(),
+                u32::try_from(accumulator.file_pairs.len()).unwrap_or(u32::MAX),
+                accumulator.weight(),
+            )
+        })
+        .collect();
+    let container_graph = ContainerGraph::new(ordered_ids.iter().cloned(), weighted_edges);
+    let mfas_edges = container_graph.minimum_feedback_arc_set();
+
     let mut sparse_cells: Vec<DsmCell> = cells
         .into_iter()
-        .filter_map(|((src, dst), mut accumulator)| {
+        .filter_map(|((src, dst), accumulator)| {
             let row = positions.get(&src).copied()?;
             let column = positions.get(&dst).copied()?;
-            accumulator.samples.sort_by(super::arch::compare_evidence);
-            accumulator.samples.dedup();
-            accumulator.samples.truncate(sample_cap);
+            let count = accumulator.seen.len();
+            let mfas_recommended = mfas_edges
+                .binary_search_by(|candidate| {
+                    (candidate.src.as_str(), candidate.dst.as_str())
+                        .cmp(&(src.as_str(), dst.as_str()))
+                })
+                .is_ok();
             Some(DsmCell {
                 row,
                 column,
-                count: accumulator.count,
+                count,
                 is_cycle: topology.is_feedback_cycle(&src, &dst),
-                // 纯模块声明边不参与拓扑,它的行列先后没有语义,不能算违例。
                 in_upper_triangle: row < column && accumulator.has_topology_edge,
-                sample_callsites: accumulator.samples,
+                uses_direction: DsmDirection::RowUsesCol,
+                mfas_recommended,
+                unique_file_pairs: accumulator.file_pairs.len(),
+                max_provenance: accumulator.max_provenance.unwrap_or_default(),
+                evidence_ids: accumulator.seen.into_iter().collect(),
             })
         })
         .collect();
+
+    let reachable = if options.indirect {
+        transitive_reachability(&ordered_ids, &adjacency)
+    } else {
+        BTreeMap::new()
+    };
+    if options.indirect {
+        let direct: BTreeSet<(usize, usize)> = sparse_cells
+            .iter()
+            .map(|cell| (cell.row, cell.column))
+            .collect();
+        for src in &ordered_ids {
+            for dst in &ordered_ids {
+                if src == dst || !reachable.get(src).is_some_and(|seen| seen.contains(dst)) {
+                    continue;
+                }
+                let (Some(&row), Some(&column)) = (positions.get(src), positions.get(dst)) else {
+                    continue;
+                };
+                if direct.contains(&(row, column)) {
+                    continue;
+                }
+                let same_component = component_of.get(src) == component_of.get(dst);
+                sparse_cells.push(DsmCell {
+                    row,
+                    column,
+                    count: 0,
+                    is_cycle: same_component && topology.has_cycle(src),
+                    in_upper_triangle: false,
+                    uses_direction: DsmDirection::IndirectReachable,
+                    mfas_recommended: false,
+                    unique_file_pairs: 0,
+                    max_provenance: Provenance::StaticNormalized,
+                    evidence_ids: Vec::new(),
+                });
+            }
+        }
+        let positions_to_id: BTreeMap<usize, &String> = positions
+            .iter()
+            .map(|(id, position)| (*position, id))
+            .collect();
+        for cell in &mut sparse_cells {
+            let (Some(src), Some(dst)) = (
+                positions_to_id.get(&cell.row),
+                positions_to_id.get(&cell.column),
+            ) else {
+                continue;
+            };
+            if reachable.get(*src).is_some_and(|seen| seen.contains(*dst))
+                && reachable.get(*dst).is_some_and(|seen| seen.contains(*src))
+            {
+                cell.uses_direction = DsmDirection::Mutual;
+            }
+        }
+    }
+    // Direct 模式下互依也明确标出，保持与 Indirect 模式一致的方向语义。
+    let direct_positions: BTreeSet<(usize, usize)> = sparse_cells
+        .iter()
+        .filter(|cell| cell.uses_direction != DsmDirection::IndirectReachable)
+        .map(|cell| (cell.row, cell.column))
+        .collect();
+    for cell in &mut sparse_cells {
+        if cell.uses_direction != DsmDirection::IndirectReachable
+            && direct_positions.contains(&(cell.column, cell.row))
+        {
+            cell.uses_direction = DsmDirection::Mutual;
+        }
+    }
     sparse_cells.sort_by(|left, right| {
         left.row
             .cmp(&right.row)
@@ -317,10 +467,32 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
         truncated,
         total_items,
         scope,
+        sequencing: options.sequencing,
+        indirect: options.indirect,
+        mfas_edges,
     }
 }
 
-/// 文件参与的去重引用条数(出边 + 入边);仅用于稳定排序,不进入序列化结果。
+fn transitive_reachability(
+    ids: &[String],
+    adjacency: &OrderedMap<String, OrderedSet<String>>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut result = BTreeMap::new();
+    for id in ids {
+        let mut seen = BTreeSet::new();
+        let mut queue = VecDeque::from([id.clone()]);
+        while let Some(current) = queue.pop_front() {
+            for next in adjacency.get(&current).into_iter().flatten() {
+                if seen.insert(next.clone()) {
+                    queue.push_back(next.clone());
+                }
+            }
+        }
+        result.insert(id.clone(), seen);
+    }
+    result
+}
+
 fn link_degree(links: &[DependencyLink]) -> OrderedMap<String, usize> {
     let mut degree: OrderedMap<String, usize> = OrderedMap::new();
     for link in links {
@@ -330,7 +502,6 @@ fn link_degree(links: &[DependencyLink]) -> OrderedMap<String, usize> {
     degree
 }
 
-/// 按粒度(与作用域)把文件分桶;返回分桶累计与「文件 → 行/列 ID」映射。
 fn buckets(
     files: &[Node],
     symbol_counts: &OrderedMap<String, usize>,
@@ -361,12 +532,6 @@ fn buckets(
     (by_id.into_values().collect(), file_to_item)
 }
 
-/// 单个文件落到哪一行/列。
-///
-/// - `File` 粒度无论是否有作用域均直接展开为文件项;
-/// - `Group`/`Directory` 在有作用域时:作用域直接下一级子目录成 `dir:{scope}/{child}`,
-///   作用域直属文件成 `file:` 项;
-/// - 无作用域时:`Group` 按 [`group_of`] 分桶,`Directory` 按直接父目录分桶。
 fn bucket_of(
     file: &Node,
     granularity: DsmGranularity,
@@ -379,6 +544,15 @@ fn bucket_of(
             ArchNodeKind::File,
             path.to_string(),
             file.label.clone(),
+        );
+    }
+    if granularity == DsmGranularity::Package && scope.is_none() {
+        let group = group_of(path);
+        return (
+            format!("pkg:{group}"),
+            ArchNodeKind::Group,
+            group.clone(),
+            label_of_group(&group),
         );
     }
     if let Some(scope) = scope {
@@ -402,7 +576,7 @@ fn bucket_of(
         };
     }
     match granularity {
-        DsmGranularity::Group => {
+        DsmGranularity::Package | DsmGranularity::Group => {
             let group = group_of(path);
             (
                 format!("group:{group}"),
@@ -429,11 +603,111 @@ fn bucket_of(
     }
 }
 
-/// 路径最后一段;`(root)` 之类没有分隔符的路径原样返回。
 fn last_segment(path: &str) -> String {
     path.rsplit('/')
         .next()
         .filter(|segment| !segment.is_empty())
         .unwrap_or(path)
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{Confidence, Edge, Node, Relation};
+
+    fn graph_with_cycle() -> Graph {
+        let nodes = vec![Node::file("a.ts"), Node::file("b.ts"), Node::file("c.ts")];
+        let edges = [("a.ts", "b.ts"), ("b.ts", "c.ts"), ("c.ts", "a.ts")]
+            .into_iter()
+            .map(|(src, dst)| Edge {
+                src: format!("file:{src}"),
+                dst: format!("file:{dst}"),
+                relation: Relation::Imports,
+                confidence: Confidence::Extracted,
+                file: Some(src.into()),
+                line: 1,
+                scope: EdgeScope::Production,
+                provenance: Provenance::StaticNormalized,
+            })
+            .collect();
+        Graph::from_parts(nodes, edges)
+    }
+
+    #[test]
+    fn indirect_cells_mark_mutual_without_fake_evidence() {
+        let view = dsm_view(
+            &graph_with_cycle(),
+            &DsmOptions {
+                granularity: DsmGranularity::File,
+                indirect: true,
+                ..DsmOptions::default()
+            },
+        );
+        assert!(view.cells.len() >= 6);
+        assert!(
+            view.cells
+                .iter()
+                .all(|cell| cell.uses_direction == DsmDirection::Mutual)
+        );
+        assert!(
+            view.cells
+                .iter()
+                .filter(|cell| cell.count == 0)
+                .all(|cell| cell.evidence_ids.is_empty())
+        );
+    }
+
+    #[test]
+    fn direct_cells_expose_edge_ids_and_mfas() {
+        let view = dsm_view(
+            &graph_with_cycle(),
+            &DsmOptions {
+                granularity: DsmGranularity::File,
+                ..DsmOptions::default()
+            },
+        );
+        assert!(view.cells.iter().all(|cell| !cell.evidence_ids.is_empty()));
+        assert!(view.cells.iter().any(|cell| cell.mfas_recommended));
+    }
+
+    #[test]
+    fn aeap_sinks_dependencies_to_bottom_and_alap_to_front() {
+        let graph = Graph::from_parts(
+            vec![Node::file("a.ts"), Node::file("b.ts")],
+            vec![Edge {
+                src: "file:a.ts".into(),
+                dst: "file:b.ts".into(),
+                relation: Relation::Imports,
+                confidence: Confidence::Extracted,
+                file: Some("a.ts".into()),
+                line: 1,
+                scope: EdgeScope::Production,
+                provenance: Provenance::StaticNormalized,
+            }],
+        );
+        for (sequencing, sink_after_source) in [
+            (DsmSequencing::AeapBanding, true),
+            (DsmSequencing::AlapBanding, false),
+        ] {
+            let view = dsm_view(
+                &graph,
+                &DsmOptions {
+                    granularity: DsmGranularity::File,
+                    sequencing,
+                    ..DsmOptions::default()
+                },
+            );
+            let position = |id: &str| {
+                view.items
+                    .iter()
+                    .position(|item| item.id == id)
+                    .expect("矩阵项")
+            };
+            assert_eq!(
+                position("file:b.ts") > position("file:a.ts"),
+                sink_after_source
+            );
+        }
+    }
 }

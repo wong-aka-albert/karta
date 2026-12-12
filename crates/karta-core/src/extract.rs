@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::graph::{Confidence, Edge, Node, NodeId, NodeKind, Relation};
+use crate::graph::{Confidence, Edge, EdgeScope, Node, NodeId, NodeKind, Provenance, Relation};
 
 /// 支持/预留的语言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,6 +221,12 @@ pub struct UnresolvedRef {
     pub file: String,
     /// 引用发生行(1 基)。
     pub line: u32,
+    /// 生产、测试、类型或构建期使用场景。
+    #[serde(default)]
+    pub scope: EdgeScope,
+    /// 静态解析来源与精度。
+    #[serde(default)]
+    pub provenance: Provenance,
 }
 
 impl UnresolvedRef {
@@ -233,8 +239,23 @@ impl UnresolvedRef {
             confidence: Confidence::Inferred,
             file: Some(self.file.clone()),
             line: self.line,
+            scope: self.scope,
+            provenance: self.provenance,
         }
     }
+}
+
+/// 索引期解析器命中的一个本地模块目标。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ModuleResolution {
+    /// 引用方文件节点 ID（`file:<path>`）。
+    pub importer: String,
+    /// 原始模块说明符。
+    pub specifier: String,
+    /// 工作区相对目标文件或目录（目录以 `/` 结尾；工作区根包是 `./`，落成 `dir:.`）。
+    pub target: String,
+    /// 编译数据库为 `exact_compiler`，静态模块规则为 `static_normalized`。
+    pub provenance: Provenance,
 }
 
 /// 语言解析器。
@@ -308,6 +329,54 @@ pub const UNRESOLVED_EVENT_SIGNATURE: &str = "unresolved_event";
 
 /// 路径参数归一后的占位段。
 const CANONICAL_PARAM_SEGMENT: &str = "{param}";
+
+/// 工程清单文件的独立白名单。
+///
+/// 清单只交给索引期 `ManifestProvider`，绝不放入通用 OpenAPI/JSON 制品扫描。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestFileKind {
+    /// Rust Cargo 清单。
+    CargoToml,
+    /// JS/TS 包清单。
+    PackageJson,
+    /// Go 工作区或模块清单。
+    GoWork,
+    GoMod,
+    /// Java Maven/Gradle 清单。
+    PomXml,
+    SettingsGradle,
+    /// Python 项目清单。
+    PyprojectToml,
+    /// TS 路径解析上下文。
+    TsconfigJson,
+    /// C/C++ 编译数据库。
+    CompileCommandsJson,
+}
+
+impl ManifestFileKind {
+    /// 仅按文件名识别，大小写不敏感；`package-lock.json` 等不会被认领。
+    pub fn from_path(path: &str) -> Option<Self> {
+        let name = path
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "cargo.toml" => Some(Self::CargoToml),
+            "package.json" => Some(Self::PackageJson),
+            "go.work" => Some(Self::GoWork),
+            "go.mod" => Some(Self::GoMod),
+            "pom.xml" => Some(Self::PomXml),
+            "settings.gradle" | "settings.gradle.kts" => Some(Self::SettingsGradle),
+            "pyproject.toml" => Some(Self::PyprojectToml),
+            "tsconfig.json" => Some(Self::TsconfigJson),
+            "compile_commands.json" => Some(Self::CompileCommandsJson),
+            _ => None,
+        }
+    }
+}
 
 /// 非 AST 制品文件的种类。
 ///
@@ -611,6 +680,19 @@ pub fn http_endpoint_id(method: &str, raw_path: &str) -> Option<String> {
     let method = normalize_http_method(method)?;
     let path = canonical_http_path(raw_path)?;
     Some(format!("{ENDPOINT_ID_PREFIX}http:{method}:{path}"))
+}
+
+/// 拆解 HTTP 端点 ID:`endpoint:http:GET:/users/{param}` → (`GET`, `/users/{param}`)。
+///
+/// 方法与路径都按本模块的规范口径重新归一:外部导入图里的 ID 若写成 `get`、带尾斜杠
+/// 或重复斜杠,也能与本仓定义落进同一个 method 桶和同一段序列(段匹配用它查全仓路由)。
+/// 非 HTTP 端点(`endpoint:rpc:*`/`endpoint:mcp:*`)或读不全时返回 `None`。
+pub fn http_endpoint_parts(id: &str) -> Option<(String, String)> {
+    let rest = id.strip_prefix(ENDPOINT_ID_PREFIX)?.strip_prefix("http:")?;
+    let (method, path) = rest.split_once(':')?;
+    let method = normalize_http_method(method)?;
+    let path = canonical_http_path(path)?;
+    Some((method, path))
 }
 
 /// 规范化 RPC 端点 ID:`endpoint:rpc:<Package.Service/Method>`。
@@ -1027,6 +1109,25 @@ mod tests {
             None,
             "没有稳定前缀的路径不猜"
         );
+        // 端点 ID 拆解:方法与路径都归一到同一套口径,段匹配据此分桶。
+        assert_eq!(
+            http_endpoint_parts("endpoint:http:GET:/api/view/arch/{param}"),
+            Some(("GET".to_string(), "/api/view/arch/{param}".to_string()))
+        );
+        assert_eq!(
+            http_endpoint_parts("endpoint:http:post:/api//view/arch/"),
+            Some(("POST".to_string(), "/api/view/arch".to_string())),
+            "外部图的非规范写法也要落到同一个 method 桶"
+        );
+        for raw in [
+            "endpoint:rpc:karta.v1.Graph/FindSymbol",
+            "endpoint:mcp:query_contracts",
+            "endpoint:http:",
+            "endpoint:http:GET",
+            "table:users",
+        ] {
+            assert_eq!(http_endpoint_parts(raw), None, "raw={raw}");
+        }
 
         let rpc = rpc_endpoint_id("karta.v1.Graph", "FindSymbol").expect("规范 RPC 端点");
         assert_eq!(rpc, "endpoint:rpc:karta.v1.Graph/FindSymbol");
@@ -1229,6 +1330,8 @@ mod tests {
                         language: None,
                     });
                     fragment.edges.push(Edge {
+                        scope: Default::default(),
+                        provenance: Default::default(),
                         src: format!("file:{path}"),
                         dst: id,
                         relation: Relation::Contains,
@@ -1315,6 +1418,8 @@ mod tests {
             language: None,
         };
         let read_edge = Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "src/a.rs::run".into(),
             dst: "table:users".into(),
             relation: Relation::ReadsTable,
@@ -1323,6 +1428,8 @@ mod tests {
             line: 4,
         };
         let reference = UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "src/a.rs::run".into(),
             relation: Relation::WritesTable,
             name: "table:orders".into(),

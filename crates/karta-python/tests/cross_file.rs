@@ -230,6 +230,8 @@ fn linker_resolves_python_reference_by_name() {
             symbol("pkg/util.py::helper", "pkg/util.py"),
         ],
         vec![karta_core::Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:pkg/app.py".into(),
             dst: "file:pkg/util.py".into(),
             relation: Relation::Imports,
@@ -310,4 +312,84 @@ fn cache_of(result: &IndexResult, dir: &std::path::Path) -> IndexCache {
         manifest: Some(result.manifest.clone()),
         warnings: Vec::new(),
     }
+}
+
+/// `__init__.py` 的重导出事实:门面文件到被重导出模块的导入边,以及
+/// `from pkg import Thing` 到包门面的导入边(跨文件传播由链接阶段做)。
+#[test]
+fn init_reexport_facts_are_recorded() {
+    let (graph, _) = index(&[
+        (
+            "pkg/__init__.py",
+            "from .core import Thing\nfrom . import util\n",
+        ),
+        ("pkg/core.py", "class Thing:\n    pass\n"),
+        ("pkg/util.py", "def helper():\n    return 1\n"),
+        (
+            "pkg/app.py",
+            "from pkg import Thing\n\n\ndef run():\n    pass\n",
+        ),
+    ]);
+    assert!(
+        targets(&graph, "file:pkg/__init__.py", Relation::Imports)
+            .contains(&"file:pkg/core.py".into()),
+        "重导出要落成包门面 → 被重导出模块的导入边"
+    );
+    assert!(
+        targets(&graph, "file:pkg/__init__.py", Relation::Imports)
+            .contains(&"file:pkg/util.py".into())
+    );
+    assert!(
+        targets(&graph, "file:pkg/app.py", Relation::Imports)
+            .contains(&"file:pkg/__init__.py".into()),
+        "`from pkg import Thing` 要连到包门面(后续再导出传播的输入事实)"
+    );
+}
+
+/// 包内相对导入(`.` / `..`)+ 模块别名:`util.helper()` 要落到 `pkg/util.py`。
+#[test]
+fn relative_import_and_module_alias_resolve_calls() {
+    let (graph, _) = index(&[
+        ("pkg/util.py", "def helper():\n    return 1\n"),
+        (
+            "pkg/sub/app.py",
+            "from .. import util\nfrom . import local\n\n\ndef run():\n    util.helper()\n    local.helper()\n",
+        ),
+        ("pkg/sub/local.py", "def helper():\n    return 2\n"),
+    ]);
+    assert!(
+        targets(&graph, "file:pkg/sub/app.py", Relation::Imports)
+            .contains(&"file:pkg/util.py".into()),
+        "`from .. import util` 要落到上一级包的模块"
+    );
+    assert!(
+        targets(&graph, "file:pkg/sub/app.py", Relation::Imports)
+            .contains(&"file:pkg/sub/local.py".into()),
+        "`from . import local` 要落到同级模块"
+    );
+    assert_eq!(
+        targets(&graph, "pkg/sub/app.py::run", Relation::Calls),
+        ["pkg/sub/local.py::helper", "pkg/util.py::helper"],
+        "模块别名收窄后两条调用都要落边"
+    );
+}
+
+/// L3 局部构造赋值的跨文件推导:`svc = UserService()` + `svc.save()`。
+#[test]
+fn local_constructor_inference_resolves_cross_file_method() {
+    let (graph, _) = index(&[
+        (
+            "pkg/services.py",
+            "class UserService:\n    def save(self):\n        return 1\n",
+        ),
+        (
+            "pkg/app.py",
+            "from pkg.services import UserService\n\n\ndef run():\n    svc = UserService()\n    return svc.save()\n",
+        ),
+    ]);
+    assert_eq!(
+        targets(&graph, "pkg/app.py::run", Relation::Calls),
+        ["pkg/services.py::UserService::save"],
+        "构造赋值的 receiver 类型要能跨文件收窄"
+    );
 }

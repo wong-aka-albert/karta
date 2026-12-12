@@ -1,0 +1,243 @@
+import { describe, expect, it } from "vitest";
+import type { DataModelParams, DataModelView, ExportParams, ReflexionParams } from "../api/types";
+import type { GraphProjection, GraphProjectionMethod } from "../api/graphProtocol";
+import { dataModelOptions, reflexionOptions } from "../api/client";
+import { applyProjection, type WasmEngine } from "./wasmProjection";
+
+/** `VizEngine` 的 18 个投影方法（wasm-bindgen 导出名）。 */
+const METHODS: readonly GraphProjectionMethod[] = [
+  "status",
+  "search",
+  "arch",
+  "flow",
+  "domain",
+  "contributing",
+  "butterfly",
+  "path",
+  "dsm",
+  "treemap",
+  "contracts",
+  "data_model",
+  "cluster",
+  "reflexion",
+  "events",
+  "export_diagram",
+  "audit",
+  "impact",
+];
+
+interface RecordedCall {
+  method: string;
+  args: unknown[];
+}
+
+/**
+ * 记录型假引擎：只实现 18 个方法名，返回值里带回方法名，
+ * 这样「分发到哪个方法」可以在断言里直接看出来（名字写错会 TypeError，而不是静默通过）。
+ */
+function recordingEngine(
+  calls: RecordedCall[],
+  overrides: Record<string, (...args: unknown[]) => string> = {},
+): WasmEngine {
+  const engine: Record<string, (...args: unknown[]) => string> = {};
+  const record = (method: string, run: (...args: unknown[]) => string) =>
+    (...args: unknown[]): string => {
+      calls.push({ method, args });
+      return run(...args);
+    };
+  for (const method of METHODS) {
+    engine[method] = record(method, () => JSON.stringify({ engine: method }));
+  }
+  for (const [method, run] of Object.entries(overrides)) {
+    engine[method] = record(method, run);
+  }
+  return engine as unknown as WasmEngine;
+}
+
+/** 每个方法一条最小请求；覆盖表若漏了一个方法，第一个用例会直接失败。 */
+const PROJECTIONS: readonly GraphProjection[] = [
+  { method: "status" },
+  { method: "search", query: "orders", kind: null, limit: 20 },
+  { method: "arch", options: "{\"scope\":null}" },
+  { method: "flow", entry: null, options: "{}" },
+  { method: "domain", options: "{}" },
+  { method: "contributing", src: "a", dst: "b", options: "{}" },
+  { method: "butterfly", target: "src/lib.rs::run", options: "{}" },
+  { method: "path", from: "a", to: "b", depth: 4, limit: 50, relations: "[\"calls\"]" },
+  { method: "dsm", options: "{}" },
+  { method: "treemap", options: "{}" },
+  { method: "contracts", options: "{}" },
+  { method: "data_model", options: "{}" },
+  { method: "cluster", options: "{}" },
+  { method: "reflexion", spec: "{\"version\":1}", options: "{}" },
+  { method: "events", options: "{}" },
+  { method: "export_diagram", request: "{\"view\":\"events\"}" },
+  { method: "audit" },
+  { method: "impact", targets: "[\"src/lib.rs::run\"]", depth: 3, limit: 50 },
+];
+
+describe("Worker 侧投影分发", () => {
+  it("18 个投影方法逐个路由到同名 wasm-bindgen 导出，且只调用一次", () => {
+    expect(PROJECTIONS.map((projection) => projection.method).sort()).toEqual([...METHODS].sort());
+    for (const projection of PROJECTIONS) {
+      const calls: RecordedCall[] = [];
+      const engine = recordingEngine(calls);
+      const json = applyProjection(engine, projection);
+      expect(JSON.parse(json)).toEqual({ engine: projection.method });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.method).toBe(projection.method);
+    }
+  });
+
+  it("位置参数与 wasm-bindgen 签名逐字对齐（null 还原成 undefined）", () => {
+    const expected: Record<string, unknown[]> = {
+      status: [],
+      search: ["orders", undefined, 20],
+      arch: ["{\"scope\":null}"],
+      flow: [undefined, "{}"],
+      domain: ["{}"],
+      contributing: ["a", "b", "{}"],
+      butterfly: ["src/lib.rs::run", "{}"],
+      path: ["a", "b", 4, 50, "[\"calls\"]"],
+      dsm: ["{}"],
+      treemap: ["{}"],
+      contracts: ["{}"],
+      data_model: ["{}"],
+      cluster: ["{}"],
+      reflexion: ["{\"version\":1}", "{}"],
+      events: ["{}"],
+      export_diagram: ["{\"view\":\"events\"}"],
+      audit: [],
+      impact: ["[\"src/lib.rs::run\"]", 3, 50],
+    };
+    for (const projection of PROJECTIONS) {
+      const calls: RecordedCall[] = [];
+      applyProjection(recordingEngine(calls), projection);
+      expect(calls[0]?.args).toEqual(expected[projection.method]);
+    }
+  });
+
+  it("snake_case 导出名不能被写成驼峰：data_model / export_diagram", () => {
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls);
+    applyProjection(engine, { method: "data_model", options: "{}" });
+    applyProjection(engine, { method: "export_diagram", request: "{}" });
+    expect(calls.map((call) => call.method)).toEqual(["data_model", "export_diagram"]);
+    // 假引擎只挂了 snake_case 键：驼峰调用会是 TypeError。
+    expect(() => (engine as unknown as { dataModel(): string }).dataModel()).toThrow(TypeError);
+  });
+
+  it("data_model 的 options 结构与 core DataModelOptions 一致，返回值原样透传", () => {
+    const payload: DataModelView = {
+      mode: "erd",
+      erd_hops: 2,
+      summary: {
+        total_tables: 0,
+        shared_write_count: 0,
+        implicit_count: 0,
+        single_owner_count: 0,
+        read_only_count: 0,
+        foreign_key_count: 0,
+      },
+      containers: [],
+      tables: [],
+      parties: [],
+      edges: [],
+      truncated: false,
+      total_count: 0,
+      hints: ["焦点表 table:ghosts 不在索引里;当前图共有 0 张表。"],
+    };
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls, { data_model: () => JSON.stringify(payload) });
+    const source: DataModelParams = {
+      hide_tests: true,
+      extracted_only: false,
+      relations: ["reads_table", "writes_table", "foreign_key"],
+      mode: "erd",
+      focus_table: "table:ghosts",
+      scope: null,
+      shared_writes_only: false,
+      erd_hops: 2,
+      limit: 40,
+    };
+    const json = applyProjection(engine, {
+      method: "data_model",
+      options: JSON.stringify(dataModelOptions(source)),
+    });
+    expect(JSON.parse(json)).toEqual(payload);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0]!.args[0] as string)).toEqual(dataModelOptions(source));
+    // 参数结构逐字段对齐 core：不夹带 Bridge 的扁平字段。
+    expect(Object.keys(JSON.parse(calls[0]!.args[0] as string) as object).sort()).toEqual([
+      "erd_hops",
+      "filters",
+      "focus_table",
+      "limit",
+      "mode",
+      "scope",
+      "shared_writes_only",
+    ]);
+  });
+
+  it("export_diagram 把 ExportParams 原样交给引擎并原样透传文档", () => {
+    const document = {
+      content: [
+        "// karta export · view=events format=mermaid",
+        "flowchart LR",
+        "",
+      ].join("\n"),
+      format: "mermaid",
+      view: "events",
+      truncated: false,
+      node_count: 2,
+      edge_count: 1,
+      hints: [],
+    };
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls, { export_diagram: () => JSON.stringify(document) });
+    const params: ExportParams = { view: "events", format: "mermaid", focus: "src/a.rs::send" };
+    const json = applyProjection(engine, { method: "export_diagram", request: JSON.stringify(params) });
+    expect(JSON.parse(json)).toEqual(document);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0]!.args[0] as string)).toEqual(params);
+  });
+
+  it("引擎抛错原样冒泡（错误序列化由 worker handler 负责，这里不吞）", () => {
+    const engine = recordingEngine([], {
+      export_diagram() {
+        throw new Error("逻辑反射导出需要 karta.arch.toml");
+      },
+    });
+    expect(() => applyProjection(engine, { method: "export_diagram", request: "{\"format\":\"mermaid\"}" }))
+      .toThrow(/arch\.toml/);
+  });
+
+  it("reflexion 的 ArchSpec JSON 与 ReflexionOptions 分别作为第一/第二参数", () => {
+    const params: ReflexionParams = {
+      hide_tests: true,
+      extracted_only: false,
+      relations: ["imports", "calls"],
+      scope: "core",
+      violations_only: true,
+      limit: 120,
+    };
+    const spec = JSON.stringify({ version: 1, mode: "allowlist", modules: [], allow: [], forbid: [] });
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls);
+    applyProjection(engine, {
+      method: "reflexion",
+      spec,
+      options: JSON.stringify(reflexionOptions(params)),
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args[0]).toBe(spec);
+    expect(JSON.parse(calls[0]!.args[1] as string)).toEqual(reflexionOptions(params));
+    // 选项结构逐字段对齐 core ReflexionOptions。
+    expect(Object.keys(JSON.parse(calls[0]!.args[1] as string) as object).sort()).toEqual([
+      "filters",
+      "limit",
+      "scope",
+      "violations_only",
+    ]);
+  });
+});

@@ -9,15 +9,14 @@
 use std::fs;
 
 use karta_core::{
-    Confidence, ExtractorRegistry, Graph, IndexCache, IndexOptions, IndexResult, Relation,
-    build_index_cached,
+    Confidence, EdgeScope, ExtractorRegistry, Graph, IndexCache, IndexOptions, IndexResult,
+    Relation, build_index_cached,
 };
 use karta_go::GoExtractor;
 
 /// 一个最小的 Go 工作区:两个包、三个文件。
 fn workspace() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().expect("临时目录");
-    let files: &[(&str, &str)] = &[
+    workspace_of(&[
         (
             "pkg/util/util.go",
             "package util\n\nfunc Helper() int {\n\treturn 1\n}\n",
@@ -30,7 +29,12 @@ fn workspace() -> tempfile::TempDir {
             "pkg/app/app.go",
             "package app\n\nimport \"example.com/mod/pkg/util\"\n\nfunc Run() int {\n\treturn util.Helper()\n}\n",
         ),
-    ];
+    ])
+}
+
+/// 按给定文件清单建临时工作区。
+fn workspace_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("临时目录");
     for (path, source) in files {
         let full = dir.path().join(path);
         fs::create_dir_all(full.parent().expect("父目录")).expect("建目录");
@@ -118,4 +122,91 @@ fn coverage_reports_go_files() {
         .unwrap_or_else(|| panic!("缺少 go 的覆盖度: {coverage:?}"));
     assert_eq!(entry.files, 3, "三个 .go 文件都要被 Go 解析器接手");
     assert_eq!(entry.extracted, entry.files, "go 应全部抽取");
+}
+
+/// 同包跨文件的接收者方法调用:`c.Save()` 的限定名是类型 `Cache`,按它收窄。
+#[test]
+fn same_package_receiver_method_resolves_across_files() {
+    let dir = workspace_of(&[
+        (
+            "pkg/util/cache.go",
+            "package util\n\ntype Cache struct{}\n\nfunc (c *Cache) Save() int {\n\treturn 1\n}\n",
+        ),
+        (
+            "pkg/util/bump.go",
+            "package util\n\nfunc (c *Cache) Bump() int {\n\treturn c.Save()\n}\n",
+        ),
+    ]);
+    let result = index(dir.path());
+    assert_eq!(
+        targets(
+            &result.graph,
+            "pkg/util/bump.go::util::Cache::Bump",
+            Relation::Calls
+        ),
+        ["pkg/util/cache.go::util::Cache::Save"],
+        "同包接收者方法要靠类型限定名收窄: {:?}",
+        result
+            .graph
+            .out_edges("pkg/util/bump.go::util::Cache::Bump")
+            .collect::<Vec<_>>()
+    );
+}
+
+/// 别名导入:`u "example.com/mod/pkg/util"` 的 `u.Helper()` 要落到 `util` 包。
+#[test]
+fn alias_import_resolves_cross_package_call() {
+    let dir = workspace_of(&[
+        (
+            "pkg/util/util.go",
+            "package util\n\nfunc Helper() int {\n\treturn 1\n}\n",
+        ),
+        (
+            "pkg/app/app.go",
+            "package app\n\nimport u \"example.com/mod/pkg/util\"\n\nfunc Run() int {\n\treturn u.Helper()\n}\n",
+        ),
+    ]);
+    let result = index(dir.path());
+    assert_eq!(
+        targets(&result.graph, "pkg/app/app.go::app::Run", Relation::Calls),
+        ["pkg/util/util.go::util::Helper"],
+        "别名导入的跨包调用: {:?}",
+        result
+            .graph
+            .out_edges("pkg/app/app.go::app::Run")
+            .collect::<Vec<_>>()
+    );
+}
+
+/// 测试文件的调用边在链接之后仍然是 `EdgeScope::Test`(默认视图据此隔离)。
+#[test]
+fn test_file_calls_stay_in_test_scope_after_linking() {
+    let dir = workspace_of(&[
+        (
+            "pkg/util/util.go",
+            "package util\n\nfunc Helper() int {\n\treturn 1\n}\n",
+        ),
+        (
+            "pkg/util/util_test.go",
+            "package util\n\nfunc TestHelper(t *T) int {\n\treturn Helper()\n}\n",
+        ),
+    ]);
+    let result = index(dir.path());
+    let edge = result
+        .graph
+        .out_edges("pkg/util/util_test.go::util::TestHelper")
+        .find(|edge| edge.relation == Relation::Calls)
+        .expect("测试文件对生产函数的调用要落边");
+    assert_eq!(edge.dst, "pkg/util/util.go::util::Helper");
+    assert_eq!(
+        edge.scope,
+        EdgeScope::Test,
+        "链接阶段不得把测试作用域洗成 Production"
+    );
+    let production = result
+        .graph
+        .out_edges("file:pkg/util/util.go")
+        .find(|edge| edge.relation == Relation::Contains)
+        .expect("生产文件仍有 contains 边");
+    assert_eq!(production.scope, EdgeScope::Production);
 }

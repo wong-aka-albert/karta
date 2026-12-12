@@ -9,12 +9,22 @@
  * - **语义缩放（LOD）**：2–7px 只画非空热力点与循环块，8–19px 加网格与行名，
  *   ≥20px 才画数字；Ctrl/⌘ + 滚轮以光标为锚点缩放，工具栏也有 −/+/适应；
  * - **O(1) 命中**：悬停与点击用 `dsmCellAt` 反算，只遍历行索引里的非空单元格；
- * - **证据仍在 payload 里**：点击非空单元格把该格的 `sample_callsites` 送进右栏，
- *   真实调用点不靠 UI 侧猜。
+ * - **证据按需取**：单击非空格用该格的 `evidence_ids` + scope + tree_mode 调
+ *   `contributing`，右栏渲染 Package → FilePair → file:line；双击同一格在该格文件对的
+ *   局部 ELK 子图上展开（矩阵 ↔ 局部拓扑 ↔ 源码行三视图闭环）。
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AuditOverlay, DataClient, DsmCell, DsmItem, ImpactOverlay, PathEdge } from "../api/types";
+import type {
+  AuditOverlay,
+  ContributingOptions,
+  ContributingView,
+  DataClient,
+  DsmCell,
+  DsmItem,
+  DsmSequencing,
+  ImpactOverlay,
+} from "../api/types";
 import { dsmParams } from "../api/params";
 import { useData } from "../hooks/useData";
 import type { ViewRecipe } from "../state/recipe";
@@ -25,12 +35,15 @@ import {
   DSM_MIN_CELL,
   cycleScrollTarget,
   dsmCellAt,
+  dsmCellEndpoints,
   dsmItemLabels,
   dsmExtent,
   dsmGeometry,
   dsmRowHeaderAt,
   drawDsm,
   indexDsmCells,
+  mirrorDsmCells,
+  type DsmEdgeEndpoints,
   type DsmPalette,
   type DsmScroll,
 } from "./dsmCanvas";
@@ -45,20 +58,26 @@ import {
   dsmLimitLabel,
   scopeTrail,
   withDsmGranularity,
+  withDsmIndirect,
   withDsmLimit,
   withDsmScope,
+  withDsmSequencing,
 } from "./dsmDrill";
+import { DsmLocalGraph } from "./DsmLocalGraph";
 
 interface Props {
   client: DataClient;
   /** 主题由 App 传入：canvas 是位图，切主题必须主动重画一帧，不能等下一次鼠标事件。 */
   theme: "dark" | "light";
-  /** DSM 的粒度/作用域/上限全部收编进配方，URL 可分享、可回退。 */
+  /** DSM 的粒度/作用域/上限/排序全部收编进配方，URL 可分享、可回退。 */
   recipe: ViewRecipe;
   onRecipe(next: ViewRecipe): void;
   audit: AuditOverlay | null;
   impact: ImpactOverlay | null;
-  onEdge(title: string, links: PathEdge[]): void;
+  /** 单元格证据树（Package → FilePair → file:line）送到右栏。 */
+  onEvidence(title: string, view: ContributingView): void;
+  /** 局部拓扑节点点击 → 直接打开源码行。 */
+  onSource(file: string, line: number): void;
   onOpenInArch(paths: string[]): void;
 }
 
@@ -78,14 +97,13 @@ function readPalette(): DsmPalette {
     headerBg: token("--bg-shell", "#f8fafc"),
     headerText: token("--text-primary", "#0f172a"),
     headerMuted: token("--text-muted", "#64748b"),
-    occ: [
-      token("--dsm-occ-1", "#dbeafe"),
-      token("--dsm-occ-2", "#93c5fd"),
-      token("--dsm-occ-3", "#3b82f6"),
-    ],
+    blue: token("--dsm-blue", "#2563eb"),
+    green: token("--dsm-green", "#0f766e"),
+    mutual: token("--dsm-mutual", "#181715"),
     cycle: token("--dsm-cycle", "#fee2e2"),
     cycleHi: token("--dsm-cycle-hi", "#fca5a5"),
     cycleText: token("--sem-risk", "#c83226"),
+    mfas: token("--mfas-break", "#d97706"),
     diag: token("--bg-card", "#e2e8f0"),
     upper: token("--sem-risk", "#dc2626"),
     crosshair: token("--dsm-crosshair", "rgba(15, 23, 42, 0.08)"),
@@ -111,13 +129,33 @@ function placeTooltip(tooltip: HTMLDivElement, clientX: number, clientY: number)
   tooltip.style.transform = `translate(${x}px, ${y}px)`;
 }
 
-export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge, onOpenInArch }: Props) {
+export function DsmView({
+  client,
+  theme,
+  recipe,
+  onRecipe,
+  audit,
+  impact,
+  onEvidence,
+  onSource,
+  onOpenInArch,
+}: Props) {
   const [cell, setCell] = useState<number>(DSM_CELL);
   const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
   /** 当前聚焦的环（null = 还没跳过）：计数与画布高亮都以它为准。 */
   const [focusCycle, setFocusCycle] = useState<number | null>(null);
   /** 单击可下钻行头后，工具栏给出的快捷下钻入口（照顾触屏与不习惯双击的场景）。 */
   const [drillRow, setDrillRow] = useState<number | null>(null);
+  /** 证据树：同一格重复点击复用，换格才重新请求。 */
+  const [evidence, setEvidence] = useState<{
+    key: string;
+    title: string;
+    view: ContributingView;
+  } | null>(null);
+  const [localTopology, setLocalTopology] = useState<{ title: string; view: ContributingView } | null>(null);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const evidenceRequestRef = useRef(0);
   const params = useMemo(() => dsmParams(recipe), [recipe]);
   const query = useData(() => client.dsm(params), [client, params]);
   const data = query.data;
@@ -130,7 +168,15 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
 
   const geometry = useMemo(() => dsmGeometry(cell, count), [cell, count]);
   const extent = useMemo(() => dsmExtent(geometry), [geometry]);
-  const rowIndex = useMemo(() => indexDsmCells(data?.cells ?? [], count), [data, count]);
+  /**
+   * 行索引 = 绘制与交互的**唯一投影入口**：核心只传单向直接格（不膨胀证据体积），
+   * 这里补上转置位置的蓝色镜像格，图例承诺的「蓝色 = 列依赖行」才真的会出现。
+   * 互依与传递闭包不补镜像（见 `mirrorDsmCells`）。
+   */
+  const rowIndex = useMemo(
+    () => indexDsmCells(mirrorDsmCells(data?.cells ?? [], count), count),
+    [data, count],
+  );
   const impactDepths = useMemo(
     () => (data?.items ?? []).map((item) => impactDepth(impact, item.id, item.kind === "file" ? item.path : null, item.path)),
     [data, impact],
@@ -338,29 +384,43 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
     schedule();
   }, [schedule]);
 
+  /**
+   * 命中格 → 真实证据方向。所有方向相关的地方（悬停提示、证据请求、标题、双击局部拓扑、
+   * 底部选中条与「在分层图中展开」）都走它，避免在蓝色镜像格上把 A→B 读成 B→A。
+   */
+  const edgeOf = useCallback((hit: { row: number; col: number }): {
+    cell: DsmCell | undefined;
+    endpoints: DsmEdgeEndpoints;
+    source: DsmItem;
+    target: DsmItem;
+  } | null => {
+    if (!data) return null;
+    const cell = rowIndex[hit.row]?.find((item) => item.column === hit.col);
+    // 蓝色格 (row=B, column=A) 是「列项 A 使用行项 B」：证据方向 A→B。
+    const endpoints = dsmCellEndpoints(hit, cell);
+    const source = data.items[endpoints.src];
+    const target = data.items[endpoints.dst];
+    if (!source || !target) return null;
+    return { cell, endpoints, source, target };
+  }, [data, rowIndex]);
+
   const paintTooltip = useCallback((hit: { row: number; col: number } | null, clientX: number, clientY: number) => {
     const tooltip = tooltipRef.current;
     if (!tooltip) return;
-    if (!hit || !data) {
+    if (!hit) {
       tooltip.style.display = "none";
       return;
     }
-    const row = data.items[hit.row];
-    const col = data.items[hit.col];
-    if (!row || !col) {
-      tooltip.style.display = "none";
-      return;
-    }
-    const found = rowIndex[hit.row]?.find((item) => item.column === hit.col);
+    const edge = edgeOf(hit);
     // 空白格不弹提示：满屏「0 条」既挡内容又像 bug；要看方向点一下即可（选中条会写"空"）。
-    if (!found) {
+    if (!edge?.cell) {
       tooltip.style.display = "none";
       return;
     }
-    tooltip.textContent = `${row.path} → ${col.path} · ${found.count} 条`;
+    tooltip.textContent = `${edge.source.path} → ${edge.target.path} · ${edge.cell.count} 条`;
     tooltip.style.display = "block";
     placeTooltip(tooltip, clientX, clientY);
-  }, [data, rowIndex]);
+  }, [edgeOf]);
 
   /** 行头悬停提示：告诉用户双击能钻进这个目录的矩阵。 */
   const paintRowTooltip = useCallback((item: DsmItem, clientX: number, clientY: number) => {
@@ -401,16 +461,67 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
     schedule();
   }, [schedule]);
 
+  /**
+   * 单击非空单元格 → 拉该格的 v1 证据树（`evidence_ids` + scope + tree_mode），
+   * 右栏展示 Package → FilePair → file:line；同一格重复点击复用已取到的证据。
+   *
+   * 方向按 [`edgeOf`] 解析：蓝色镜像格 (row=B, column=A) 请求的是 `contributing(A, B)`，
+   * 证据 IDs 复用原格；键也用真实端点，所以绿格与对应蓝格共用同一份缓存。
+   */
+  const requestEvidence = useCallback(async (
+    hit: { row: number; col: number },
+  ): Promise<ContributingView | null> => {
+    const edge = edgeOf(hit);
+    if (!edge) return null;
+    const { cell: found, endpoints, source, target } = edge;
+    // 间接可达格没有直接证据：点它只选中，不发请求。
+    if (!found || found.uses_direction === "indirect_reachable") return null;
+    const key = `${endpoints.src}:${endpoints.dst}:${params.granularity}|${params.scope ?? ""}|${recipe.archTreeMode}`;
+    if (evidence?.key === key) {
+      // 同一格重复点击：不重新请求，但要把右栏切回这格的证据（用户可能刚点了节点）。
+      onEvidence(evidence.title, evidence.view);
+      return evidence.view;
+    }
+    const options: ContributingOptions = {
+      limit: 300,
+      scope: params.scope,
+      tree_mode: recipe.archTreeMode,
+      edge_ids: found.evidence_ids ?? [],
+      filters: params,
+    };
+    const requestId = evidenceRequestRef.current + 1;
+    evidenceRequestRef.current = requestId;
+    setEvidenceLoading(true);
+    setEvidenceError(null);
+    try {
+      const view = await client.contributing(source.id, target.id, options);
+      if (evidenceRequestRef.current !== requestId) return null;
+      const title = `DSM · ${source.path} → ${target.path}`;
+      setEvidence({ key, title, view });
+      onEvidence(title, view);
+      return view;
+    } catch (error: unknown) {
+      if (evidenceRequestRef.current === requestId) {
+        setEvidenceError(error instanceof Error ? error.message : String(error));
+      }
+      return null;
+    } finally {
+      if (evidenceRequestRef.current === requestId) setEvidenceLoading(false);
+    }
+  }, [
+    client,
+    edgeOf,
+    evidence,
+    onEvidence,
+    params,
+    recipe.archTreeMode,
+  ]);
+
   const selectCell = useCallback((hit: { row: number; col: number } | null) => {
     if (!hit || !data) return;
     setSelected(hit);
-    const found = rowIndex[hit.row]?.find((item) => item.column === hit.col);
-    if (!found) return;
-    const row = data.items[hit.row];
-    const col = data.items[hit.col];
-    if (!row || !col) return;
-    onEdge(`DSM · ${row.path} → ${col.path}`, found.sample_callsites);
-  }, [data, onEdge, rowIndex]);
+    void requestEvidence(hit);
+  }, [data, requestEvidence]);
 
   const onPointerUp = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
@@ -434,14 +545,30 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    if (dsmCellAt(point, viewRef.current.scroll, geometry)) return;
+    const hit = dsmCellAt(point, viewRef.current.scroll, geometry);
+    if (hit) {
+      // 双击非空格：打开「局部拓扑」微画布（复用该格证据树）。
+      setDrillRow(null);
+      setSelected(hit);
+      void requestEvidence(hit).then((view) => {
+        if (view) {
+          // 标题按真实证据方向（蓝镜像格是 A→B，不是 B→A）。
+          const edge = edgeOf(hit);
+          setLocalTopology({
+            title: `DSM · ${edge?.source.path ?? hit.row} → ${edge?.target.path ?? hit.col}`,
+            view,
+          });
+        }
+      });
+      return;
+    }
     const rowHead = dsmRowHeaderAt(point, viewRef.current.scroll, geometry);
     if (rowHead === null) return;
     const item = data?.items[rowHead];
     if (!canDrillItem(item, recipe.dsmScope) || !item) return;
     setDrillRow(null);
     onRecipe(drillRecipe(recipe, item));
-  }, [data, geometry, onRecipe, recipe]);
+  }, [data, edgeOf, geometry, onRecipe, recipe, requestEvidence]);
 
   const fit = useCallback(() => {
     const element = scrollerRef.current;
@@ -524,11 +651,11 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
     return () => window.removeEventListener("keydown", onKey);
   }, [jumpNextCycle, data?.cycle_blocks.length]);
 
-  const selectedRow = selected ? data?.items[selected.row] : undefined;
-  const selectedCol = selected ? data?.items[selected.col] : undefined;
-  const selectedCell: DsmCell | undefined = selected
-    ? rowIndex[selected.row]?.find((item) => item.column === selected.col)
-    : undefined;
+  // 选中条与两个按钮都按**真实证据方向**（src → dst）显示：蓝色镜像格读作 A→B 而不是 B→A。
+  const selectedEdge = selected ? edgeOf(selected) : null;
+  const selectedCell: DsmCell | undefined = selectedEdge?.cell;
+  const selectedRow = selectedEdge?.source;
+  const selectedCol = selectedEdge?.target;
 
   return (
     <div className="dsm-view">
@@ -546,10 +673,25 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
         <label>粒度 <select value={granularity} onChange={(event) => {
           onRecipe(withDsmGranularity(recipe, event.target.value));
         }}>
+          <option value="package">包</option>
           <option value="group">分组</option>
           <option value="directory">目录</option>
           <option value="file">文件</option>
         </select></label>
+        <label>排序 <select value={recipe.dsmSequencing} onChange={(event) => {
+          onRecipe(withDsmSequencing(recipe, event.target.value as DsmSequencing));
+        }}>
+          <option value="component_partition">Lattix 分区</option>
+          <option value="aeap_banding">AEAP 底座沉底</option>
+          <option value="alap_banding">ALAP 底座靠前</option>
+        </select></label>
+        <button
+          type="button"
+          className={`dsm-indirect-toggle${recipe.dsmIndirect ? " active" : ""}`}
+          aria-pressed={recipe.dsmIndirect}
+          title="Direct 只画直接引用；Indirect 追加传递闭包可达格（黑色，非直接耦合）"
+          onClick={() => onRecipe(withDsmIndirect(recipe, !recipe.dsmIndirect))}
+        >{recipe.dsmIndirect ? "Indirect 闭包" : "Direct 直接"}</button>
         <label>上限 <select value={limit} onChange={(event) => {
           onRecipe(withDsmLimit(recipe, event.target.value));
         }}>
@@ -598,15 +740,32 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
         </button>
         {selectedRow && selectedCol && (
           <button
+            className="dsm-local-topology"
+            onClick={() => {
+              if (!selected) return;
+              void requestEvidence(selected).then((view) => {
+                if (view) {
+                  setLocalTopology({ title: `DSM · ${selectedRow.path} → ${selectedCol.path}`, view });
+                }
+              });
+            }}
+          >查看局部拓扑 ⧉</button>
+        )}
+        {selectedRow && selectedCol && (
+          <button
             className="dsm-drill"
             onClick={() => onOpenInArch([selectedRow.path, selectedCol.path])}
           >在分层图中展开此耦合 ↗</button>
         )}
-        {selectedRow && selectedCol && (
+        {selectedRow && selectedCol && selectedEdge && (
           <span className="dsm-selected tabular">
-            #{selected!.row + 1} → #{selected!.col + 1} · {selectedCell ? `${selectedCell.count} 条` : "空"}
+            #{selectedEdge.endpoints.src + 1} → #{selectedEdge.endpoints.dst + 1} · {selectedCell ? `${selectedCell.count} 条` : "空"}
+            {selectedCell && selectedCell.uses_direction === "indirect_reachable" ? " · 间接" : ""}
+            {selectedCell?.mfas_recommended ? " · ✂ 建议拆环" : ""}
           </span>
         )}
+        {evidenceLoading && <span className="dsm-evidence-loading"><span className="spinner" />取证据…</span>}
+        {evidenceError && <span className="dsm-evidence-error" title={evidenceError}>证据读取失败：{evidenceError}</span>}
         <span className="dsm-legend tabular">
           <span ref={renderLabelRef}>—</span>
         </span>
@@ -645,6 +804,14 @@ export function DsmView({ client, theme, recipe, onRecipe, audit, impact, onEdge
         </div>
       )}
       <div className="dsm-tooltip" ref={tooltipRef} role="tooltip" />
+      {localTopology && (
+        <DsmLocalGraph
+          title={localTopology.title}
+          view={localTopology.view}
+          onSource={onSource}
+          onClose={() => setLocalTopology(null)}
+        />
+      )}
     </div>
   );
 }

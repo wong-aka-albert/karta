@@ -7,11 +7,14 @@
 
 import type { LegendItem } from "./CanvasLegend";
 
-/** 分层架构：方向、线型、选中/环回配色。 */
+/** 分层架构：方向、线型、精度、MFAS 拆环与选中/环回配色。 */
 export const ARCH_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "text", symbol: "→", label: "指向 = 被依赖方（A → B 即 A 依赖 B）" },
-  { swatch: "solid", label: "实线 = 源码直连" },
-  { swatch: "dashed", label: "虚线 = 跨边界（接口 / 表 / 事件）" },
+  { swatch: "solid", label: "实线 = 高置信源码 / 契约 / 清单直连" },
+  { swatch: "dashed", label: "虚线 = 跨端运行期通道或启发式精度（不是源码直连）" },
+  { swatch: "text", symbol: "·", color: "var(--sem-manifest)", label: "紫色 = 清单声明依赖" },
+  { swatch: "text", symbol: "·", color: "var(--accent)", label: "徽章（代码·HTTP·表…）= 同对容器折叠的多通道" },
+  { swatch: "dashed", color: "var(--mfas-break)", label: "橙色虚线 ✂ = MFAS 建议拆环" },
   { swatch: "solid", color: "var(--sem-fn)", label: "橙色 = 选中出边" },
   { swatch: "solid", color: "var(--sem-trait)", label: "青色 = 选中入边" },
   // 循环依赖在画布上是红色边框/红线，用红色实线色条而不是 ↺ 符号。
@@ -49,10 +52,14 @@ export const REFLEX_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "dashed", color: "var(--sem-external)", label: "虚线 = 缺失（规则允许但代码里没有）" },
 ];
 
-/** 依赖矩阵：编号口径、环块、颜色与下钻手势。 */
+/** 依赖矩阵：编号口径、方向配色、SCC/MFAS、排序与下钻手势。 */
 export const DSM_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "text", symbol: "↕", label: "编号 = 拓扑序：被依赖的在前，同环成员连号" },
+  { swatch: "solid", color: "var(--dsm-blue)", label: "蓝色 = 列依赖行（列项使用行项）" },
+  { swatch: "solid", color: "var(--dsm-green)", label: "绿色 = 行依赖列（行项使用列项）" },
+  { swatch: "solid", color: "var(--dsm-mutual)", label: "黑色 = 互依或传递闭包可达（Indirect）" },
   { swatch: "text", symbol: "▣", color: "var(--sem-risk)", label: "对角红框 = 循环依赖（互相依赖；Rust 纯 mod 声明不算）" },
-  { swatch: "solid", label: "色块深浅 = 该格引用条数" },
-  { swatch: "text", symbol: "↘", label: "双击行头 = 下钻目录 / 分组" },
+  { swatch: "text", symbol: "✂", color: "var(--mfas-break)", label: "橙色角标 = MFAS 建议拆环" },
+  { swatch: "text", symbol: "⇅", label: "排序 = Lattix 分区 / AEAP 底座沉底 / ALAP 底座靠前" },
+  { swatch: "text", symbol: "↘", label: "单击格 = 证据树；双击格 = 局部拓扑；双击行头 = 下钻" },
 ];

@@ -1,0 +1,115 @@
+/**
+ * Worker 侧：`VizEngine`（wasm-bindgen）契约与投影分发。
+ *
+ * 本文件包含:
+ * - [`WasmEngine`]/[`WasmModule`] —wasm-bindgen 产物对外暴露的最小契约（方法名逐字对齐 Rust）;
+ * - [`applyProjection`] —把主线程发来的 [`GraphProjection`] 路由到对应引擎方法，原样返回 JSON 文本。
+ *
+ * 约束（Step 8 / ADR-3）:
+ * - **只允许 `web/src/workers/**` 导入本文件**：主线程不得 import 任何会执行 WASM 的模块
+ *   （类型 import 也不行——主线程根本用不上这些形状，协议里只有字符串）;
+ * - 这里不做任何视图加工：视图语义留在 core，前端只做解析与渲染;
+ * - 引擎可能连 wasm 内存，`free?()` 是可选导出，调用方必须用可选调用。
+ */
+
+import type { GraphProjection } from "../api/graphProtocol";
+
+/**
+ * `VizEngine` 的最小面：wasm-bindgen 按 Rust 方法名导出。
+ *
+ * `data_model` / `export_diagram` 是 snake_case 的 Rust 方法名，不能写成驼峰。
+ */
+export interface WasmEngine {
+  status(): string;
+  search(query: string, kind: string | undefined, limit: number): string;
+  arch(options: string): string;
+  flow(entry: string | undefined, options: string): string;
+  domain(options: string): string;
+  /**
+   * 跨端点证据树（v1）。
+   *
+   * wasm-bindgen 导出与 core `contributing_view` 同口径：
+   * `contributing(src, dst, options_json)`，`options_json` 是 `ContributingOptions` JSON，
+   * 返回 `ContributingView` JSON。旧的 `contributing(src, dst, limit)` 已删除，
+   * 前端只走这一个入口，不保留别名。
+   */
+  contributing(src: string, dst: string, options: string): string;
+  butterfly(target: string | undefined, options: string): string;
+  path(from: string, to: string, depth: number, limit: number, relations: string): string;
+  dsm(options: string): string;
+  treemap(options: string): string;
+  contracts(options: string): string;
+  /** wasm-bindgen 按 Rust 方法名导出：`VizEngine::data_model`。 */
+  data_model(options: string): string;
+  /** 业务域聚类：入参是 core `ClusterOptions` JSON。 */
+  cluster(options: string): string;
+  /** 逻辑反射：第一个参数是 `ArchSpec` JSON（TOML 解析留在宿主层）。 */
+  reflexion(spec: string, options: string): string;
+  /** 异步事件流：入参是 core `EventsOptions` JSON。 */
+  events(options: string): string;
+  /** 导出：入参是 `ExportParams` JSON，返回 `ExportDocument` JSON。 */
+  export_diagram(request: string): string;
+  audit(): string;
+  impact(targets: string, depth: number, limit: number): string;
+  free?(): void;
+}
+
+/** wasm-bindgen 模块入口（默认导出的 init + `VizEngine` 构造器）。 */
+export interface WasmModule {
+  default(options: { module_or_path: string }): Promise<unknown>;
+  VizEngine: new (graph: string, manifest?: string) => WasmEngine;
+}
+
+/**
+ * 执行一次投影，返回引擎的 JSON 原文。
+ *
+ * 只做「协议 → 引擎方法」的一一映射：参数顺序必须与 wasm-bindgen 签名一致，
+ * `null` 在传参处还原成 `undefined`（wasm-bindgen 的 `Option<T>` 用 `undefined` 表示 `None`）。
+ * 引擎抛错由调用方（worker handler）序列化后送回主线程，这里不吞、不包装。
+ */
+export function applyProjection(engine: WasmEngine, projection: GraphProjection): string {
+  switch (projection.method) {
+    case "status":
+      return engine.status();
+    case "search":
+      return engine.search(projection.query, projection.kind ?? undefined, projection.limit);
+    case "arch":
+      return engine.arch(projection.options);
+    case "flow":
+      return engine.flow(projection.entry ?? undefined, projection.options);
+    case "domain":
+      return engine.domain(projection.options);
+    case "contributing":
+      return engine.contributing(projection.src, projection.dst, projection.options);
+    case "butterfly":
+      return engine.butterfly(projection.target ?? undefined, projection.options);
+    case "path":
+      return engine.path(
+        projection.from,
+        projection.to,
+        projection.depth,
+        projection.limit,
+        projection.relations,
+      );
+    case "dsm":
+      return engine.dsm(projection.options);
+    case "treemap":
+      return engine.treemap(projection.options);
+    case "contracts":
+      return engine.contracts(projection.options);
+    case "data_model":
+      return engine.data_model(projection.options);
+    case "cluster":
+      return engine.cluster(projection.options);
+    case "reflexion":
+      return engine.reflexion(projection.spec, projection.options);
+    case "events":
+      return engine.events(projection.options);
+    case "export_diagram":
+      return engine.export_diagram(projection.request);
+    case "audit":
+      return engine.audit();
+    case "impact":
+      return engine.impact(projection.targets, projection.depth, projection.limit);
+  }
+}

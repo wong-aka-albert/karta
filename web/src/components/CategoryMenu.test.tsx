@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { VIEW_CATEGORIES } from "../state/navCategories";
+import { VIEW_CATEGORIES, type ViewCategory } from "../state/navCategories";
+import type { ViewKind } from "../api/types";
 import { CategoryMenu, NAV_MENU_WIDTH, navMenuId } from "./CategoryMenu";
 
 const noop = () => {};
 
-function markup(category: "structure" | "flow" | "domain", current: Parameters<typeof CategoryMenu>[0]["current"]): string {
+function markup(category: ViewCategory, current: ViewKind): string {
   return renderToStaticMarkup(
     <CategoryMenu
       category={category}
@@ -18,48 +19,72 @@ function markup(category: "structure" | "flow" | "domain", current: Parameters<t
   );
 }
 
-describe("大类锚定浮层", () => {
-  it("列出该组 3 个子视图、当前态与一句话说明，自身是 overlay 不占文档流", () => {
-    const html = markup("domain", "contracts");
+function items(html: string): string[] {
+  return html.split('role="menuitemradio"').slice(1);
+}
+
+describe("工作台锚定浮层", () => {
+  it("业务领域与治理列出该组 3 个形态、当前态与一句话说明，自身是 overlay 不占文档流", () => {
+    const html = markup("domains", "domain");
     expect(html).toContain('role="menu"');
-    expect(html).toContain(`id="${navMenuId("domain")}"`);
-    expect(html).toContain('aria-label="领域与契约子视图"');
+    expect(html).toContain(`id="${navMenuId("domains")}"`);
+    expect(html).toContain('aria-label="业务领域与治理形态"');
     expect((html.match(/role="menuitemradio"/g) ?? []).length).toBe(3);
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(1);
+    expect(html).toContain("域聚类与反射");
     expect(html).toContain("领域模型");
-    expect(html).toContain("接口契约");
-    expect(html).toContain("数据模型");
+    expect(html).toContain("Treemap");
     // 每个条目都带一句纯函数提供的说明。
+    expect(html).toContain("确定性业务域聚类与 arch.toml 四态校验");
     expect(html).toContain("领域类型、角色与实现关系");
-    expect(html).toContain("HTTP / RPC / MCP 端点与处理方");
-    expect(html).toContain("数据表读写所有权与 1–2 跳局部 ERD");
+    expect(html).toContain("按代码体积铺排并着色依赖");
     // 定位与宽度由 TopBar 以 fixed 坐标传入，浮层不撑开布局。
     expect(html).toContain(`width:${NAV_MENU_WIDTH}px`);
     expect(html).toContain("top:48px");
     expect(html).toContain("left:12px");
   });
 
-  it("当前子视图标为选中，其余条目仍是单 Tab 停留的 roving 焦点", () => {
-    const html = markup("flow", "butterfly");
-    const items = html.split('role="menuitemradio"').slice(1);
-    // 调用流转在第三阶段扩到 4 个子视图（新增 events）。
-    expect(items).toHaveLength(4);
-    expect(items.map((item) => item.includes('aria-checked="true"'))).toEqual([false, true, false, false]);
+  it("依赖全景收束 7 个形态，当前形态标为选中，其余条目仍是单 Tab 停留的 roving 焦点", () => {
+    const html = markup("dependencies", "contracts");
+    const entries = items(html);
+    expect(entries).toHaveLength(7);
+    // 顺序即 `views`：architecture / dsm / contracts / data_model / events / butterfly / path。
+    expect(entries.map((entry) => entry.includes('aria-checked="true"'))).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
     expect((html.match(/tabindex="0"/g) ?? []).length).toBe(1);
-    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(3);
-    expect(items[1]).toContain("nav-menu-check");
+    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(6);
+    expect(entries[2]).toContain("nav-menu-check");
+    for (const label of ["分层架构", "DSM", "接口契约", "数据模型", "异步事件流", "蝴蝶流", "路径追踪"]) {
+      expect(html).toContain(label);
+    }
   });
 
-  it("不在该大类的视图（理论上不会发生）也不会让浮层崩溃", () => {
-    const html = markup("structure", "domain");
+  it("流程工作台只有一个形态也不崩：菜单开着也能正确高亮", () => {
+    const html = markup("flow", "flow");
+    const entries = items(html);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toContain('aria-checked="true"');
+    expect(entries[0]).toContain("执行流");
+    expect((html.match(/tabindex="0"/g) ?? []).length).toBe(1);
+    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(0);
+  });
+
+  it("不在该工作台的形态（理论上不会发生）也不会让浮层崩溃", () => {
+    const html = markup("dependencies", "domain");
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(0);
-    // 模块结构大类在第三阶段扩到 4 个子视图（新增 reflexion）。
-    expect((html.match(/role="menuitemradio"/g) ?? []).length).toBe(4);
+    expect(items(html)).toHaveLength(7);
   });
 
-  it("3 个大类的浮层 id 都唯一可寻址", () => {
+  it("3 个工作台的浮层 id 都唯一可寻址", () => {
     const ids = VIEW_CATEGORIES.map((category) => navMenuId(category.id));
     expect(new Set(ids).size).toBe(3);
-    expect(ids).toEqual(["nav-menu-structure", "nav-menu-flow", "nav-menu-domain"]);
+    expect(ids).toEqual(["nav-menu-dependencies", "nav-menu-domains", "nav-menu-flow"]);
   });
 });

@@ -31,7 +31,7 @@
 .history-buttons button { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 15px; }
 .history-buttons button:not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
 
-/* 44px 单行顶栏：3 个 split 大类按钮，子视图只出现在锚定浮层里，不占文档流高度 */
+/* 44px 单行顶栏：3 个核心工作台 split 按钮，11 个形态只出现在锚定浮层里，不占文档流高度 */
 .category-tabs { display: flex; align-items: center; padding: 2px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-hover); gap: 2px; }
 .nav-split { display: inline-flex; align-items: stretch; min-height: 26px; border: 1px solid transparent; border-radius: 5px; background: transparent; }
 .nav-split:hover { background: var(--bg-card); }

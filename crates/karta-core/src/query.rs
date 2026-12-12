@@ -1447,6 +1447,8 @@ mod tests {
 
     fn edge(src: &str, dst: &str, relation: Relation, line: u32) -> Edge {
         Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.into(),
             dst: dst.into(),
             relation,
@@ -1672,6 +1674,8 @@ mod tests {
         // 同一个 helper 同时调用两个目标:反向遍历时它只应出现一次。
         for (dst, line) in [("src/a.rs::run_a", 2), ("src/b.rs::run_b", 3)] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "src/c.rs::helper".into(),
                 dst: dst.into(),
                 relation: Relation::Calls,

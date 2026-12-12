@@ -12,7 +12,14 @@ import {
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
-import type { ArchEdge, ArchNode, ArchitectureView, AuditOverlay, ImpactOverlay, PathEdge } from "../api/types";
+import type {
+  ArchEdge,
+  ArchNode,
+  ArchitectureView,
+  AuditOverlay,
+  HierarchyTreeMode,
+  ImpactOverlay,
+} from "../api/types";
 import { archEdgeVisual, archLayoutOptions, architectureLayoutGraph } from "../layout/archGraph";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
@@ -21,8 +28,11 @@ import { useElkLayout } from "../layout/useElkLayout";
 import { kindIcon, nodeKindLabel, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { ARCH_LEGEND_ITEMS } from "../components/legendItems";
-import { ArchBreadcrumb, ArchGuardrailBanner, type PendingExpansion } from "./archChrome";
+import { ArchBreadcrumb, ArchGuardrailBanner, ARCH_ACTIVE_NODE_BUDGET, overActiveNodeBudget, type PendingExpansion } from "./archChrome";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import type { ViewRecipe } from "../state/recipe";
+import { normalizeRecipe } from "../state/recipe";
+
 
 type LodLevel = "macro" | "mid" | "micro";
 
@@ -46,6 +56,9 @@ interface Props {
   data: ArchitectureView | null;
   loading: boolean;
   error: string | null;
+  /** 配方承载 `tree_mode` / `inline_samples`，工具栏直接改它。 */
+  recipe: ViewRecipe;
+  onRecipe(next: ViewRecipe): void;
   scope: string | null;
   pendingExpansion: PendingExpansion | null;
   audit: AuditOverlay | null;
@@ -56,7 +69,26 @@ interface Props {
   onForceExpand(node: ArchNode): void;
   onDismissExpansion(): void;
   onOpenInDsm(path: string | null, hasSubdirs: boolean): void;
-  onEdge(srcGroup: string, dstGroup: string, title: string, samples: PathEdge[]): void;
+  /** 聚合边点击：带上无损证据 ID，由上层按需拉 contributing 证据树。 */
+  onEdge(edge: ArchEdge): void;
+}
+
+const TREE_MODE_LABELS: Record<HierarchyTreeMode, string> = {
+  physical: "物理包含树",
+  logical_domain: "业务域包含树",
+};
+
+const UNIT_KIND_LABELS: Record<string, string> = {
+  workspace: "工作区",
+  project: "项目",
+  package: "包",
+  directory: "目录",
+  file: "文件",
+};
+
+/** 物理层级短名（`unit_kind` 直接来自后端）。 */
+export function unitKindLabel(unit: string): string {
+  return UNIT_KIND_LABELS[unit] ?? unit;
 }
 
 type CardNode = Node<{
@@ -110,6 +142,8 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
         <span>{node.file_count} 文件</span>
         <span>{node.symbol_count} 符号</span>
         <span>{node.loc} LOC</span>
+        <span title="Martin 不稳定性 I = Ce / (Ca + Ce)">I {node.instability.toFixed(2)}</span>
+        <span className="unit-kind">{unitKindLabel(node.unit_kind)}</span>
       </div>
       {drillable && (
         <div className="arch-card-actions">
@@ -155,6 +189,8 @@ export function ArchView({
   data,
   loading,
   error,
+  recipe,
+  onRecipe,
   scope,
   pendingExpansion,
   audit,
@@ -239,8 +275,8 @@ export function ArchView({
     return data.edges.map((edge, index) => {
       const id = `e${index}`;
       const route = layout.edges[id];
-      const strokeWidth = Math.min(4.5, 1.2 + Math.log1p(edge.ref_count) * 0.9);
-      // 跨边界边（HTTP/表）单独样式：虚线 + 前缀标注，避免被当成 import 实线。
+      // 粗细按「不同文件对数」而不是原始引用数：100 次调用集中在 2 个文件，不该画成跨仓大动脉。
+      const strokeWidth = Math.min(4.5, 1.2 + Math.log1p(edge.unique_file_pairs) * 0.9);
       const visual = archEdgeVisual(edge);
       return {
         id,
@@ -286,11 +322,42 @@ export function ArchView({
   if (error) return <div className="view-message error">架构投影失败：{error}</div>;
   if (!data || loading || layout.loading) return <div className="view-message"><span className="spinner" />正在计算分层架构…</div>;
   if (layout.error) return <div className="view-message error">ELK 布局失败：{layout.error}</div>;
+  const activeNodes = data.nodes.length;
+  const overBudget = overActiveNodeBudget(activeNodes);
+  const hasDirectories = data.nodes.some((node) => node.kind === "directory");
   return (
     <div className="flow-view" ref={wrapRef} data-lod={lod}>
       <div className="view-status">
-        <span className="tabular">{data.nodes.length} 活跃节点</span>
+        <span className="tabular">{activeNodes} 活跃节点</span>
         <span className="tabular">{data.edges.length} 聚合边</span>
+        <span className="arch-metrics tabular" title="Lakos 耦合指标：CCD 累计组件依赖 / ACD 平均组件依赖 / NCCD 归一化">
+          CCD {data.metrics.ccd} · ACD {data.metrics.acd.toFixed(2)} · NCCD {data.metrics.nccd.toFixed(3)}
+        </span>
+        <span className="tabular" title="容器级 SCC 归因与 MFAS 拆环建议">
+          {data.scc_attributions.length} 环 · {data.mfas_edges.length} 拆环建议
+        </span>
+        <label className="arch-tree-mode" title="包含树口径：物理包/目录树，或逻辑业务域树">
+          包含树
+          <select
+            value={recipe.archTreeMode}
+            onChange={(event) => {
+              const treeMode: HierarchyTreeMode = event.target.value === "logical_domain"
+                ? "logical_domain"
+                : "physical";
+              // 换树后旧的展开路径不存在：清空 expanded，避免展开到空白容器。
+              onRecipe(normalizeRecipe({ ...recipe, archTreeMode: treeMode, expanded: [] }));
+            }}
+          >
+            <option value="physical">{TREE_MODE_LABELS.physical}</option>
+            <option value="logical_domain">{TREE_MODE_LABELS.logical_domain}</option>
+          </select>
+        </label>
+        <button
+          className={`inline-samples-toggle${recipe.archInlineSamples ? " active" : ""}`}
+          title="是否内联最多 10 条证据样本；关掉后点边按 evidence_ids 按需取证据树"
+          aria-pressed={recipe.archInlineSamples}
+          onClick={() => onRecipe(normalizeRecipe({ ...recipe, archInlineSamples: !recipe.archInlineSamples }))}
+        >{recipe.archInlineSamples ? "样本: 内联" : "样本: 按需"}</button>
         <button
           className="direction-toggle"
           title="切换架构分层流向"
@@ -298,6 +365,13 @@ export function ArchView({
         >{direction === "DOWN" ? "方向: TB ↓" : "方向: LR →"}</button>
         <button className="layout-reset" disabled={!interaction.canReset} onClick={interaction.resetLayout}>重置布局</button>
       </div>
+      {overBudget && (
+        <div className="arch-budget-banner" role="status">
+          <strong>活跃节点 {activeNodes} 超过 {ARCH_ACTIVE_NODE_BUDGET}</strong>
+          <span>复合拓扑在这个规模下既慢又看不清；DSM 矩阵能一屏看到耦合密度、SCC 块与拆环建议。</span>
+          <button type="button" onClick={() => onOpenInDsm(scope, hasDirectories)}>一键切换到 DSM</button>
+        </div>
+      )}
       <ArchBreadcrumb scope={scope} onEnterScope={onEnterScope} onOpenInDsm={onOpenInDsm} />
       {pendingExpansion && (
         <ArchGuardrailBanner
@@ -341,14 +415,7 @@ export function ArchView({
         onEdgeClick={(_, edge) => {
           interaction.selectEdge(edge.id);
           const archEdge = edge.data as ArchEdge | undefined;
-          if (archEdge && data) {
-            onEdge(
-              archEdge.src,
-              archEdge.dst,
-              `聚合依赖 · ${archEdge.src} → ${archEdge.dst}`,
-              archEdge.sample_callsites,
-            );
-          }
+          if (archEdge) onEdge(archEdge);
         }}
       >
         <Background gap={24} size={1} color="var(--grid-dot)" />

@@ -211,6 +211,8 @@ mod tests {
             language: Some("rust".into()),
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "web/src/app.ts::caller".into(),
             dst: "core/src/lib.rs::run".into(),
             relation: Relation::Calls,

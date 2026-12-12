@@ -7,6 +7,16 @@
 //!
 //! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
 //! 本 crate 只负责 C/C++ 自己的 AST 判断与导入路径策略。
+//!
+//! 抽取范围:
+//! - 节点:函数(含 `void Foo::bar() {}`)、`class`/`struct`/`union`/`enum`、`typedef`/
+//!   `using`、`namespace`、模板包装;
+//! - `EXTRACTED` 边:`contains`、同文件 `calls`、字段的 `has_field`、参数/返回值的
+//!   `references`、文件级 `imports`;
+//! - `#include "x.h"`:路径归一(`./`、`../`)+ 引用方目录/逐级祖先/`include/` 约定 +
+//!   头文件 ↔ 实现文件配对(`.h` → `.cpp`/`.cc`/`.cxx`/`.c` 等);
+//! - `#include <x>`:只留**原始说明符**作为编译数据库可消费的事实,不做源码根猜测
+//!   (`-I`/`-isystem` 表由索引装配阶段从 `compile_commands.json` 读入)。
 
 #![forbid(unsafe_code)]
 

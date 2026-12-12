@@ -8,6 +8,7 @@ export type Relation =
   | "inherits"
   | "uses"
   | "defines"
+  | "manifest_dep"
   | "calls_endpoint"
   | "handled_by"
   | "reads_table"
@@ -15,6 +16,27 @@ export type Relation =
   | "foreign_key"
   | "publishes_event"
   | "subscribes_event";
+
+/**
+ * 边的作用域（Schema v3 `EdgeScope`）：生产 / 测试 / 仅类型 / 构建开发 / 生成代码。
+ *
+ * 默认过滤把 `type_only` 与 `build_dev` 挡在视图外，只有显式打开
+ * [`ViewFilters.include_type_only`] / [`ViewFilters.include_build_dev`] 才纳入。
+ */
+export type EdgeScope = "production" | "test" | "type_only" | "build_dev" | "generated";
+
+/**
+ * 边的解析来源与静态可信度（Schema v3 `Provenance`），数值越高证据越精确。
+ *
+ * 视觉编码用它决定实线/虚线：`exact_compiler`/`contract_anchored`/`static_normalized`
+ * 视为「高置信」；`heuristic_ast`/`speculative` 画虚线，避免把猜测当事实。
+ */
+export type Provenance =
+  | "exact_compiler"
+  | "contract_anchored"
+  | "static_normalized"
+  | "heuristic_ast"
+  | "speculative";
 
 /** 节点种类；契约视图的参与方节点使用与 Rust `NodeKind` 相同的序列化值。 */
 export type NodeKind =
@@ -78,6 +100,12 @@ export interface ViewFilters {
   hide_tests: boolean;
   extracted_only: boolean;
   relations: Relation[];
+  /** 是否纳入只在类型检查期存在的边（`EdgeScope::TypeOnly`）；缺省 false。 */
+  include_type_only?: boolean;
+  /** 是否纳入构建脚本与开发依赖（`EdgeScope::BuildDev`）；缺省 false。 */
+  include_build_dev?: boolean;
+  /** 可选的最低来源精度（审计用）；缺省不限制。 */
+  min_provenance?: Provenance;
 }
 
 export interface ArchParams extends ViewFilters {
@@ -86,13 +114,31 @@ export interface ArchParams extends ViewFilters {
   expand_cross: boolean;
   /** 目录作用域；null 表示全仓顶层分组。 */
   scope: string | null;
+  /** 包含树口径：物理包/目录树或逻辑业务域树；缺省 physical。 */
+  tree_mode?: HierarchyTreeMode;
+  /** 是否内联最多 10 条证据样本；大仓缺省 false，靠 `evidence_ids` 按需下钻。 */
+  inline_samples?: boolean;
 }
+
+/** 包含树口径；与 Rust `HierarchyTreeMode` 的 `snake_case` 序列化一致。 */
+export type HierarchyTreeMode = "physical" | "logical_domain";
+
+/**
+ * 物理层级；与 Rust `PhysicalUnitKind` 的 `snake_case` 序列化一致。
+ *
+ * 老 bridge 的 `ArchNode` 不带该字段，因此视图里可选：缺省按 `kind` 推断。
+ */
+export type PhysicalUnitKind = "workspace" | "project" | "package" | "directory" | "file";
 
 export interface ArchNode {
   id: string;
   label: string;
   path: string;
   kind: "group" | "directory" | "file";
+  /** 物理树层级（Schema v3 `ArchNode.unit_kind`，总是存在）。 */
+  unit_kind: PhysicalUnitKind;
+  /** Martin 不稳定性 `I = Ce / (Ca + Ce)`；无度组件为 0（最稳定）。 */
+  instability: number;
   parent?: string;
   expanded: boolean;
   file_count: number;
@@ -120,11 +166,67 @@ export interface ArchNode {
 export interface ArchEdge {
   src: string;
   dst: string;
+  /** 显示用的引用条数（与 `raw_ref_count` 同口径，保留旧字段名）。 */
   ref_count: number;
+  /** 不同有向文件对数。 */
+  unique_file_pairs: number;
+  /** 原始引用边数。 */
+  raw_ref_count: number;
+  /** 参与来源文件占来源容器文件数的比例。 */
+  src_file_ratio: number;
+  /** 参与目标文件占目标容器文件数的比例。 */
+  dst_file_ratio: number;
+  /** 代码/类型/清单/HTTP/事件/表通道计数（多通道折叠在同一条边里）。 */
+  channel_counts: ArchChannelCounts;
+  /** 最高来源精度。 */
+  max_provenance: Provenance;
+  /** MFAS 推荐优先拆除的低成本环边。 */
+  mfas_break_recommended: boolean;
+  /** 无损下钻使用的原始边 ID；后端在为空时省略。 */
+  evidence_ids?: number[];
   relation_counts: Record<string, number>;
   sample_callsites: PathEdge[];
   is_feedback_cycle: boolean;
   is_transitive_redundant: boolean;
+}
+
+/** 跨边界通道计数；同一对容器的多通道依赖折叠在一条边中。 */
+export interface ArchChannelCounts {
+  code: number;
+  type_only: number;
+  manifest: number;
+  http_rpc: number;
+  event: number;
+  shared_table: number;
+}
+
+/** 一条推荐的拆环边（`MfasBreakEdge`）。 */
+export interface MfasBreakEdge {
+  src: string;
+  dst: string;
+  /** 原始重构权重（milli 定点）。 */
+  weight: number;
+  /** 与 `weight` 等价的浮点成本。 */
+  cost: number;
+}
+
+/** 容器级环的归因结论；`kind` 是判别字段。 */
+export type CycleCause =
+  | { kind: "container_tangle"; bridge_files: string[] }
+  | { kind: "true_file_cycle"; file_scc_count: number };
+
+/** 一个容器 SCC 的双层归因结果。 */
+export interface SccAttribution {
+  scc_id: number;
+  containers: string[];
+  cause: CycleCause;
+}
+
+/** Lakos 耦合指标（`ArchMetrics`）。 */
+export interface ArchMetrics {
+  ccd: number;
+  acd: number;
+  nccd: number;
 }
 
 export interface ArchitectureView {
@@ -134,6 +236,12 @@ export interface ArchitectureView {
   expanded_containers: string[];
   /** 回显归一化后的目录作用域；无作用域时省略。 */
   scope?: string | null;
+  /** 全图 Lakos 耦合指标。 */
+  metrics: ArchMetrics;
+  /** 容器 SCC 的双层归因（`ContainerTangle` vs `TrueFileCycle`）。 */
+  scc_attributions: SccAttribution[];
+  /** 极小反馈弧集拆环建议。 */
+  mfas_edges: MfasBreakEdge[];
 }
 
 export interface ContextNode {
@@ -328,13 +436,23 @@ export interface DomainModelView {
   fallback_from_references: boolean;
 }
 
-export type DsmGranularity = "group" | "directory" | "file";
+export type DsmGranularity = "package" | "group" | "directory" | "file";
+
+/** 行列排序策略；与 Rust `DsmSequencing` 的 `snake_case` 序列化一致。 */
+export type DsmSequencing = "component_partition" | "aeap_banding" | "alap_banding";
+
+/** 单元格方向/可达性语义；与 Rust `DsmDirection` 一致。 */
+export type DsmDirection = "col_uses_row" | "row_uses_col" | "mutual" | "indirect_reachable";
 
 export interface DsmParams extends ViewFilters {
   granularity: DsmGranularity;
   /** 目录作用域；null 表示全仓。 */
   scope: string | null;
   limit: number;
+  /** Lattix 分区 / AEAP / ALAP 排序；缺省 `component_partition`。 */
+  sequencing?: DsmSequencing;
+  /** 是否补充传递闭包可达格；缺省 false。 */
+  indirect?: boolean;
 }
 
 export interface DsmItem {
@@ -357,6 +475,16 @@ export interface DsmCell {
   is_cycle: boolean;
   in_upper_triangle: boolean;
   sample_callsites: PathEdge[];
+  /** 方向/互依/间接可达语义（`uses_direction`，DSM 着色的唯一依据）。 */
+  uses_direction: DsmDirection;
+  /** 是否为 MFAS 推荐拆环格。 */
+  mfas_recommended: boolean;
+  /** 不同有向文件对数。 */
+  unique_file_pairs: number;
+  /** 直接证据的最高来源精度。 */
+  max_provenance: Provenance;
+  /** 无损下钻使用的原始边 ID；间接格为空，后端省略该字段。 */
+  evidence_ids?: number[];
 }
 
 export interface DsmView {
@@ -368,6 +496,12 @@ export interface DsmView {
   total_items: number;
   /** 回显归一化后的目录作用域；无作用域时省略。 */
   scope?: string | null;
+  /** 实际排序模式。 */
+  sequencing: DsmSequencing;
+  /** 是否包含传递闭包。 */
+  indirect: boolean;
+  /** 供单元格角标与局部拓扑共用的拆环建议。 */
+  mfas_edges: MfasBreakEdge[];
 }
 
 export interface TreemapNode {
@@ -987,6 +1121,68 @@ export interface ExportDocument {
   hints: string[];
 }
 
+/**
+ * 证据查询选项；字段与 core `ContributingOptions` 逐项对齐。
+ *
+ * 这是唯一的证据查询口径：DSM 单元格下钻直接传 `edge_ids`，
+ * 大仓证据不再内联到 Arch/DSM 响应里（`inline_samples` 仅在显式开启时带样本）。
+ */
+export interface ContributingOptions {
+  /** 全局调用点预算，1..=500；缺省 100（与 core 默认一致）。 */
+  limit?: number;
+  /** 目录作用域前缀。 */
+  scope?: string | null;
+  /** 证据树口径；缺省 physical。 */
+  tree_mode?: HierarchyTreeMode;
+  /** 非空时只展开这些原始边（DSM 单元格的 `evidence_ids`）。 */
+  edge_ids?: number[];
+  /** 共享过滤；缺省使用 core 默认过滤。 */
+  filters?: ViewFilters;
+}
+
+/** 一条可回到原图与源码行的调用点。 */
+export interface ContributingCallSite {
+  edge_id: number;
+  src: string;
+  dst: string;
+  relation: Relation;
+  confidence: Confidence;
+  file?: string | null;
+  line: number;
+  scope: EdgeScope;
+  provenance: Provenance;
+}
+
+/** 一对跨界文件及其全部已选调用点。 */
+export interface ContributingFilePair {
+  src_file: string;
+  dst_file: string;
+  callsites: ContributingCallSite[];
+}
+
+/** 包对 → 文件对 → 调用点的中间层。 */
+export interface ContributingPackage {
+  id: string;
+  src_package: string;
+  dst_package: string;
+  file_pairs: ContributingFilePair[];
+}
+
+/**
+ * 无损证据树。
+ *
+ * `packages` 是证据树主体（Package → FilePair → 调用点）；`links` 是同一批调用的
+ * 扁平投影，供导出/序列化与 `PathEdge` 复用点使用，不构成第二条查询通道。
+ */
+export interface ContributingView {
+  src: string;
+  dst: string;
+  total: number;
+  truncated: boolean;
+  links: PathEdge[];
+  packages: ContributingPackage[];
+}
+
 export interface DataClient {
   readonly mode: "http" | "wasm";
   readonly capabilities: ClientCapabilities;
@@ -995,7 +1191,17 @@ export interface DataClient {
   arch(params: ArchParams): Promise<ArchitectureView>;
   flow(params: FlowParams): Promise<EntryFlowView>;
   domain(params: DomainParams): Promise<DomainModelView>;
-  contributing(src: string, dst: string, limit: number): Promise<{ links: PathEdge[] }>;
+  /**
+ * 跨端点无损证据树（Package → FilePair → file:line）。
+ *
+ * v2 唯一口径：返回 core `ContributingView` 原样投影，`packages` 是证据树主体；
+ * `links` 只是同一批调用的扁平投影（导出/序列化用），UI 不再走「只有 links」的旧通道。
+ */
+  contributing(
+    src: string,
+    dst: string,
+    options?: ContributingOptions,
+  ): Promise<ContributingView>;
   butterfly(params: ButterflyParams): Promise<ButterflyView>;
   path(params: PathParams): Promise<PathSubgraph>;
   dsm(params: DsmParams): Promise<DsmView>;

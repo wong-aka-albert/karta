@@ -9,7 +9,9 @@
  * - [`dsmGeometry`]/[`dsmExtent`] — 格子尺寸、表头宽度与内容总尺寸;
  * - [`dsmWindow`] — 复用 [`visibleRange`] 的可见行列区间;
  * - [`dsmCellAt`]/[`dsmCellRect`] — O(1) 坐标反算（悬停、点击、定位到循环块）;
+ * - [`mirrorDsmCells`] — 为单向直接格补转置蓝色镜像格（NDepend 对称矩阵语义）;
  * - [`indexDsmCells`] — 按行建索引，绘制时只遍历非空单元格，跳过全部空白格;
+ * - [`dsmCellEndpoints`] — 单元格 → 真实证据方向（蓝色格要反过来读）;
  * - [`drawDsm`] — 单帧绘制：LOD（热力/密度/精读）、SCC 块、十字准星、选中框与冻结表头。
  */
 
@@ -196,6 +198,79 @@ export function dsmCellRect(
   };
 }
 
+/** 单元格 (row, column) 对应的**真实**依赖方向。 */
+export interface DsmEdgeEndpoints {
+  /** 使用方（依赖起点）的项下标。 */
+  src: number;
+  /** 被使用方（依赖终点）的项下标。 */
+  dst: number;
+}
+
+/**
+ * 单元格 → 真实证据方向（证据请求、标题、双击局部拓扑都按它读）。
+ *
+ * 蓝色格（`col_uses_row`）画在 `(row=B, column=A)` 上，写的是「列项 A 使用行项 B」，
+ * 真实证据方向是 **A→B**：`contributing(A, B)`、标题 `A → B`。
+ * 绿（`row_uses_col`）/黑（`mutual`）/间接格都按 `row → column` 读。
+ *
+ * 因此 [`mirrorDsmCells`] 补出的镜像蓝格与原始绿格解析出**同一对端点**，证据 IDs 天然复用。
+ */
+export function dsmCellEndpoints(
+  position: { row: number; col: number },
+  cell?: { uses_direction: DsmCell["uses_direction"] } | null,
+): DsmEdgeEndpoints {
+  if (cell?.uses_direction === "col_uses_row") {
+    return { src: position.col, dst: position.row };
+  }
+  return { src: position.row, dst: position.col };
+}
+
+function compareDsmCells(left: DsmCell, right: DsmCell): number {
+  return left.row - right.row || left.column - right.column;
+}
+
+/**
+ * 为单向直接格补转置镜像格（NDepend 蓝/绿/黑对称矩阵语义）。
+ *
+ * 核心 `dsm.rs` 只按原始依赖方向产出 `row_uses_col` 格（`evidence_ids` 体积不翻倍），
+ * 矩阵却按对称视角阅读：所以投影阶段要给每个**非对角、单向直接**的格在实际的转置位置
+ * `(column, row)` 补一个 `col_uses_row` 蓝格——绿色写「行项 A 用列项 B」，蓝色写
+ * 「列项 A 用行项 B」，两者是同一份证据的两个摆放位置，方向语义完全相同。
+ *
+ * - 互依（`mutual`）两侧本来就是真实格：镜像位置被占用时保持真实格，**不覆盖、不重复**；
+ * - 传递闭包（`indirect_reachable`）不是直接引用，补反向格等于编造一条反向证据——一律不补；
+ * - 对角格没有反向位置，不补；
+ * - `in_upper_triangle` 归零：违例红角属于真实格，跟着转置会在上三角凭空造出违例；
+ * - 不修改入参（镜像格是新对象，其余字段原样引用），输出按 `(row, column)` 升序，
+ *   与核心输出口径一致，绘制/命中/二分查找都不用改。
+ */
+export function mirrorDsmCells(cells: readonly DsmCell[], count: number): DsmCell[] {
+  const inRange = (cell: DsmCell): boolean =>
+    cell.row >= 0 && cell.row < count && cell.column >= 0 && cell.column < count;
+  /** 已占用的位置（`row * count + column`），含真实格与本次新补的镜像格。 */
+  const taken = new Set<number>();
+  for (const cell of cells) {
+    if (inRange(cell)) taken.add(cell.row * count + cell.column);
+  }
+  const mirrors: DsmCell[] = [];
+  for (const cell of cells) {
+    if (cell.uses_direction !== "row_uses_col") continue;
+    if (cell.row === cell.column) continue;
+    if (!inRange(cell)) continue;
+    const mirrorKey = cell.column * count + cell.row;
+    if (taken.has(mirrorKey)) continue;
+    taken.add(mirrorKey);
+    mirrors.push({
+      ...cell,
+      row: cell.column,
+      column: cell.row,
+      uses_direction: "col_uses_row",
+      in_upper_triangle: false,
+    });
+  }
+  return cells.slice().concat(mirrors).sort(compareDsmCells);
+}
+
 /** 按行索引非空单元格；每行保持 column 升序（核心输出本来就按 row,column 排序）。 */
 export function indexDsmCells(cells: readonly DsmCell[], count: number): DsmCell[][] {
   const rows: DsmCell[][] = Array.from({ length: count }, () => []);
@@ -234,17 +309,33 @@ export function cellBucket(count: number): 0 | 1 | 2 | 3 {
   return 1;
 }
 
-/** 单元格填充色：热力档整体提一档饱和度，否则 2px 的点会融进背景。 */
-export function cellFill(
-  palette: DsmPalette,
-  bucket: 0 | 1 | 2 | 3,
-  lod: DsmLod,
-  isCycle: boolean,
-  count: number,
-): string {
-  if (isCycle) return lod === "heat" || count >= 10 ? palette.cycleHi : palette.cycle;
-  if (lod === "heat") return bucket >= 2 ? palette.occ[2] : palette.occ[1];
-  return bucket === 3 ? palette.occ[2] : bucket === 2 ? palette.occ[1] : palette.occ[0];
+/** 单元格填充：方向语义 + 强度（alpha）分开返回，Canvas 侧用 globalAlpha 统一施加。 */
+export interface DsmCellPaint {
+  fill: string;
+  alpha: number;
+}
+
+/**
+ * 单元格配色（v1 `uses_direction`，不按行列猜方向）。
+ *
+ * - 蓝色：列项使用行项（`col_uses_row`）；
+ * - 绿色：行项使用列项（`row_uses_col`）；
+ * - 黑色：互依（`mutual`）或仅经传递闭包可达（`indirect_reachable`，用低透明度区分）；
+ * - 红色系：SCC 内单元格（`is_cycle`）由外层红色 SCC 框强化。
+ *
+ * 强度来自引用条数；热力档（<8px）统一用不透明填充，2px 点才能看清。
+ */
+export function cellPaint(palette: DsmPalette, cell: DsmCell, lod: DsmLod): DsmCellPaint {
+  const bucket = cellBucket(cell.count);
+  if (cell.is_cycle) {
+    return { fill: lod === "heat" || cell.count >= 10 ? palette.cycleHi : palette.cycle, alpha: 1 };
+  }
+  if (cell.uses_direction === "mutual") return { fill: palette.mutual, alpha: 0.92 };
+  // 间接可达不是直接引用：用低透明度 + 细边框，避免和真实耦合混同。
+  if (cell.uses_direction === "indirect_reachable") return { fill: palette.mutual, alpha: 0.28 };
+  const line = cell.uses_direction === "col_uses_row" ? palette.blue : palette.green;
+  const alpha = lod === "heat" ? (bucket >= 2 ? 1 : 0.85) : 0.34 + bucket * 0.2;
+  return { fill: line, alpha };
 }
 
 export function formatCellCount(count: number): string {
@@ -258,11 +349,18 @@ export interface DsmPalette {
   headerBg: string;
   headerText: string;
   headerMuted: string;
-  occ: [string, string, string];
+  /** 列依赖行（`col_uses_row`）的蓝色。 */
+  blue: string;
+  /** 行依赖列（`row_uses_col`）的绿色。 */
+  green: string;
+  /** 互依 / 传递闭环的黑色。 */
+  mutual: string;
   cycle: string;
   cycleHi: string;
   /** 循环块边框与循环行名的文字色：必须用高对比语义色，不能拿浅色填充当文字。 */
   cycleText: string;
+  /** MFAS 推荐拆环格的橙色角标。 */
+  mfas: string;
   diag: string;
   upper: string;
   crosshair: string;
@@ -363,10 +461,29 @@ export function drawDsm(input: DsmDrawInput): DsmDrawStats {
       const x = Math.round(rect.x);
       const y = Math.round(rect.y);
       const size2 = Math.max(1, Math.round(geometry.cell) - (lod === "heat" ? 0 : 1));
-      const bucket = cellBucket(cell.count);
-      ctx.fillStyle = cellFill(palette, bucket, lod, cell.is_cycle, cell.count);
+      const paint = cellPaint(palette, cell, lod);
+      const previousAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = paint.alpha;
+      ctx.fillStyle = paint.fill;
       ctx.fillRect(x, y, size2, size2);
+      ctx.globalAlpha = previousAlpha;
       drawn += 1;
+      // 间接可达格：只画 1px 内框，提示「不是直接引用」。
+      if (cell.uses_direction === "indirect_reachable" && geometry.cell >= 8) {
+        ctx.strokeStyle = palette.mutual;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, size2 - 1, size2 - 1);
+      }
+      // MFAS 推荐拆环格：右上角橙色角标（缩到 8px 以下只留色块，不画角标）。
+      if (cell.mfas_recommended && geometry.cell >= 8) {
+        ctx.fillStyle = palette.mfas;
+        ctx.beginPath();
+        ctx.moveTo(x + size2, y);
+        ctx.lineTo(x + size2 - 6, y);
+        ctx.lineTo(x + size2, y + 6);
+        ctx.closePath();
+        ctx.fill();
+      }
       // 上三角违例：右下角一个小三角，缩到热力档也能看见方向错乱。
       if (cell.in_upper_triangle && geometry.cell >= 6) {
         ctx.fillStyle = palette.upper;

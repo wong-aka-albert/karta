@@ -245,6 +245,9 @@ pub fn definitions() -> Value {
                     "src": { "type": "string", "description": "可选:与 dst 成对传入，查看两模块/文件间的精确贡献引用" },
                     "dst": { "type": "string", "description": "可选:目标模块/文件路径" },
                     "hide_tests": { "type": "boolean", "default": true },
+                    "include_type_only": { "type": "boolean", "default": false, "description": "是否纳入纯类型依赖" },
+                    "tree_mode": { "type": "string", "enum": ["physical", "logical_domain"], "default": "physical", "description": "物理包树或逻辑业务域树" },
+                    "cycle_report": { "type": "boolean", "default": false, "description": "附带双层 SCC 归因与 MFAS 拆环报告" },
                     "reduce": { "type": "boolean", "default": false, "description": "传递约简，折叠跨层冗余边" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
                 }

@@ -2,7 +2,7 @@
 //!
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 
-use karta_core::{Extractor, FileFragment, Language, NodeKind, Relation, SourceFile};
+use karta_core::{EdgeScope, Extractor, FileFragment, Language, NodeKind, Relation, SourceFile};
 
 use crate::paths::relative_candidates;
 use crate::{JsExtractor, TsExtractor};
@@ -32,6 +32,42 @@ fn has_edge(fragment: &FileFragment, src: &str, relation: Relation, dst: &str) -
         .edges
         .iter()
         .any(|edge| edge.src == src && edge.relation == relation && edge.dst == dst)
+}
+
+/// 指定边的作用域(找不到边时直接失败,便于定位)。
+fn edge_scope(fragment: &FileFragment, src: &str, relation: Relation, dst: &str) -> EdgeScope {
+    fragment
+        .edges
+        .iter()
+        .find(|edge| edge.src == src && edge.relation == relation && edge.dst == dst)
+        .unwrap_or_else(|| {
+            panic!(
+                "缺少边 {src} -[{relation:?}]-> {dst};实际有 {:?}",
+                fragment.edges
+            )
+        })
+        .scope
+}
+
+/// 导入边的目标 → 作用域。
+fn import_scopes(fragment: &FileFragment) -> Vec<(String, EdgeScope)> {
+    let mut imports: Vec<(String, EdgeScope)> = fragment
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == Relation::Imports)
+        .map(|edge| (edge.dst.clone(), edge.scope))
+        .collect();
+    imports.sort();
+    imports
+}
+
+/// 某个导入目标的作用域。
+fn import_scope(fragment: &FileFragment, dst: &str) -> EdgeScope {
+    import_scopes(fragment)
+        .into_iter()
+        .find(|(target, _)| target == dst)
+        .unwrap_or_else(|| panic!("缺少到 {dst} 的导入边:{:?}", import_scopes(fragment)))
+        .1
 }
 
 #[test]
@@ -267,4 +303,257 @@ fn relative_specifiers_expand_like_bundlers() {
 #[test]
 fn bare_specifiers_are_external() {
     assert!(relative_candidates("src/a.js", "react", &["js"], &["index"]).is_empty());
+}
+
+// ---- 纯类型导入 / 导出 ---------------------------------------------------------
+
+#[test]
+fn import_type_statements_are_type_only() {
+    let source = r#"
+import type { Foo } from "./types";
+import type Widget from "./widget";
+import { helper } from "./util";
+"#;
+    let fragment = fragment(Language::TypeScript, "web/src/app.ts", source);
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/types.ts"),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/widget.ts"),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/util.ts"),
+        EdgeScope::Production,
+        "普通 import 是生产依赖"
+    );
+}
+
+#[test]
+fn inline_type_specifiers_are_type_only_only_when_every_name_is_a_type() {
+    let source = r#"
+import { type OnlyTypes } from "./all-type";
+import { type Mixed, value } from "./mixed";
+import Default, { type Other } from "./default-and-type";
+"#;
+    let fragment = fragment(Language::TypeScript, "web/src/app.ts", source);
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/all-type.ts"),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/mixed.ts"),
+        EdgeScope::Production,
+        "`import {{ type Mixed, value }}` 里有值导入,整条不是纯类型"
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/src/default-and-type.ts"),
+        EdgeScope::Production,
+        "默认导入是值位置"
+    );
+}
+
+#[test]
+fn type_annotations_and_heritage_are_type_only() {
+    let source = r#"
+interface Options { retries: number }
+interface Base {}
+interface Derived extends Base {}
+
+class Worker implements Options {
+  options: Options;
+  constructor(private readonly store: Options) {}
+  run(input: Options): Options { return input; }
+}
+
+class Parent {}
+class Child extends Parent {}
+"#;
+    let fragment = fragment(Language::TypeScript, "web/model.ts", source);
+    // 参数/返回/字段/参数属性都是编译期位置。
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/model.ts::Worker::run",
+            Relation::References,
+            "web/model.ts::Options"
+        ),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/model.ts::Worker",
+            Relation::HasField,
+            "web/model.ts::Options"
+        ),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/model.ts::Worker",
+            Relation::Implements,
+            "web/model.ts::Options"
+        ),
+        EdgeScope::TypeOnly
+    );
+    // 接口 `extends` 只在编译期;类 `extends` 是运行期原型链。
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/model.ts::Derived",
+            Relation::Inherits,
+            "web/model.ts::Base"
+        ),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/model.ts::Child",
+            Relation::Inherits,
+            "web/model.ts::Parent"
+        ),
+        EdgeScope::Production
+    );
+}
+
+#[test]
+fn runtime_uses_stay_production() {
+    let source = r#"
+class Store {}
+function helper() {}
+export function boot() {
+  helper();
+  return new Store();
+}
+"#;
+    let fragment = fragment(Language::TypeScript, "web/boot.ts", source);
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/boot.ts::boot",
+            Relation::Calls,
+            "web/boot.ts::helper"
+        ),
+        EdgeScope::Production
+    );
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "web/boot.ts::boot",
+            Relation::References,
+            "web/boot.ts::Store"
+        ),
+        EdgeScope::Production,
+        "`new Store()` 是运行期引用"
+    );
+}
+
+#[test]
+fn barrel_reexports_keep_the_module_specifier_shape() {
+    let source = r#"
+export { helper } from "./util";
+export * from "./all";
+export type { Options } from "./types";
+export { type Mode } from "./mode";
+import Legacy = require("./legacy");
+"#;
+    let fragment = fragment(Language::TypeScript, "web/index.ts", source);
+    assert_eq!(
+        import_scope(&fragment, "file:web/util.js"),
+        EdgeScope::Production,
+        "具名值重导出"
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/all.ts"),
+        EdgeScope::Production,
+        "`export * from` 是值重导出"
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/types.ts"),
+        EdgeScope::TypeOnly
+    );
+    assert_eq!(
+        import_scope(&fragment, "file:web/mode.ts"),
+        EdgeScope::TypeOnly
+    );
+    assert!(
+        import_scopes(&fragment)
+            .iter()
+            .any(|(target, _)| target == "file:web/legacy.ts"),
+        "`import Legacy = require(...)` 的说明符挂在 import_require_clause 上:{:?}",
+        import_scopes(&fragment)
+    );
+}
+
+// ---- 测试文件 -----------------------------------------------------------------
+
+#[test]
+fn test_file_edges_are_all_marked_test() {
+    let source = r#"
+import { helper } from "./util";
+import type { Options } from "./types";
+
+interface Local {}
+
+export class Store {
+  run(options: Options): Local { helper(); return {} as Local; }
+}
+"#;
+    let fragment = fragment(Language::TypeScript, "web/src/store.test.ts", source);
+    let scopes: Vec<EdgeScope> = fragment
+        .edges
+        .iter()
+        .filter(|edge| edge.relation != Relation::Contains)
+        .map(|edge| edge.scope)
+        .collect();
+    assert!(!scopes.is_empty());
+    assert!(
+        scopes.iter().all(|scope| *scope == EdgeScope::Test),
+        "测试文件里发出的引用一律 Test(优先于 TypeOnly):{:?}",
+        fragment.edges
+    );
+    assert!(
+        fragment
+            .unresolved
+            .iter()
+            .all(|reference| reference.scope == EdgeScope::Test),
+        "测试文件的未解析引用也要标 Test:{:?}",
+        fragment.unresolved
+    );
+    assert!(!fragment.unresolved.is_empty());
+}
+
+#[test]
+fn tests_directory_and_spec_suffix_are_test_files() {
+    for path in [
+        "web/src/__tests__/store.ts",
+        "web/src/store.spec.tsx",
+        "web/store.test.mjs",
+    ] {
+        let fragment = fragment(
+            Language::JavaScript,
+            path,
+            "import { helper } from \"./util\";\nhelper();\n",
+        );
+        let scopes = import_scopes(&fragment);
+        assert!(!scopes.is_empty(), "{path} 应有相对导入边");
+        assert!(
+            scopes.iter().all(|(_, scope)| *scope == EdgeScope::Test),
+            "{path} 是测试文件:{scopes:?}"
+        );
+    }
+    // 生产文件不受影响。
+    let production = fragment(
+        Language::TypeScript,
+        "web/src/testing.ts",
+        "import { helper } from \"./util\";\nhelper();\n",
+    );
+    assert_eq!(
+        import_scope(&production, "file:web/src/util.js"),
+        EdgeScope::Production
+    );
 }

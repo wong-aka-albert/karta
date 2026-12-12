@@ -17,12 +17,20 @@
 //! - **无边限定的调用默认带包名**:同包跨文件调用靠它收窄;
 //! - **外部选择子不落本地边**:`fmt.Errorf(...)` 与 `w.Header().Set(...)` 的 receiver
 //!   既不是本仓的包也不是已知类型,本地解析不到就只留待链接的名字;
-//! - **复合字面量不推类型**:`app := &App{}` 不产生 receiver 类型,只有
-//!   `var app App` / 接收者 / 参数这种显式标注才会把 `app.Handle()` 收窄到 `App::Handle`。
+//! - **只认静态可判的 receiver 类型**:`var app App` / 参数 / 接收者这类显式标注,
+//!   以及 `app := &App{}` 这种**复合字面量**都算(`App{}` 的类型写在源码里);
+//!   `app := NewApp()` 这类函数返回值不推 —— 返回类型不在语法树上,猜就会误连;
+//! - **测试作用域**:`*_test.go` 里发出的边与引用整文件标 `EdgeScope::Test`,
+//!   默认视图据此把测试依赖与生产依赖分开;
+//! - **导入别名与主版本目录**:`u "example.com/mod/pkg/util"` 的调用处 `u.Helper()`
+//!   还原成包名 `util`;`example.com/mod/v2` 这类主版本目录的包名取前一段,
+//!   这样链接阶段按包名/作用域尾段收窄时才对得上。
+
+use std::collections::HashMap;
 
 use karta_core::{
-    FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
-    make_symbol_id,
+    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
+    Relation, make_symbol_id, strip_quotes,
 };
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
@@ -44,7 +52,29 @@ pub(crate) fn extract(file: &str, source: &str, tree: &Tree) -> FileFragment {
     walker.push_package_scope(tree.root_node());
     walker.visit_container(tree.root_node(), &format!("file:{file}"));
     walker.scan_bodies();
-    walker.builder.finish()
+    let mut fragment = walker.builder.finish();
+    // `*_test.go` 整个文件都是测试代码:文件发出的边与待链接引用统一标测试作用域。
+    if is_test_file(file) {
+        mark_scope(&mut fragment, EdgeScope::Test);
+    }
+    fragment
+}
+
+/// 是否是 Go 的测试文件(`*_test.go`)。
+pub(crate) fn is_test_file(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.ends_with("_test.go"))
+}
+
+/// 把本文件发出的全部边与引用标成指定使用场景。
+fn mark_scope(fragment: &mut FileFragment, scope: EdgeScope) {
+    for edge in &mut fragment.edges {
+        edge.scope = scope;
+    }
+    for reference in &mut fragment.unresolved {
+        reference.scope = scope;
+    }
 }
 
 /// 待扫描的函数体:条目处理完、符号表齐了再解析调用。
@@ -69,6 +99,8 @@ struct Walker<'a, 'tree> {
     bodies: Vec<Body<'tree>>,
     /// 文件级包名(`package x`);用作无限定调用的默认限定。
     package: Option<String>,
+    /// 导入包名事实:调用处的限定名(别名,或路径末段)→ 包名。
+    package_aliases: HashMap<String, String>,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -79,6 +111,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             builder: FragmentBuilder::new(file, "go"),
             bodies: Vec::new(),
             package: None,
+            package_aliases: HashMap::new(),
         }
     }
 
@@ -247,28 +280,39 @@ impl<'a, 'tree> Walker<'a, 'tree> {
 
     fn visit_import(&mut self, node: TsNode<'tree>) {
         let line = line_of(node);
-        for target in self.import_targets(node) {
-            self.builder.push_file_import(&target, line);
+        for spec in self.import_specs(node) {
+            self.builder.push_unresolved(
+                &format!("file:{}", self.file),
+                Relation::Imports,
+                &spec.path,
+                "",
+                line,
+            );
+            // `u "example.com/mod/pkg/util"`:调用处写 `u.Helper()`,链接阶段认的是包名。
+            if let Some(alias) = spec.alias {
+                self.package_aliases.insert(alias, spec.package);
+            }
+            for target in import_dirs(&spec.path) {
+                self.builder.push_file_import(&target, line);
+            }
         }
     }
 
-    /// 每个 `import_spec` 给出包目录候选(排序去重,保证确定性)。
-    fn import_targets(&self, node: TsNode<'tree>) -> Vec<String> {
-        let mut dirs = Vec::new();
+    /// 一个 `import_declaration` 下的全部导入事实(原始路径 + 别名 + 包名)。
+    fn import_specs(&self, node: TsNode<'tree>) -> Vec<ImportSpec> {
+        let mut specs = Vec::new();
         for child in named_children(node) {
             match child.kind() {
-                "import_spec" => collect_import_spec(child, self.source, &mut dirs),
+                "import_spec" => push_import_spec(child, self.source, &mut specs),
                 "import_spec_list" => {
                     for spec in named_children(child) {
-                        collect_import_spec(spec, self.source, &mut dirs);
+                        push_import_spec(spec, self.source, &mut specs);
                     }
                 }
                 _ => {}
             }
         }
-        dirs.sort();
-        dirs.dedup();
-        dirs
+        specs
     }
 
     // ---- 阶段 3:函数体里的调用 ------------------------------------------------
@@ -328,11 +372,22 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             Receiver::Free | Receiver::SelfScope => String::new(),
             Receiver::Qualified(qualifier) => qualifier,
         };
+        // 同包接收者方法:本文件里 `包名::类型::方法` 确实存在时直接落边。
+        // 否则 `c.Save()` 只能靠链接阶段按作用域尾段收窄,白白多一轮。
+        if let Some(target) = self.same_package_method(&qualifier, &name) {
+            self.builder
+                .push_edge(owner.clone(), target, Relation::Calls, line);
+            return;
+        }
         // Go 的包内符号默认带包名:同包跨文件调用靠它收窄。
         let qualifier = if qualifier.is_empty() {
             self.package.clone().unwrap_or_default()
         } else {
-            qualifier
+            // 别名 `u "mod/pkg/util"` 的调用处写 `u.Helper()`,还原成包名 `util`。
+            self.package_aliases
+                .get(&qualifier)
+                .cloned()
+                .unwrap_or(qualifier)
         };
         self.builder.emit_call(
             owner,
@@ -344,6 +399,20 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             line,
             POLICY,
         );
+    }
+
+    /// 同包接收者方法的精确目标:本文件声明过该类型,且 `包名::类型::方法` 节点确在。
+    ///
+    /// 只认精确 ID,不做「作用域 + 名字」的退化匹配:`c.Missing()` 不许连到同包的
+    /// 自由函数 `Missing`,也不许连到别的类型上的同名方法。
+    fn same_package_method(&self, ty: &str, name: &str) -> Option<NodeId> {
+        let ty = ty.trim();
+        if ty.is_empty() || !self.builder.has_local_type(ty) {
+            return None;
+        }
+        let package = self.package.clone()?;
+        let id = make_symbol_id(self.file, &[package, ty.to_string()], name);
+        self.builder.contains_node(&id).then_some(id)
     }
 
     /// 调用的名字、receiver 与行号;`function` 不是能识别的形状时返回 `None`。
@@ -407,10 +476,16 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             return;
         }
         match node.kind() {
-            "type_identifier" | "identifier" => {
+            "type_identifier" | "identifier" | "qualified_type" => {
                 let Some((qualifier, name)) = self.type_path_parts(node) else {
                     return;
                 };
+                // `u.Cache` 与调用处同一条纪律:别名要还原成包名。
+                let qualifier = self
+                    .package_aliases
+                    .get(&qualifier)
+                    .cloned()
+                    .unwrap_or(qualifier);
                 let line = line_of(node);
                 self.builder.emit_type_relation(
                     owner,
@@ -497,30 +572,80 @@ fn is_declaration_kind(kind: &str) -> bool {
     )
 }
 
-/// 一个 `import_spec` 的包目录候选。
-///
-/// `alias "path"` / `_ "path"` / 纯路径都取那个带引号(或反引号)的部分。
-fn collect_import_spec(spec: TsNode<'_>, source: &str, out: &mut Vec<String>) {
-    let text = text_of(spec, source);
-    let path = text
-        .split_whitespace()
-        .find(|part| part.starts_with('"') || part.starts_with('`'))
-        .unwrap_or(&text);
-    out.extend(import_dirs(path));
+/// 一条 `import_spec` 的原始事实:完整导入路径、可选别名与包名。
+struct ImportSpec {
+    /// `u "example.com/mod/pkg/util"` 里的 `u`;`_`、`.` 与无别名都是 `None`。
+    alias: Option<String>,
+    /// 去引号后的完整导入路径(go.work `replace` 的全图链接要用它)。
+    path: String,
+    /// 包名(路径末段;`/v2` 这类主版本目录取前一段)。
+    package: String,
 }
 
-/// 收集参数、接收者与 `var` 声明里的局部名字和显式类型。
+/// 解析一条 `import_spec` 成 [`ImportSpec`]。
+fn push_import_spec(spec: TsNode<'_>, source: &str, out: &mut Vec<ImportSpec>) {
+    let Some(path) = spec
+        .child_by_field_name("path")
+        .map(|path| strip_quotes(&text_of(path, source)).to_string())
+        .filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    // `name` 字段是别名;`_` / `.` 不引入包名限定,不算别名。
+    let alias = spec
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "package_identifier")
+        .map(|name| text_of(name, source))
+        .filter(|alias| !alias.is_empty());
+    out.push(ImportSpec {
+        alias,
+        package: go_package_name(&path),
+        path,
+    });
+}
+
+/// Go 导入路径 → 包名:末段;`/v2` 这类主版本目录取前一段。
+///
+/// 真实包名写在被导入包的 `package` 子句里(单文件看不到),按 Go 的路径约定取末段;
+/// `example.com/mod/v2` 这种主版本目录本身不是包名,退一段才是。
+pub(crate) fn go_package_name(path: &str) -> String {
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let mut last = segments.last().copied().unwrap_or_default();
+    if is_major_version(last) && segments.len() >= 2 {
+        last = segments[segments.len() - 2];
+    }
+    last.to_string()
+}
+
+/// 是否 Go 的主版本目录(`v2`、`v10`)。
+pub(crate) fn is_major_version(segment: &str) -> bool {
+    segment.len() >= 2
+        && segment.starts_with('v')
+        && segment[1..].chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// 收集参数、接收者、`var` 声明与短变量声明里的局部名字和静态类型。
 fn collect_locals(node: TsNode<'_>, source: &str, out: &mut LocalBindings) {
     match node.kind() {
         "parameter_declaration" | "var_spec" => {
+            // `var app App`:显式标注优先;`var app = &App{}` 退回复合字面量。
             let ty = node
                 .child_by_field_name("type")
-                .map(|ty| normalize_type(&text_of(ty, source)));
+                .map(|ty| normalize_type(&text_of(ty, source)))
+                .or_else(|| {
+                    node.child_by_field_name("value")
+                        .and_then(|value| constructed_type(value, source))
+                });
             if let Some(name) = declaration_name(node, source) {
                 out.note(&name, ty);
             }
         }
-        // `var app App` 缺 `type` 时在 `var_spec` 上补,这里只保证名字先入表。
+        // `app := &App{}`:类型写在复合字面量里,属于静态可判的事实。
+        "short_var_declaration" => collect_short_var(node, source, out),
+        // `var` 块与声明语句本身没有 `type` 字段时,名字先入表(遮蔽用)。
         "field_declaration" | "var_declaration" => {
             let ty = node
                 .child_by_field_name("type")
@@ -540,6 +665,48 @@ fn collect_locals(node: TsNode<'_>, source: &str, out: &mut LocalBindings) {
     }
     for child in named_children(node) {
         collect_locals(child, source, out);
+    }
+}
+
+/// `app := &App{}` / `a, b := &A{}, &B{}`:按位置对齐后逐个登记类型。
+///
+/// 值比名字少(`x, err := make()`):多出来的名字只入表,不推类型。
+fn collect_short_var(node: TsNode<'_>, source: &str, out: &mut LocalBindings) {
+    let (Some(left), Some(right)) = (
+        node.child_by_field_name("left"),
+        node.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    let names = named_children(left);
+    let values = named_children(right);
+    for (index, name) in names.iter().enumerate() {
+        let ty = values
+            .get(index)
+            .and_then(|value| constructed_type(*value, source));
+        let name = normalize_type(&text_of(*name, source));
+        out.note(&name, ty);
+    }
+}
+
+/// 复合字面量构造出的类型名:`&App{}` / `App{}` / `pkg.App{}`。
+///
+/// 只认**具名类型**(`type_identifier` / `qualified_type`):`map[string]int{}`、
+/// `[]Item{}`、`struct{...}{}` 这些匿名类型不产生 receiver 类型;函数调用的返回值
+/// 也不在语法树上,一律不猜。
+fn constructed_type(node: TsNode<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        // `&App{}` / `*App{}` 的取地址/解引用不改变类型。
+        "unary_expression" => node
+            .child_by_field_name("operand")
+            .and_then(|operand| constructed_type(operand, source)),
+        "composite_literal" => {
+            let ty = node.child_by_field_name("type")?;
+            matches!(ty.kind(), "type_identifier" | "qualified_type")
+                .then(|| normalize_type(&text_of(ty, source)))
+                .filter(|ty| !ty.is_empty())
+        }
+        _ => None,
     }
 }
 

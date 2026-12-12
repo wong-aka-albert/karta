@@ -370,6 +370,8 @@ mod tests {
             language: Some("rust".into()),
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/lib.rs".into(),
             dst: "src/lib.rs::run".into(),
             relation: Relation::Contains,

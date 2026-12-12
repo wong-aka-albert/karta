@@ -80,13 +80,13 @@ include = ["crates/karta-cli/**"]
 [[modules]]
 id = "web"
 label = "React 工作台"
-include = ["web/src/**"]
+include = ["web/src/**", "web/package.json", "web/tsconfig.json"]
 
 # 构建脚本/vite 配置也是仓库代码,显式归档,避免它们变成「未归档逃逸」。
 [[modules]]
 id = "tooling"
 label = "构建与脚本"
-include = ["scripts/**", "web/scripts/**", "web/*.ts"]
+include = ["Cargo.toml", "scripts/**", "web/scripts/**", "web/*.ts"]
 
 # ---- 允许的依赖方向 -------------------------------------------------------
 #

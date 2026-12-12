@@ -15,6 +15,8 @@ function container(overrides: Partial<ArchNode> = {}): ArchNode {
     label: "src",
     path: "src",
     kind: "group",
+    unit_kind: "package",
+    instability: 0,
     expanded: false,
     file_count: 422,
     directory_count: 15,

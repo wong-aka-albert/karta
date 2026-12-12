@@ -964,6 +964,8 @@ mod tests {
 
     fn edge(src: &str, dst: &str) -> Edge {
         Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: format!("file:{src}"),
             dst: format!("file:{dst}"),
             relation: Relation::Imports,

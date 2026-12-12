@@ -222,6 +222,8 @@ mod tests {
         });
         for line in 1..=2 {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "web/src/app.ts::caller".into(),
                 dst: "core/src/lib.rs::run".into(),
                 relation: Relation::Calls,
@@ -232,6 +234,8 @@ mod tests {
         }
         if core_to_web {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: "core/src/lib.rs::run".into(),
                 dst: "web/src/app.ts::caller".into(),
                 relation: Relation::Calls,

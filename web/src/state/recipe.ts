@@ -3,7 +3,9 @@ import type {
   ContractProtocol,
   DataViewMode,
   DsmGranularity,
+  DsmSequencing,
   FlowLaneGranularity,
+  HierarchyTreeMode,
   ReflexionMode,
   Relation,
   ViewFilters,
@@ -19,8 +21,16 @@ export interface ViewRecipe {
   expanded: string[];
   /** 架构图目录作用域（null 表示全仓顶层分组）。 */
   archScope: string | null;
+  /** 架构包含树口径：物理包/目录树或逻辑业务域树。 */
+  archTreeMode: HierarchyTreeMode;
+  /** 是否内联最多 10 条证据样本；大仓默认 false，靠 evidence_ids 按需下钻。 */
+  archInlineSamples: boolean;
   /** DSM 聚合粒度。 */
   dsmGranularity: DsmGranularity;
+  /** DSM 行列排序（Lattix 分区 / AEAP / ALAP）。 */
+  dsmSequencing: DsmSequencing;
+  /** 是否补充传递闭包可达格。 */
+  dsmIndirect: boolean;
   /** DSM 目录作用域前缀（null 表示全仓）。 */
   dsmScope: string | null;
   /** DSM 行列上限；0 表示全部（受核心 DSM_MAX_LIMIT 保护）。 */
@@ -111,6 +121,9 @@ export const SOURCE_RELATIONS: Relation[] = [
   "uses",
 ];
 
+/** 清单声明依赖：`Cargo.toml`/`package.json` 等静态解析出的包级依赖。 */
+export const MANIFEST_RELATIONS: Relation[] = ["manifest_dep"];
+
 /**
  * 跨边界关系：客户端→端点（HTTP/RPC/MCP）、端点→Handler、读写表、外键与异步事件。
  *
@@ -130,34 +143,12 @@ export const BOUNDARY_RELATIONS: Relation[] = [
   "subscribes_event",
 ];
 
-/** 全部可选关系，顺序即左栏按钮顺序（源码关系在前，跨边界关系在后）。 */
-export const ALL_RELATIONS: Relation[] = [...SOURCE_RELATIONS, ...BOUNDARY_RELATIONS];
-
-/**
- * v1 默认关系集：只有 7 条源码直连关系。
- *
- * 旧版本把「用户没动过筛选」和「用户显式只选这 7 条」存成了同一个列表，无法区分；
- * 升级时按保守口径处理：仅当列表恰好等于这个集合时才补上 7 条跨边界关系，
- * 任何自定义组合都原样保留。
- */
-export const LEGACY_DEFAULT_RELATIONS: Relation[] = [...SOURCE_RELATIONS];
-
-/**
- * 把 v1 缓存里的配方升级到当前默认口径。
- *
- * 背景：新增 BOUNDARY_RELATIONS 后，浏览器里存着的旧配方仍带 7 条源码关系，
- * 刷新后会把 HTTP/表跨边界边静默屏蔽——用户看到的分层架构与契约视图又打架。
- */
-export function migrateLegacyRecipe(recipe: ViewRecipe): ViewRecipe {
-  const relations = recipe.filters.relations;
-  const legacyDefault = relations.length === LEGACY_DEFAULT_RELATIONS.length
-    && LEGACY_DEFAULT_RELATIONS.every((relation) => relations.includes(relation));
-  if (!legacyDefault) return recipe;
-  return {
-    ...recipe,
-    filters: { ...recipe.filters, relations: [...ALL_RELATIONS] },
-  };
-}
+/** 全部可选关系，顺序即左栏按钮顺序（源码关系 → 清单依赖 → 跨边界关系）。 */
+export const ALL_RELATIONS: Relation[] = [
+  ...SOURCE_RELATIONS,
+  ...MANIFEST_RELATIONS,
+  ...BOUNDARY_RELATIONS,
+];
 
 export function defaultRecipe(): ViewRecipe {
   return {
@@ -167,7 +158,11 @@ export function defaultRecipe(): ViewRecipe {
     to: null,
     expanded: [],
     archScope: null,
+    archTreeMode: "physical",
+    archInlineSamples: false,
     dsmGranularity: "group",
+    dsmSequencing: "component_partition",
+    dsmIndirect: false,
     dsmScope: null,
     dsmLimit: 0,
     filters: {
@@ -246,11 +241,20 @@ export function normalizeDsmLimit(limit: number): number {
   return Math.max(1, Math.min(DSM_MAX_LIMIT, Math.round(limit)));
 }
 
+/** DSM 排序模式：非法值回落 Lattix 分区。 */
+export function normalizeDsmSequencing(value: DsmSequencing): DsmSequencing {
+  return value === "aeap_banding" || value === "alap_banding" ? value : "component_partition";
+}
+
 export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
   return {
     ...recipe,
     expanded: [...new Set(recipe.expanded)].sort(),
     archScope: normalizeScopeToken(recipe.archScope),
+    archTreeMode: recipe.archTreeMode === "logical_domain" ? "logical_domain" : "physical",
+    archInlineSamples: recipe.archInlineSamples === true,
+    dsmSequencing: normalizeDsmSequencing(recipe.dsmSequencing),
+    dsmIndirect: recipe.dsmIndirect === true,
     dsmScope: normalizeScopeToken(recipe.dsmScope),
     dsmLimit: normalizeDsmLimit(recipe.dsmLimit),
     filters: {

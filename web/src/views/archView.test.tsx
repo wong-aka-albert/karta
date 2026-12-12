@@ -1,7 +1,14 @@
 import type { ReactElement, ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { ArchNode } from "../api/types";
-import { ArchBreadcrumb, ArchGuardrailBanner, scopeSegments, type PendingExpansion } from "./archChrome";
+import {
+  ARCH_ACTIVE_NODE_BUDGET,
+  ArchBreadcrumb,
+  ArchGuardrailBanner,
+  overActiveNodeBudget,
+  scopeSegments,
+  type PendingExpansion,
+} from "./archChrome";
 
 /** 一个 422 文件、12 个直接子项的大目录。 */
 function container(overrides: Partial<ArchNode> = {}): ArchNode {
@@ -10,6 +17,8 @@ function container(overrides: Partial<ArchNode> = {}): ArchNode {
     label: "api",
     path: "src/api",
     kind: "directory",
+    unit_kind: "directory",
+    instability: 0,
     expanded: false,
     file_count: 422,
     directory_count: 12,
@@ -131,5 +140,14 @@ describe("架构作用域面包屑", () => {
     expect(ArchBreadcrumb({ scope: null, onEnterScope: vi.fn(), onOpenInDsm: vi.fn() })).toBeNull();
     expect(scopeSegments(null)).toEqual([]);
     expect(scopeSegments("/src/api/")).toEqual(["src", "api"]);
+  });
+});
+describe("架构活跃节点预算：>500 提示并一键 DSM", () => {
+  it("阈值是 500，等于上限仍可渲染，超出才提示", () => {
+    expect(ARCH_ACTIVE_NODE_BUDGET).toBe(500);
+    expect(overActiveNodeBudget(0)).toBe(false);
+    expect(overActiveNodeBudget(ARCH_ACTIVE_NODE_BUDGET)).toBe(false);
+    expect(overActiveNodeBudget(ARCH_ACTIVE_NODE_BUDGET + 1)).toBe(true);
+    expect(overActiveNodeBudget(20_000)).toBe(true);
   });
 });

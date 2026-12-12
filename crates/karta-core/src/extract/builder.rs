@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::extract::{FileFragment, UnresolvedRef};
-use crate::graph::{Confidence, Edge, Node, NodeId, NodeKind, Relation};
+use crate::graph::{Confidence, Edge, EdgeScope, Node, NodeId, NodeKind, Provenance, Relation};
 
 /// 限定路径解析策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,8 +232,20 @@ impl<'a> FragmentBuilder<'a> {
 
     // ---- 边与未解析引用 -------------------------------------------------------
 
-    /// 写入一条置信度为 `EXTRACTED` 的边。
+    /// 写入一条置信度为 `EXTRACTED` 的生产代码边。
     pub fn push_edge(&mut self, src: NodeId, dst: NodeId, relation: Relation, line: u32) {
+        self.push_scoped_edge(src, dst, relation, line, EdgeScope::Production);
+    }
+
+    /// 写入一条带使用场景的 `EXTRACTED` 边。
+    pub fn push_scoped_edge(
+        &mut self,
+        src: NodeId,
+        dst: NodeId,
+        relation: Relation,
+        line: u32,
+        scope: EdgeScope,
+    ) {
         self.edges.push(Edge {
             src,
             dst,
@@ -241,7 +253,21 @@ impl<'a> FragmentBuilder<'a> {
             confidence: Confidence::Extracted,
             file: Some(self.file.to_string()),
             line,
+            scope,
+            provenance: Provenance::HeuristicAst,
         });
+    }
+
+    /// `add_scoped_edge` 为方案约定的别名，语义与 [`Self::push_scoped_edge`] 相同。
+    pub fn add_scoped_edge(
+        &mut self,
+        src: NodeId,
+        dst: NodeId,
+        relation: Relation,
+        line: u32,
+        scope: EdgeScope,
+    ) {
+        self.push_scoped_edge(src, dst, relation, line, scope);
     }
 
     /// 写入文件级导入边:`file:<self.file>` --[imports]--> `file:<target>`。
@@ -249,6 +275,11 @@ impl<'a> FragmentBuilder<'a> {
     /// `target` 原样拼接,**不剥离尾斜杠**:Go/Java 的包级目录候选以 `/` 结尾,
     /// 由 `karta_core::index` 负责归一化成 `dir:<path>`。
     pub fn push_file_import(&mut self, target: &str, line: u32) {
+        self.push_file_import_scoped(target, line, EdgeScope::Production);
+    }
+
+    /// 写入带使用场景的文件级导入边。
+    pub fn push_file_import_scoped(&mut self, target: &str, line: u32, scope: EdgeScope) {
         self.edges.push(Edge {
             src: format!("file:{}", self.file),
             dst: format!("file:{target}"),
@@ -256,6 +287,8 @@ impl<'a> FragmentBuilder<'a> {
             confidence: Confidence::Extracted,
             file: Some(self.file.to_string()),
             line,
+            scope,
+            provenance: Provenance::HeuristicAst,
         });
     }
 
@@ -268,6 +301,19 @@ impl<'a> FragmentBuilder<'a> {
         qualifier: &str,
         line: u32,
     ) {
+        self.push_unresolved_scoped(src, relation, name, qualifier, line, EdgeScope::Production);
+    }
+
+    /// 压入一条带使用场景的待跨文件链接引用。
+    pub fn push_unresolved_scoped(
+        &mut self,
+        src: &NodeId,
+        relation: Relation,
+        name: &str,
+        qualifier: &str,
+        line: u32,
+        scope: EdgeScope,
+    ) {
         self.unresolved.push(UnresolvedRef {
             src: src.clone(),
             relation,
@@ -275,6 +321,8 @@ impl<'a> FragmentBuilder<'a> {
             qualifier: qualifier.to_string(),
             file: self.file.to_string(),
             line,
+            scope,
+            provenance: Provenance::HeuristicAst,
         });
     }
 

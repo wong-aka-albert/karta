@@ -8,6 +8,8 @@ function group(path: string, fileCount: number, overrides: Partial<ArchNode> = {
     label: path.split("/").at(-1) ?? path,
     path,
     kind: "group",
+    unit_kind: "package",
+    instability: 0,
     expanded: false,
     file_count: fileCount,
     directory_count: 2,
@@ -26,7 +28,15 @@ function group(path: string, fileCount: number, overrides: Partial<ArchNode> = {
 }
 
 function view(nodes: ArchNode[], isolated: ArchNode[] = []): ArchitectureView {
-  return { nodes, edges: [], isolated_groups: isolated, expanded_containers: [] };
+  return {
+    nodes,
+    edges: [],
+    isolated_groups: isolated,
+    expanded_containers: [],
+    metrics: { ccd: 0, acd: 0, nccd: 0 },
+    scc_attributions: [],
+    mfas_edges: [],
+  };
 }
 
 /** 用一个真文件节点把 nodes.length 撑到目标值，模拟「估算超护栏」。 */

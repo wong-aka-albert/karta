@@ -9,10 +9,15 @@
 //! 为什么单独建模:框架的嵌套注册(`nest("/api/view", api)`)意味着 `api` 上注册的
 //! `/arch` 真实路径是 `/api/view/arch`。只看局部路径会造出错误端点(比漏掉更有害),
 //! 所以解析不到就整组丢弃,而不是退回局部路径。
+//!
+//! 段归一:所有静态前缀在登记时都按**段**归一(`/api/` → `/api`、`//api/v1` →
+//! `/api/v1`,见 [`crate::route_trie::Segments`])。同一个 router 被 `.nest("/api/", …)`
+//! 与 `.nest("/api", …)` 挂两次不再被判成"多义",重复斜杠也不会凑出假前缀。
 
 use std::collections::BTreeMap;
 
 use crate::methods::join_path;
+use crate::route_trie::Segments;
 
 /// 静态前缀或"无法确定"。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +34,21 @@ impl Prefix {
         match self {
             Self::Static(value) => Some(value),
             Self::Unknown => None,
+        }
+    }
+
+    /// 段归一之后的同一个前缀(`/api/` → `/api`,`//api/v1` → `/api/v1`)。
+    ///
+    /// 只影响**比较与拼接**:端点身份仍由 `http_endpoint_id` 决定,归一读不全
+    /// (含 `..`、空白、段内表达式)时保持原样,宁可比较失败也不改写用户写的字面量。
+    fn normalized(self) -> Self {
+        match self {
+            Self::Static(path) => Self::Static(
+                Segments::parse(&path)
+                    .map(|segments| segments.path().to_string())
+                    .unwrap_or(path),
+            ),
+            Self::Unknown => Self::Unknown,
         }
     }
 }
@@ -61,7 +81,10 @@ impl Prefixes {
         if var.is_empty() || !is_var(var) {
             return;
         }
-        self.direct.entry(var.to_string()).or_default().push(prefix);
+        self.direct
+            .entry(var.to_string())
+            .or_default()
+            .push(prefix.normalized());
     }
 
     /// 记录嵌套关系:子变量被父变量以某个前缀挂载。
@@ -74,7 +97,7 @@ impl Prefixes {
         self.nested
             .entry(child.to_string())
             .or_default()
-            .push((prefix, parent.to_string()));
+            .push((prefix.normalized(), parent.to_string()));
     }
 
     /// 解析变量的完整静态前缀;未知/多义/成环返回 [`Prefix::Unknown`]。

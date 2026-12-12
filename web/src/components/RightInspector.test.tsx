@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { DataClient, PathEdge } from "../api/types";
+import type { ContributingView, DataClient, PathEdge } from "../api/types";
 import { RightInspector } from "./RightInspector";
 import type { InspectorNode, InspectorValue } from "./ui";
 
@@ -140,5 +140,89 @@ describe("右侧检视器：源码 | 引用 双标签与跨视图枢纽", () => 
     expect(html).not.toContain('class="inspector-tabs"');
     expect(html).toContain("全部关系 · 2");
     expect(html).toContain("Contributing · a → b");
+  });
+});
+describe("右侧检视器：v1 证据树（Package → FilePair → file:line）", () => {
+  const evidence: ContributingView = {
+    src: "group:core",
+    dst: "group:web",
+    total: 12,
+    truncated: true,
+    links: [],
+    packages: [
+      {
+        id: "karta-core→web",
+        src_package: "karta-core",
+        dst_package: "web",
+        file_pairs: [
+          {
+            src_file: "crates/karta-core/src/view/arch.rs",
+            dst_file: "web/src/api/types.ts",
+            callsites: [
+              {
+                edge_id: 7,
+                src: "arch::architecture_view",
+                dst: "types::ArchNode",
+                relation: "calls_endpoint",
+                confidence: "EXTRACTED",
+                file: "crates/karta-core/src/view/arch.rs",
+                line: 412,
+                scope: "production",
+                provenance: "contract_anchored",
+              },
+              {
+                edge_id: 8,
+                src: "arch::MfasBreakEdge",
+                dst: "types::MfasBreakEdge",
+                relation: "manifest_dep",
+                confidence: "INFERRED",
+                file: null,
+                line: 0,
+                scope: "build_dev",
+                provenance: "speculative",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  it("逐层渲染包对 / 文件对 / 调用点，并标出来源精度与作用域", () => {
+    const html = markup({ type: "evidence", title: "DSM · karta-core → web", view: evidence });
+    expect(html).toContain('class="right-inspector panel evidence-mode"');
+    expect(html).toContain('class="evidence-tree"');
+    expect(html).toContain("karta-core");
+    expect(html).toContain("web");
+    expect(html).toContain("1 文件对");
+    expect(html).toContain("arch.rs");
+    expect(html).toContain("types.ts");
+    expect(html).toContain("接口调用");
+    // 12 个调用点里只带回 2 条：截断要明说，不能假装完整。
+    expect(html).toContain("12 调用点");
+    expect(html).toContain("已截断");
+    expect(html).toContain("契约锚定");
+    expect(html).toContain("推测");
+    expect(html).toContain("生产");
+    expect(html).toContain("构建/开发");
+    expect(html).toContain("#7");
+    // 证据模式没有节点/引用双标签：这里只讲证据与源码。
+    expect(html).not.toContain('class="inspector-tabs"');
+  });
+
+  it("没有位置的调用点禁用（不假装能跳），有位置的可点", () => {
+    const html = markup({ type: "evidence", title: "DSM · a → b", view: evidence });
+    expect(html).toContain('class="evidence-row"');
+    expect(html).toContain("disabled");
+    expect(html).toContain("无位置");
+  });
+
+  it("空证据树给出明确空状态，而不是空白面板", () => {
+    const html = markup({
+      type: "evidence",
+      title: "DSM · 空",
+      view: { src: "a", dst: "b", total: 0, truncated: false, links: [], packages: [] },
+    });
+    expect(html).toContain("此耦合没有文件级证据");
   });
 });

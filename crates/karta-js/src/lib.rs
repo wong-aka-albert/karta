@@ -7,6 +7,15 @@
 //!
 //! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
 //! 本 crate 只负责 JS/TS 自己的 AST 判断与导入路径策略。
+//!
+//! 使用场景标注(`docs/phase1-deps-plan.md` Step 4):
+//! - 纯类型方位标 `EdgeScope::TypeOnly`:`import type …`、`import { type Foo }`、
+//!   `export type { … } from`、类型注解/字段类型、`implements` 与接口 `extends`;
+//! - `*.test.*`/`*.spec.*`/`__tests__/` 文件里发出的引用一律标 `EdgeScope::Test`
+//!   (优先级高于 `TypeOnly`);
+//! - barrel 重导出(`export { X } from "./a"`、`export * from "./b"`)与普通导入一样
+//!   产出文件级 `imports` 边,说明符按原文展开;`tsconfig.json` 路径别名与
+//!   `package.json#exports` 由索引期的内存解析负责,单文件抽取不碰磁盘。
 
 #![forbid(unsafe_code)]
 

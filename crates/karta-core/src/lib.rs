@@ -9,7 +9,9 @@
 //! - 图模型与查询是纯数据操作,不做终端输出;
 //! - 文件发现、索引落盘只在 [`index`]/[`store`] 内发生;
 //! - 解析器通过 [`extract::Extractor`] 注入,核心不绑定具体语言实现;
-//! - 跨文件名字解析只在 [`link`] 里发生(唯一才落边,多义丢弃)。
+//! - 跨文件名字解析只在 [`link`] 里发生(唯一才落边,多义丢弃);
+//! - HTTP 路由段匹配只在 [`route`] 里发生(纯数据段 Trie:制品侧同文件匹配与链接阶段
+//!   全仓跨文件汇合共用同一套语义)。
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +20,7 @@ pub mod error;
 pub mod export;
 pub mod extract;
 pub mod graph;
+pub mod hierarchy;
 #[cfg(feature = "fs")]
 pub mod index;
 pub mod link;
@@ -25,6 +28,7 @@ pub mod manifest;
 pub mod mount;
 mod ordered;
 pub mod query;
+pub mod route;
 pub mod store;
 pub mod view;
 
@@ -39,23 +43,31 @@ pub use export::{
 pub use extract::{
     ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ENDPOINT_ID_PREFIX, EVENT_BROKERS,
     EVENT_ID_PREFIX, Extractor, ExtractorRegistry, FileFragment, IMPLICIT_TABLE_SIGNATURE,
-    Language, Mount, SourceFile, TABLE_ID_PREFIX, UNRESOLVED_ENDPOINT_SIGNATURE,
-    UNRESOLVED_EVENT_SIGNATURE, UnresolvedRef, canonical_event_broker, canonical_event_topic,
-    canonical_http_path, canonical_label, canonical_node, canonical_placeholder_signature,
-    canonical_ref_kind, canonical_table_name, endpoint_label_from_id, event_channel_id,
-    event_label_from_id, event_topic_from_id, http_endpoint_id, mcp_endpoint_id, merge_fragment,
-    normalize_http_method, rpc_endpoint_id, table_id, table_label_from_id,
+    Language, ManifestFileKind, ModuleResolution, Mount, SourceFile, TABLE_ID_PREFIX,
+    UNRESOLVED_ENDPOINT_SIGNATURE, UNRESOLVED_EVENT_SIGNATURE, UnresolvedRef,
+    canonical_event_broker, canonical_event_topic, canonical_http_path, canonical_label,
+    canonical_node, canonical_placeholder_signature, canonical_ref_kind, canonical_table_name,
+    endpoint_label_from_id, event_channel_id, event_label_from_id, event_topic_from_id,
+    http_endpoint_id, http_endpoint_parts, mcp_endpoint_id, merge_fragment, normalize_http_method,
+    rpc_endpoint_id, table_id, table_label_from_id,
 };
 pub use extract::{
     DeclaredItem, FragmentBuilder, LocalBindings, QualifierPolicy, dir_of, make_symbol_id,
     strip_quotes,
 };
-pub use graph::{Confidence, Edge, Graph, GraphStats, Node, NodeId, NodeKind, Relation};
+pub use graph::{
+    Confidence, Edge, EdgeScope, Graph, GraphStats, Node, NodeId, NodeKind, Provenance, Relation,
+};
+pub use hierarchy::{
+    ContainmentIndex, HierarchyModel, ManifestDependency, ManifestModel, PackageDescriptor,
+    PhysicalUnit, PhysicalUnitKind, UnitId,
+};
 #[cfg(feature = "fs")]
 pub use index::{
-    CancelToken, IndexCache, IndexOptions, IndexResult, ScanOutcome, build_index,
-    build_index_cached, build_index_cached_with_artifacts, build_index_with_artifacts,
-    detect_stale, scan_files,
+    CancelToken, IndexCache, IndexOptions, IndexResult, ManifestProvider, ScanOutcome, build_index,
+    build_index_cached, build_index_cached_with_artifacts,
+    build_index_cached_with_artifacts_and_manifests, build_index_with_artifacts, detect_stale,
+    scan_files,
 };
 pub use link::{LinkOutcome, LinkStats, Linker, link_into, link_into_detailed};
 pub use manifest::{
@@ -68,36 +80,41 @@ pub use query::{
     ResolveError, SymbolContext, SymbolHit, SymbolQuery, callees, callers, code_map, impact,
     impact_many, import_cycles, resolve_target, search, symbol_context, trace_paths,
 };
+pub use route::{RouteMatch, RouteTrie, Segments};
 pub use store::{GraphFile, SCHEMA_VERSION, display_path};
 pub use view::{
     ALLOWLIST_VIOLATION_REASON, ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ARCH_SPEC_FILE,
-    ARCH_SPEC_VERSION, AbsentRule, ArchBaseline, ArchEdge, ArchInitOptions, ArchMode, ArchModule,
-    ArchNode, ArchNodeKind, ArchOptions, ArchRule, ArchSpec, ArchitectureView, AuditOverlay,
-    AuditSymbol, BaselineDiff, BaselineEntry, ButterflyOptions, ButterflyView, ClusterEdge,
-    ClusterFile, ClusterGroupShare, ClusterNode, ClusterOptions, ClusterSummary, ClusterView,
-    ContractContainer, ContractEdge, ContractEndpointCard, ContractHealth, ContractOptions,
-    ContractPartyNode, ContractProtocol, ContractSide, ContractSummary, ContractsView,
-    DEFAULT_CLUSTER_LIMIT, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS,
-    DEFAULT_EVENT_LIMIT, DEFAULT_MAX_FILES, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT,
-    DEFAULT_RESOLUTION, DEFAULT_UNMAPPED_LIMIT, DSM_MAX_LIMIT, DataContainer, DataModelEdge,
-    DataModelOptions, DataModelSummary, DataModelView, DataPartyNode, DataPartySide, DataTableNode,
-    DataViewMode, DomainContainer, DomainEdge, DomainEdgeKind, DomainModelView, DomainOptions,
-    DomainRole, DomainTypeNode, DsmCell, DsmCycleBlock, DsmGranularity, DsmItem, DsmOptions,
-    DsmView, EntryCandidate, EntryFlowView, EntryKind, EventBroker, EventChannelCard,
-    EventChannelHealth, EventContainer, EventEdge, EventPartyNode, EventSide, EventSummary,
-    EventsOptions, EventsView, FilterOptions, FlowEdgeKind, FlowLane, FlowLaneGranularity,
-    FlowNode, FlowOptions, FlowStep, ImpactNode, ImpactOverlay, MAX_CONTRACT_EDGES,
+    ARCH_SPEC_VERSION, AbsentRule, ArchBaseline, ArchChannelCounts, ArchEdge, ArchInitOptions,
+    ArchMetrics, ArchMode, ArchModule, ArchNode, ArchNodeKind, ArchOptions, ArchRule, ArchSpec,
+    ArchitectureView, AuditOverlay, AuditSymbol, BaselineDiff, BaselineEntry, ButterflyOptions,
+    ButterflyView, ClusterEdge, ClusterFile, ClusterGroupShare, ClusterNode, ClusterOptions,
+    ClusterSummary, ClusterView, ComponentCoupling, ContainerGraph, ContractContainer,
+    ContractEdge, ContractEndpointCard, ContractHealth, ContractOptions, ContractPartyNode,
+    ContractProtocol, ContractSide, ContractSummary, ContractsView, ContributingCallSite,
+    ContributingFilePair, ContributingOptions, ContributingPackage, ContributingView,
+    CouplingMetrics, CycleCause, DEFAULT_CLUSTER_LIMIT, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT,
+    DEFAULT_ERD_HOPS, DEFAULT_EVENT_LIMIT, DEFAULT_MAX_FILES, DEFAULT_MODULE_FILES,
+    DEFAULT_REFLEXION_LIMIT, DEFAULT_RESOLUTION, DEFAULT_UNMAPPED_LIMIT, DSM_MAX_LIMIT,
+    DataContainer, DataModelEdge, DataModelOptions, DataModelSummary, DataModelView, DataPartyNode,
+    DataPartySide, DataTableNode, DataViewMode, DomainContainer, DomainEdge, DomainEdgeKind,
+    DomainModelView, DomainOptions, DomainRole, DomainTypeNode, DsmCell, DsmCycleBlock,
+    DsmDirection, DsmGranularity, DsmItem, DsmOptions, DsmSequencing, DsmView, EntryCandidate,
+    EntryFlowView, EntryKind, EventBroker, EventChannelCard, EventChannelHealth, EventContainer,
+    EventEdge, EventPartyNode, EventSide, EventSummary, EventsOptions, EventsView, FileEdgeBucket,
+    FileGraph, FileId, FilterOptions, FlowEdgeKind, FlowLane, FlowLaneGranularity, FlowNode,
+    FlowOptions, FlowStep, HierarchyTreeMode, ImpactNode, ImpactOverlay, MAX_CONTRACT_EDGES,
     MAX_CONTRACT_LIMIT, MAX_DATA_EDGES, MAX_DATA_LIMIT, MAX_ERD_HOPS, MAX_EVENT_EDGES,
     MAX_EVENT_LIMIT, MAX_RESOLUTION, MIN_CONTRACT_LIMIT, MIN_DATA_LIMIT, MIN_ERD_HOPS,
-    MIN_EVENT_LIMIT, MIN_RESOLUTION, MisplacedFile, ProposedCheckRequest, ProposedCheckResult,
-    ProposedVerdict, RULE_ALLOWLIST, RULE_BASELINE, RULE_FORBID, ReflexionEdge, ReflexionMode,
-    ReflexionModule, ReflexionOptions, ReflexionState, ReflexionSummary, ReflexionView,
-    TableOwnershipStatus, TreemapNode, TreemapNodeKind, TreemapOptions, TreemapView, UnmappedFile,
-    ViewKind, ViewRecipe, arch_init_draft, architecture_view, audit_overlay, butterfly_view,
-    check_proposed_dependency, cluster_view, compare_baseline, contracts_view, contributing_links,
-    contributing_links_for_endpoints, data_model_view, discover_entry_points, domain_model_view,
-    dsm_view, entry_flow_view, events_view, glob_match, group_of, impact_overlay,
-    reflexion_to_sarif, reflexion_view, relation_token, stable_fingerprint, treemap_view,
+    MIN_EVENT_LIMIT, MIN_RESOLUTION, MfasBreakEdge, MisplacedFile, ProposedCheckRequest,
+    ProposedCheckResult, ProposedVerdict, RULE_ALLOWLIST, RULE_BASELINE, RULE_FORBID,
+    ReflexionEdge, ReflexionMode, ReflexionModule, ReflexionOptions, ReflexionState,
+    ReflexionSummary, ReflexionView, SccAttribution, TableOwnershipStatus, TreemapNode,
+    TreemapNodeKind, TreemapOptions, TreemapView, UnmappedFile, ViewKind, ViewRecipe, WeightedEdge,
+    arch_init_draft, architecture_view, audit_overlay, butterfly_view, check_proposed_dependency,
+    cluster_view, compare_baseline, contracts_view, contributing_view, data_model_view,
+    discover_entry_points, domain_model_view, dsm_view, entry_flow_view, events_view, glob_match,
+    group_of, impact_overlay, reflexion_to_sarif, reflexion_view, relation_token,
+    stable_fingerprint, treemap_view,
 };
 
 #[cfg(feature = "fs")]

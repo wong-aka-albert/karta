@@ -346,3 +346,77 @@ fn hyphenated_crate_directories_link_across_crates() {
         "带连字符的 crate 目录要能解析到模块文件:{imports:?}"
     );
 }
+
+/// 指定边的集合(顺序无关)。
+fn edges_from(
+    graph: &Graph,
+    src: &str,
+    relation: Relation,
+) -> Vec<(String, karta_core::EdgeScope)> {
+    let mut edges: Vec<(String, karta_core::EdgeScope)> = graph
+        .out_edges(src)
+        .filter(|edge| edge.relation == relation)
+        .map(|edge| (edge.dst.clone(), edge.scope))
+        .collect();
+    edges.sort();
+    edges
+}
+
+#[test]
+fn test_scope_survives_linking() {
+    // `#[cfg(test)] mod tests` 里发出的引用链接后必须仍是 `Test`,
+    // 否则视图的 `hide_tests` 会把测试依赖算成生产依赖。
+    let (graph, _) = index(&[
+        ("src/lib.rs", "pub mod helper;\n"),
+        ("src/helper.rs", "pub fn helper() {}\n"),
+        (
+            "src/consumer.rs",
+            "pub fn live() {\n    helper();\n}\n\n#[cfg(test)]\nmod tests {\n    fn t() {\n        helper();\n    }\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        edges_from(&graph, "src/consumer.rs::live", Relation::Calls),
+        vec![(
+            "src/helper.rs::helper".to_string(),
+            karta_core::EdgeScope::Production
+        )]
+    );
+    assert_eq!(
+        edges_from(&graph, "src/consumer.rs::tests::t", Relation::Calls),
+        vec![(
+            "src/helper.rs::helper".to_string(),
+            karta_core::EdgeScope::Test
+        )]
+    );
+}
+
+#[test]
+fn mod_rs_reexport_chain_keeps_file_imports() {
+    // lib.rs → prelude/mod.rs → model/mod.rs → model/item.rs:多级 `pub use` 转发,
+    // 每一跳的导入事实都要留在图里(重导出不动点在链接阶段做)。
+    let (graph, _) = index(&[
+        ("src/lib.rs", "pub mod prelude;\npub use prelude::*;\n"),
+        ("src/prelude/mod.rs", "pub use crate::model::*;\n"),
+        (
+            "src/model/mod.rs",
+            "pub mod item;\npub use self::item::*;\n",
+        ),
+        ("src/model/item.rs", "pub struct Item;\n"),
+    ]);
+    for (src, dst) in [
+        ("file:src/lib.rs", "file:src/prelude/mod.rs"),
+        ("file:src/prelude/mod.rs", "file:src/model/mod.rs"),
+        ("file:src/model/mod.rs", "file:src/model/item.rs"),
+    ] {
+        let imports: Vec<String> = graph
+            .out_edges(src)
+            .filter(|edge| edge.relation == Relation::Imports)
+            .map(|edge| edge.dst.clone())
+            .collect();
+        assert!(
+            imports.iter().any(|import| import == dst),
+            "{src} 缺少到 {dst} 的导入边:{imports:?}"
+        );
+    }
+    assert!(graph.validate().is_empty(), "图必须自洽");
+}

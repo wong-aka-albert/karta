@@ -18,7 +18,10 @@
 //! - `EXTRACTED` 边:`contains`、同文件 `calls`、结构体字段与嵌入类型的 `has_field`、
 //!   参数/返回值的 `references`、文件级 `imports`(包目录);
 //! - 跨文件目标只记名字([`karta_core::UnresolvedRef`]),由链接阶段落成 `INFERRED` 边;
-//!   多义一律丢弃,receiver 类型不明的选择子直接丢。
+//!   多义一律丢弃,receiver 类型不明的选择子直接丢;
+//! - `*_test.go` 整文件的边与引用标 `EdgeScope::Test`,默认视图据此隔离测试依赖;
+//! - 导入别名(`u "mod/pkg/util"`)与主版本目录(`/v2`)在文件内还原成包名,
+//!   让限定路径与 `包名::类型::方法` 对得上(go.work `replace` 的全图链接由索引阶段做)。
 
 #![forbid(unsafe_code)]
 

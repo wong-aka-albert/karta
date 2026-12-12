@@ -1,15 +1,15 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { defaultRecipe } from "../state/recipe";
-import { categoryOfView } from "../state/navCategories";
-import type { DataClient } from "../api/types";
+import { categoryOfView, type ViewCategory } from "../state/navCategories";
+import type { DataClient, ViewKind } from "../api/types";
 import { TopBar } from "./TopBar";
 
 const noop = () => {};
 const client = { mode: "http" } as unknown as DataClient;
 
 function markup(options: {
-  view?: ReturnType<typeof defaultRecipe>["view"];
+  view?: ViewKind;
   scope?: string | null;
   stale?: { changed: number; removed: number; sample: string[] } | null;
 } = {}): string {
@@ -44,8 +44,20 @@ function markup(options: {
   );
 }
 
-describe("顶栏：单行 44px + 大类 split 按钮", () => {
-  it("只渲染一行：没有二级子视图条、没有 tablist、没有第二行占位", () => {
+/** 顶栏里 3 个 split 按钮的 HTML 片段（顺序与 `VIEW_CATEGORIES` 一致）。 */
+function splits(html: string): string[] {
+  const chunks = html.split('<div class="nav-split').slice(1);
+  expect(chunks).toHaveLength(3);
+  return chunks;
+}
+
+/** 当前激活的 split 下标；没有激活项时返回 -1。 */
+function activeSplitIndex(html: string): number {
+  return splits(html).findIndex((chunk) => chunk.startsWith(' active'));
+}
+
+describe("顶栏：单行 44px + 3 大核心工作台 split 按钮", () => {
+  it("只渲染一行：没有二级形态条、没有 tablist、没有第二行占位", () => {
     const html = markup({ view: "flow" });
     expect(html.startsWith('<header class="topbar"')).toBe(true);
     expect(html.endsWith("</header>")).toBe(true);
@@ -57,36 +69,59 @@ describe("顶栏：单行 44px + 大类 split 按钮", () => {
     expect(html).not.toContain('class="nav-menu');
   });
 
-  it("3 个大类都是 split 按钮：主按钮进入最近视图，独立 chevron 控制浮层", () => {
+  it("顶栏只有 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态", () => {
     const html = markup({ view: "flow" });
-    expect(html).toContain("模块结构");
-    expect(html).toContain("调用流转");
-    expect(html).toContain("领域与契约");
-    // 每个大类一个主按钮 + 一个 chevron。
     expect((html.match(/class="nav-main"/g) ?? []).length).toBe(3);
     expect((html.match(/class="nav-chevron"/g) ?? []).length).toBe(3);
-    // 主按钮仍是一键进入该组最近视图：只有当前大类 aria-pressed。
+    expect(html).toContain('aria-label="核心工作台"');
+    expect(html).toContain("依赖全景");
+    expect(html).toContain("业务领域与治理");
+    expect(html).toContain("业务流程与状态");
+    // 11 个形态不再平铺在顶栏：浮层未展开时一个形态条目都不在文档里。
+    expect(html).not.toContain("nav-menu-item");
+    expect((html.match(/class="nav-main-label"/g) ?? []).length).toBe(3);
+    // 主按钮仍是一键进入该组最近形态：只有当前工作台 aria-pressed。
     expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
     // chevron 独立开合：初始都是收起的，并声明 aria-controls / aria-haspopup。
     // 第四处 aria-expanded 是「导出 ▾」浮层（同样默认收起）。
     expect((html.match(/aria-expanded="false"/g) ?? []).length).toBe(4);
-    // 3 个大类 chevron + 1 个「导出 ▾」。
     expect((html.match(/aria-haspopup="menu"/g) ?? []).length).toBe(4);
-    expect(html).toContain('aria-controls="nav-menu-structure"');
+    expect(html).toContain('aria-controls="nav-menu-dependencies"');
+    expect(html).toContain('aria-controls="nav-menu-domains"');
     expect(html).toContain('aria-controls="nav-menu-flow"');
-    expect(html).toContain('aria-controls="nav-menu-domain"');
   });
 
-  it("激活大类在同一按钮内显示当前子视图名，非激活大类保持紧凑", () => {
+  it("激活工作台在同一按钮内显示当前形态名，其余工作台保持紧凑", () => {
     const html = markup({ view: "contracts" });
     expect((html.match(/class="nav-main-view"/g) ?? []).length).toBe(1);
-    expect(html).toContain("当前子视图：接口契约");
+    expect(html).toContain("当前形态：接口契约");
     expect(html).toContain("· 接口契约");
+    // 只有第一个（依赖全景）带形态名。
+    expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([true, false, false]);
+  });
 
-    const chunks = html.split('<div class="nav-split').slice(1);
-    expect(chunks).toHaveLength(3);
-    // 只有第三个（领域与契约）带子视图名，其余两组保持紧凑。
-    expect(chunks.map((chunk) => chunk.includes("nav-main-view"))).toEqual([false, false, true]);
+  it("11 个子形态各自激活唯一的工作台", () => {
+    const expected: Array<[ViewKind, number, ViewCategory]> = [
+      ["architecture", 0, "dependencies"],
+      ["dsm", 0, "dependencies"],
+      ["contracts", 0, "dependencies"],
+      ["data_model", 0, "dependencies"],
+      ["events", 0, "dependencies"],
+      ["butterfly", 0, "dependencies"],
+      ["path", 0, "dependencies"],
+      ["reflexion", 1, "domains"],
+      ["domain", 1, "domains"],
+      ["treemap", 1, "domains"],
+      ["flow", 2, "flow"],
+    ];
+    for (const [view, index, category] of expected) {
+      const html = markup({ view });
+      expect(categoryOfView(view)).toBe(category);
+      expect(activeSplitIndex(html)).toBe(index);
+      expect((html.match(/aria-pressed="true"/g) ?? []).length).toBe(1);
+      // 激活工作台的 chevron 仍指向自己的工作台浮层。
+      expect(splits(html)[index]).toContain(`aria-controls="nav-menu-${category}"`);
+    }
   });
 
   it("其他顶栏功能与面包屑 scope 保持完整", () => {
@@ -108,22 +143,24 @@ describe("顶栏：单行 44px + 大类 split 按钮", () => {
     expect(html).toContain("切换右侧检视器");
   });
 
-  it("大类主按钮的 title 仍列出该组 3 个子视图，供窄宽下的无障碍提示", () => {
+  it("工作台主按钮的 title 列出该组全部形态（含 7 个依赖全景形态），供窄宽下的无障碍提示", () => {
     const html = markup({ view: "treemap" });
-    expect(html).toContain("模块结构：分层架构 / DSM / Treemap");
-    expect(html).toContain("调用流转：执行流 / 蝴蝶流 / 路径追踪");
-    expect(html).toContain("领域与契约：领域模型 / 接口契约 / 数据模型");
+    expect(html).toContain(
+      "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 蝴蝶流 / 路径追踪",
+    );
+    expect(html).toContain("业务领域与治理：域聚类与反射 / 领域模型 / Treemap");
+    expect(html).toContain("业务流程与状态：执行流");
   });
 
-  it("激活大类的主按钮提示改为开合浮层，未激活大类仍是直达最近视图", () => {
+  it("激活工作台的主按钮提示改为开合浮层，未激活工作台仍是直达最近形态", () => {
     const html = markup({ view: "treemap" });
-    const chunks = html.split('<div class="nav-split').slice(1);
-    expect(chunks[0]).toContain("点击展开/收起子视图浮层");
-    expect(chunks[1]).toContain("点击进入该组最近访问的视图");
-    expect(chunks[2]).toContain("点击进入该组最近访问的视图");
+    const chunks = splits(html);
+    expect(chunks[0]).toContain("点击进入该工作台最近访问的形态");
+    expect(chunks[1]).toContain("点击展开/收起形态浮层");
+    expect(chunks[2]).toContain("点击进入该工作台最近访问的形态");
   });
 
-  it("面包屑只留视图内定位信息，不再重复大类与子视图名", () => {
+  it("面包屑只留视图内定位信息，不再重复工作台与形态名", () => {
     const crumbsOf = (html: string) =>
       html.match(/<div class="breadcrumbs[^>]*>[\s\S]*?<\/div>/)?.[0] ?? "";
 
@@ -136,7 +173,7 @@ describe("顶栏：单行 44px + 大类 split 按钮", () => {
     expect(scoped).toContain("工作区");
     expect(scoped).toContain("web");
     expect(scoped).not.toContain("接口契约");
-    expect(scoped).not.toContain("领域与契约");
+    expect(scoped).not.toContain("依赖全景");
   });
 
   it("索引过期是只读浮层按钮：声明 dialog 语义、默认收起、不提供写盘动作", () => {

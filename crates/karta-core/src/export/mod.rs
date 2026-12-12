@@ -739,7 +739,7 @@ fn from_architecture(view: &ArchitectureView) -> Diagram {
         diagram.edge(DiagramEdge {
             src: edge.src.clone(),
             dst: edge.dst.clone(),
-            label: format!("×{}", edge.ref_count),
+            label: format!("×{}", edge.raw_ref_count),
             dashed: edge.is_feedback_cycle,
             warning: edge.is_feedback_cycle,
         });

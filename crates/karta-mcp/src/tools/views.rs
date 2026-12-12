@@ -25,14 +25,14 @@ use std::path::Path;
 
 use karta_core::{
     ArchOptions, ClusterOptions, ContractHealth, ContractOptions, ContractPartyNode,
-    ContractProtocol, ContractSide, DataModelEdge, DataModelOptions, DataModelView, DataPartyNode,
-    DataTableNode, DataViewMode, DomainOptions, EventBroker, EventChannelHealth, EventSide,
-    EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FilterOptions,
-    FlowLaneGranularity, FlowOptions, GraphFile, NodeKind, ProposedCheckRequest, ProposedVerdict,
-    ReflexionOptions, ReflexionState, Relation, architecture_view, check_proposed_dependency,
-    cluster_view, contracts_view, contributing_links_for_endpoints, data_model_view,
-    domain_model_view, entry_flow_view, events_view, export_view, find_arch_spec, load_arch_spec,
-    reflexion_view,
+    ContractProtocol, ContractSide, ContributingOptions, DataModelEdge, DataModelOptions,
+    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainOptions, EventBroker,
+    EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest, ExportView,
+    ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions, GraphFile,
+    HierarchyTreeMode, NodeKind, ProposedCheckRequest, ProposedVerdict, ReflexionOptions,
+    ReflexionState, Relation, architecture_view, check_proposed_dependency, cluster_view,
+    contracts_view, contributing_view, data_model_view, domain_model_view, entry_flow_view,
+    events_view, export_view, find_arch_spec, load_arch_spec, reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -56,20 +56,53 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         .filter(|s| !s.is_empty());
     let limit = optional_usize(args, "limit", 50).clamp(1, 200);
     let graph = graph(service)?;
+    let tree_mode = match args
+        .get("tree_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("physical")
+    {
+        "physical" => HierarchyTreeMode::Physical,
+        "logical_domain" => HierarchyTreeMode::LogicalDomain,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "tree_mode 只接受 physical/logical_domain，收到 {other}"
+            )));
+        }
+    };
+    let include_type_only = args
+        .get("include_type_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cycle_report = args
+        .get("cycle_report")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hide_tests = args
+        .get("hide_tests")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let filters = FilterOptions {
+        hide_tests,
+        include_type_only,
+        ..Default::default()
+    };
 
     if src.is_some() || dst.is_some() {
         let (Some(src), Some(dst)) = (src, dst) else {
             return Err(ToolError::invalid("src 与 dst 需成对传入"));
         };
-        let links = contributing_links_for_endpoints(&graph, src, dst, limit);
-        let truncated = links.len() >= limit;
-        let mut result = json!({
-            "src": src,
-            "dst": dst,
-            "total": links.len(),
-            "links": links,
-            "truncated": truncated,
-        });
+        let evidence = contributing_view(
+            &graph,
+            src,
+            dst,
+            &ContributingOptions {
+                filters,
+                tree_mode,
+                limit,
+                ..ContributingOptions::default()
+            },
+        );
+        let mut result = json!(evidence);
         let stale_notes = stale_hints(service);
         add_notes(&mut result, &stale_notes);
         return Ok(json_enveloped(service, result));
@@ -90,22 +123,17 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
             .collect(),
         Some(_) => return Err(ToolError::invalid("expanded 必须是字符串数组")),
     };
-    let hide_tests = args
-        .get("hide_tests")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
     let reduce = args.get("reduce").and_then(Value::as_bool).unwrap_or(false);
     let view = architecture_view(
         &graph,
         &ArchOptions {
-            filters: FilterOptions {
-                hide_tests,
-                ..Default::default()
-            },
+            filters,
             expanded_containers,
             reduce,
             expand_cross_edges: false,
             scope: None,
+            tree_mode,
+            inline_samples: false,
         },
     );
     let truncated = view.nodes.len() > limit || view.edges.len() > limit;
@@ -139,7 +167,11 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
             json!({
                 "src": edge.src,
                 "dst": edge.dst,
-                "ref_count": edge.ref_count,
+                "raw_ref_count": edge.raw_ref_count,
+                "unique_file_pairs": edge.unique_file_pairs,
+                "channel_counts": edge.channel_counts,
+                "max_provenance": edge.max_provenance,
+                "mfas_break_recommended": edge.mfas_break_recommended,
                 "relation_counts": edge.relation_counts,
                 "is_feedback_cycle": edge.is_feedback_cycle,
                 "sample_callsites": samples,
@@ -160,8 +192,14 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         "groups": groups,
         "edges": edges,
         "isolated_groups": isolated_groups,
+        "tree_mode": tree_mode,
+        "metrics": view.metrics,
         "truncated": truncated,
     });
+    if cycle_report {
+        result["scc_attributions"] = json!(view.scc_attributions);
+        result["mfas_edges"] = json!(view.mfas_edges);
+    }
     let stale_notes = stale_hints(service);
     add_notes(&mut result, &stale_notes);
     Ok(json_enveloped(service, result))

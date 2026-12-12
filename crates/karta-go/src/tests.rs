@@ -2,10 +2,11 @@
 //!
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 
-use karta_core::{Extractor, FileFragment, Language, Relation, SourceFile};
+use karta_core::{EdgeScope, Extractor, FileFragment, Language, Relation, SourceFile};
 
 use crate::GoExtractor;
 use crate::paths::import_dirs;
+use crate::walk::{go_package_name, is_major_version};
 
 /// 解析一段源码。
 fn fragment(path: &str, source: &str) -> FileFragment {
@@ -29,6 +30,25 @@ fn has_edge(fragment: &FileFragment, src: &str, relation: Relation, dst: &str) -
         .edges
         .iter()
         .any(|edge| edge.src == src && edge.relation == relation && edge.dst == dst)
+}
+
+/// 某个源节点发出的调用目标(按行序)。
+fn call_edges(fragment: &FileFragment, src: &str) -> Vec<String> {
+    fragment
+        .edges
+        .iter()
+        .filter(|edge| edge.src == src && edge.relation == Relation::Calls)
+        .map(|edge| edge.dst.clone())
+        .collect()
+}
+
+/// 待链接引用(名字, 限定路径)。
+fn unresolved(fragment: &FileFragment) -> Vec<(&str, &str)> {
+    fragment
+        .unresolved
+        .iter()
+        .map(|reference| (reference.name.as_str(), reference.qualifier.as_str()))
+        .collect()
 }
 
 #[test]
@@ -170,7 +190,7 @@ fn go_imports_become_directory_suffixes() {
 }
 
 #[test]
-fn go_typed_locals_narrow_method_calls_but_short_vars_do_not() {
+fn go_typed_locals_and_composite_literals_narrow_method_calls() {
     let source = r#"
 package app
 
@@ -184,27 +204,225 @@ func Run() {
 
 	other := &App{}
 	other.Handle()
+
+	plain := App{}
+	plain.Handle()
+}
+"#;
+    let fragment = fragment("pkg/app/app.go", source);
+    assert_eq!(
+        call_edges(&fragment, "pkg/app/app.go::app::Run"),
+        [
+            "pkg/app/app.go::app::App::Handle",
+            "pkg/app/app.go::app::App::Handle",
+            "pkg/app/app.go::app::App::Handle"
+        ],
+        "`var typed App` 与复合字面量 `&App{{}}` 都是静态可判的 receiver 类型: {:?}",
+        fragment.edges
+    );
+    assert!(
+        fragment.unresolved.is_empty(),
+        "三条调用都在本文件精确命中,不该留引用: {:?}",
+        fragment.unresolved
+    );
+}
+
+/// 函数返回值没有类型事实:只能留名字,不许猜成某个同名方法。
+#[test]
+fn go_call_results_do_not_narrow_methods() {
+    let source = r#"
+package app
+
+type App struct{}
+
+func (a *App) Handle() {}
+
+func NewApp() *App { return &App{} }
+
+func Run() {
+	made := NewApp()
+	made.Handle()
 }
 "#;
     let fragment = fragment("pkg/app/app.go", source);
     assert!(
-        has_edge(
-            &fragment,
-            "pkg/app/app.go::app::Run",
-            Relation::Calls,
-            "pkg/app/app.go::app::App::Handle"
-        ),
-        "`var typed App` 的显式类型标注要收窄成 App::Handle: {:?}",
+        !call_edges(&fragment, "pkg/app/app.go::app::Run")
+            .contains(&"pkg/app/app.go::app::App::Handle".to_string()),
+        "`NewApp()` 的返回类型不在语法树上,不许连到 App::Handle: {:?}",
         fragment.edges
     );
-    let unresolved: Vec<(&str, &str)> = fragment
-        .unresolved
-        .iter()
-        .map(|reference| (reference.name.as_str(), reference.qualifier.as_str()))
-        .collect();
     assert_eq!(
-        unresolved,
-        vec![("Handle", "other")],
-        "复合字面量 `other := &App{{}}` 不推类型:只留名字,不落边"
+        unresolved(&fragment),
+        vec![("Handle", "made")],
+        "类型不明时只留 receiver 名字"
     );
+}
+
+/// 方法体内 `c.Save()`:同包接收者方法要精确命中 `包名::类型::方法`。
+#[test]
+fn go_receiver_method_calls_resolve_within_the_type() {
+    let source = r#"
+package util
+
+type Cache struct {
+	Count int
+}
+
+func (c *Cache) Save() int { return c.Count }
+
+func (c *Cache) Bump() int {
+	c.Save()
+	return c.Save()
+}
+"#;
+    let fragment = fragment("pkg/util/util.go", source);
+    assert_eq!(
+        call_edges(&fragment, "pkg/util/util.go::util::Cache::Bump"),
+        [
+            "pkg/util/util.go::util::Cache::Save",
+            "pkg/util/util.go::util::Cache::Save"
+        ],
+        "未显式接收者的同类型方法调用要落边: {:?}",
+        fragment.edges
+    );
+    assert!(
+        fragment.unresolved.is_empty(),
+        "本文件已精确命中,不该留引用: {:?}",
+        fragment.unresolved
+    );
+}
+
+/// 接收者类型已知但方法不存在时,不许退化成同包自由函数。
+#[test]
+fn go_receiver_methods_never_fall_back_to_free_functions() {
+    let source = r#"
+package util
+
+type Cache struct{}
+
+func Save() int { return 1 }
+
+func (c *Cache) Bump() int {
+	return c.Save()
+}
+"#;
+    let fragment = fragment("pkg/util/util.go", source);
+    assert!(
+        call_edges(&fragment, "pkg/util/util.go::util::Cache::Bump").is_empty(),
+        "`c.Save()` 的 receiver 是 *Cache,不能连到同包自由函数 Save: {:?}",
+        fragment.edges
+    );
+    assert_eq!(
+        unresolved(&fragment),
+        vec![("Save", "Cache")],
+        "限定路径仍要保留,交给链接阶段按类型收窄"
+    );
+}
+
+/// `*_test.go` 整文件的边与引用都是测试作用域。
+#[test]
+fn go_test_files_mark_edges_and_references_as_test_scope() {
+    let source = r#"
+package util
+
+import "example.com/mod/pkg/store"
+
+func TestHelper(t *T) {
+	helper()
+	store.Save()
+}
+"#;
+    let fragment = fragment("pkg/util/util_test.go", source);
+    assert!(!fragment.edges.is_empty());
+    assert!(
+        fragment
+            .edges
+            .iter()
+            .all(|edge| edge.scope == EdgeScope::Test),
+        "测试文件的边要标 Test: {:?}",
+        fragment.edges
+    );
+    assert!(
+        fragment
+            .unresolved
+            .iter()
+            .all(|reference| reference.scope == EdgeScope::Test),
+        "测试文件的引用要标 Test: {:?}",
+        fragment.unresolved
+    );
+    assert!(
+        fragment
+            .edges
+            .iter()
+            .any(|edge| edge.relation == Relation::Imports && edge.scope == EdgeScope::Test),
+        "导入边也算测试作用域"
+    );
+
+    // 非测试文件保持 Production。
+    let production = self::fragment("pkg/util/util.go", source);
+    assert!(
+        production
+            .edges
+            .iter()
+            .all(|edge| edge.scope == EdgeScope::Production),
+        "{:?}",
+        production.edges
+    );
+}
+
+/// 别名导入:调用处 `u.Helper()` 的限定名要还原成包名 `util`。
+#[test]
+fn go_import_alias_maps_calls_to_the_package_name() {
+    let source = r#"
+package app
+
+import (
+	u "example.com/mod/pkg/util"
+)
+
+func Run() {
+	u.Helper()
+}
+
+type Item struct{}
+
+func (i *Item) Use(c u.Cache) {}
+"#;
+    let fragment = fragment("pkg/app/app.go", source);
+    let references = unresolved(&fragment);
+    assert!(
+        references.contains(&("Helper", "util")),
+        "别名 `u` 要还原成包名 `util`: {references:?}"
+    );
+    assert!(
+        references.contains(&("Cache", "util")),
+        "类型引用 `u.Cache` 的限定名同样按包名收窄: {references:?}"
+    );
+    assert!(
+        references.iter().all(|(_, qualifier)| *qualifier != "u"),
+        "调用/类型处都不该留下别名 `u`: {references:?}"
+    );
+    assert!(
+        fragment
+            .edges
+            .iter()
+            .any(|edge| edge.dst == "file:pkg/util/"),
+        "导入边仍按后缀给包目录候选: {:?}",
+        fragment.edges
+    );
+}
+
+/// 主版本目录(`/v2`)不是包名,取前一段。
+#[test]
+fn go_major_version_directories_use_the_previous_segment() {
+    assert_eq!(go_package_name("example.com/mod/pkg/util"), "util");
+    assert_eq!(go_package_name("example.com/mod/v2"), "mod");
+    assert_eq!(go_package_name("example.com/mod/v2/util"), "util");
+    assert!(is_major_version("v2"));
+    assert!(is_major_version("v10"));
+    assert!(!is_major_version("v"), "裸 v 不是版本目录");
+    assert!(!is_major_version("util"));
+    assert!(!is_major_version("v2beta1"));
+    // 末段不是版本时保持末段,不因为路径里有 v2 目录就退段。
+    assert_eq!(go_package_name("example.com/mod/v2/store"), "store");
 }

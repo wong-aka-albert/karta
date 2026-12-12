@@ -12,19 +12,23 @@
 //! 4. 仍然多义 → **丢弃并计数**,绝不按"第一个匹配"或"度数最高"猜。
 //!
 //! 跨端规范引用(`endpoint:` / `table:`)走另一条通道:按**完整 ID 精确汇合**,
-//! 不受语言隔离限制;图里还没有定义时由本模块确定性物化占位节点,保证
-//! `Graph::validate()` 零悬空边、契约漂移与隐式表都能被看见。
+//! 不受语言隔离限制。HTTP 客户端调用在精确 ID 没有定义时,再按 `method` + 归一化段序列
+//! 查**全仓**路由 Trie([`crate::route`]):`GET /users/42` 因此能连到别的文件里定义的
+//! `GET /users/{param}`(静态段最多者优先,同精度多义直接丢弃、不挑一个)。
+//! 两条通道都没有定义时由本模块确定性物化占位节点,保证 `Graph::validate()` 零悬空边、
+//! 契约漂移与隐式表都能被看见。
 //!
 //! 本模块不知道任何语言语法:它只认"名字 + 限定路径 + 文件级导入"这三样东西,
 //! 语言相关性留在各语言解析器里。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::extract::{
-    EVENT_ID_PREFIX, UnresolvedRef, canonical_node, canonical_placeholder_signature,
-    canonical_ref_kind,
+    EVENT_ID_PREFIX, UNRESOLVED_ENDPOINT_SIGNATURE, UnresolvedRef, canonical_node,
+    canonical_placeholder_signature, canonical_ref_kind, http_endpoint_parts,
 };
-use crate::graph::{Graph, NodeId, NodeKind, Relation, same_scope};
+use crate::graph::{Graph, Node, NodeId, NodeKind, Provenance, Relation, same_scope};
+use crate::route::{RouteMatch, RouteTrie, Segments};
 
 /// 一次链接的完整产出:[`LinkStats`] 计数 + 没连上的引用明细。
 #[derive(Debug, Default, Clone)]
@@ -82,6 +86,8 @@ pub struct Linker {
     /// 用来把函数体里的**内联全限定路径**(`halo_plugin::policy::validate_permissions(...)`)
     /// 锚到 crate 根:这类调用没有 `use`,拿不到"被导入文件"的证据,只能靠 crate 名。
     crates: Vec<(String, String)>,
+    /// 全仓 HTTP 路由索引(method 分桶段 Trie):跨文件参数路由的汇合依据。
+    http_routes: HttpRoutes,
 }
 
 impl Linker {
@@ -90,6 +96,8 @@ impl Linker {
         let mut by_label: HashMap<String, Vec<Candidate>> = HashMap::new();
         let mut file_languages: HashMap<String, Option<String>> = HashMap::new();
         let mut crates: Vec<(String, String)> = Vec::new();
+        // 全仓路由索引的原料:图里**真实定义**的 HTTP 端点(建表时再按 ID 排序)。
+        let mut endpoints: Vec<&Node> = Vec::new();
         for node in graph.nodes() {
             // 文件不是候选;规范中间节点按完整 ID 精确汇合,不进名字表,
             // 否则一个 `endpoint:http:GET:/x` 的展示名会污染同名候选。
@@ -100,6 +108,9 @@ impl Linker {
                 continue;
             }
             if node.kind.is_canonical() {
+                if node.kind == NodeKind::ApiEndpoint {
+                    endpoints.push(node);
+                }
                 continue;
             }
             if node.language.is_some() {
@@ -122,10 +133,14 @@ impl Linker {
         }
         crates.sort();
         crates.dedup();
+        // `Graph::nodes()` 不承诺顺序:先按 ID 排序,同一归一 pattern 有多份定义时
+        // 取字典序最小的那个 —— 同一张图索引两次必须得到同一张路由表。
+        endpoints.sort_by(|left, right| left.id.cmp(&right.id));
         Self {
             by_label,
             file_languages,
             crates,
+            http_routes: HttpRoutes::from_endpoints(&endpoints),
         }
     }
 
@@ -264,6 +279,7 @@ impl Linker {
         }
 
         if imported.is_usable() {
+            // 显式导入优先；只有直接候选为空时才展开门面重导出，避免 glob 抢走明确绑定。
             let narrowed: Vec<&Candidate> = matches
                 .iter()
                 .copied()
@@ -271,6 +287,15 @@ impl Linker {
                 .collect();
             if !narrowed.is_empty() {
                 matches = narrowed;
+            } else if !imported.re_exports.is_empty() {
+                let reexported: Vec<&Candidate> = matches
+                    .iter()
+                    .copied()
+                    .filter(|candidate| imported.re_exports.contains(&candidate.file.as_str()))
+                    .collect();
+                if !reexported.is_empty() {
+                    matches = reexported;
+                }
             }
         }
         if matches.len() == 1 {
@@ -310,7 +335,7 @@ pub fn link_into_detailed(graph: &mut Graph, references: &[UnresolvedRef]) -> Li
             continue;
         }
         let resolved = match canonical_reference_kind(reference) {
-            Some(kind) => resolve_canonical(graph, kind, reference, &mut stats),
+            Some(kind) => linker.resolve_canonical(graph, kind, reference, &mut stats),
             // 订阅边的目标允许直接写**消费者节点 ID**(内联回调没有可解析的名字),
             // 命中就落边,没命中再退回普通符号解析。
             None if reference.relation == Relation::SubscribesEvent
@@ -323,7 +348,12 @@ pub fn link_into_detailed(graph: &mut Graph, references: &[UnresolvedRef]) -> Li
         };
         match resolved {
             Some(dst) if dst != reference.src => {
-                graph.add_edge(reference.into_edge(dst));
+                let provenance = resolved_provenance(graph, reference, &dst);
+                let mut edge = reference.into_edge(dst);
+                if edge.provenance == Provenance::HeuristicAst {
+                    edge.provenance = provenance;
+                }
+                graph.add_edge(edge);
             }
             // 解析到自己(自递归)不连边,但也**不算**盲区:目标是确定的。
             Some(_) => {}
@@ -394,43 +424,155 @@ fn canonical_reference_kind(reference: &UnresolvedRef) -> Option<NodeKind> {
     }
 }
 
-/// 规范引用解析:已有定义直接落边,缺定义则确定性物化占位节点。
+/// 全仓 HTTP 路由索引:method 分桶段 Trie + 归一 pattern → 图里真实端点 ID。
 ///
-/// 占位节点的 `file:line` 取**引用发生处**,`signature` 标记缺失原因,`language` 为空
-/// (语言无关)。后写入的同 ID 节点(真正的定义方)会覆盖占位,因此增量重建后占位会
-/// 自然消失。
-fn resolve_canonical(
-    graph: &mut Graph,
-    kind: NodeKind,
-    reference: &UnresolvedRef,
-    stats: &mut LinkStats,
-) -> Option<NodeId> {
-    let id = reference.name.as_str();
-    if let Some(existing) = graph.node(id) {
-        if existing.kind != kind {
-            // 同一 ID 被别种节点占用(外部导入图的脏数据):宁可不连。
-            stats.ambiguous += 1;
-            return None;
+/// 只登记 `endpoint:http:<METHOD>:<path>` 且**不是占位**的节点:链接阶段物化出来的
+/// 字面量占位(`unresolved_endpoint`)不是路由定义,不能反过来被别的调用命中,
+/// 否则"猜不到"会被伪装成"已定义"。
+#[derive(Debug, Default, Clone)]
+struct HttpRoutes {
+    /// 段 Trie:只负责"这条路径最像哪条 pattern"。
+    trie: RouteTrie,
+    /// method → 归一 pattern → 端点 ID(同一 pattern 多份定义时取字典序最小者)。
+    endpoints: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl HttpRoutes {
+    /// 从图里的端点节点(`endpoints` 已按 ID 排序)建只读索引。
+    ///
+    /// 段归一读不全的路径(`/{id}`、含拼接残片)不进 Trie,它们仍能靠完整 ID 精确汇合。
+    fn from_endpoints(endpoints: &[&Node]) -> Self {
+        let mut routes = Self::default();
+        for node in endpoints {
+            if node.signature.as_deref() == Some(UNRESOLVED_ENDPOINT_SIGNATURE) {
+                continue;
+            }
+            let Some((method, path)) = http_endpoint_parts(&node.id) else {
+                continue;
+            };
+            let Some(segments) = Segments::parse(&path) else {
+                continue;
+            };
+            routes.trie.insert(&method, &segments);
+            routes
+                .endpoints
+                .entry(method)
+                .or_default()
+                .entry(segments.path().to_string())
+                .or_insert_with(|| node.id.clone());
         }
-        stats.resolved += 1;
-        return Some(id.to_string());
+        routes
     }
-    // 占位节点的 `file:line` 取引用发生处,签名标记缺失原因;ID 派生不出展示名说明
-    // 引用本身是坏数据,按"无候选"丢弃,不造无从核实的节点。
-    let Some(node) = canonical_node(
-        kind,
-        id,
-        &reference.file,
-        reference.line,
-        canonical_placeholder_signature(kind),
-    ) else {
-        stats.missing += 1;
-        return None;
-    };
-    graph.add_node(node);
-    stats.resolved += 1;
-    stats.materialized += 1;
-    Some(id.to_string())
+
+    /// 用调用 ID 里的 method + path 查全仓路由。
+    ///
+    /// 只有 HTTP 端点 ID 才有候选;`endpoint:rpc:*`/`endpoint:mcp:*` 与读不全的路径
+    /// 一律 [`EndpointRoute::Miss`],由调用方按原逻辑物化占位。
+    fn lookup(&self, id: &str) -> EndpointRoute {
+        let Some((method, path)) = http_endpoint_parts(id) else {
+            return EndpointRoute::Miss;
+        };
+        let Some(segments) = Segments::parse(&path) else {
+            return EndpointRoute::Miss;
+        };
+        match self.trie.match_route(&method, &segments) {
+            RouteMatch::Hit(pattern) => self
+                .endpoints
+                .get(&method)
+                .and_then(|patterns| patterns.get(pattern))
+                .cloned()
+                .map_or(EndpointRoute::Miss, EndpointRoute::Hit),
+            RouteMatch::Ambiguous => EndpointRoute::Ambiguous,
+            RouteMatch::Miss => EndpointRoute::Miss,
+        }
+    }
+}
+
+/// 全仓路由查询结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EndpointRoute {
+    /// 命中一条图里**真实存在**的端点 ID(可以是参数路由)。
+    Hit(String),
+    /// 同精度多义:不挑一个,也不物化占位。
+    Ambiguous,
+    /// 没有候选:交给占位物化(契约漂移)。
+    Miss,
+}
+
+impl Linker {
+    /// 规范引用解析:已有定义直接落边;HTTP 调用在精确 ID 不存在时先查全仓段 Trie;
+    /// 仍然没有定义才确定性物化占位节点。
+    ///
+    /// 占位节点的 `file:line` 取**引用发生处**,`signature` 标记缺失原因,`language` 为空
+    /// (语言无关)。后写入的同 ID 节点(真正的定义方)会覆盖占位,因此增量重建后占位会
+    /// 自然消失。
+    fn resolve_canonical(
+        &self,
+        graph: &mut Graph,
+        kind: NodeKind,
+        reference: &UnresolvedRef,
+        stats: &mut LinkStats,
+    ) -> Option<NodeId> {
+        let id = reference.name.as_str();
+        // 旧图里的 HTTP 字面量占位不是定义:新增参数路由后必须允许 Trie 重新汇合,
+        // 否则只有全量重建才能摆脱旧占位。其它规范占位仍按既有精确 ID 复用。
+        let stale_http_placeholder = graph.node(id).is_some_and(|existing| {
+            reference.relation == Relation::CallsEndpoint
+                && kind == NodeKind::ApiEndpoint
+                && existing.kind == kind
+                && existing.signature.as_deref() == Some(UNRESOLVED_ENDPOINT_SIGNATURE)
+        });
+        if let Some(existing) = graph.node(id) {
+            if existing.kind != kind {
+                // 同一 ID 被别种节点占用(外部导入图的脏数据):宁可不连。
+                stats.ambiguous += 1;
+                return None;
+            }
+            if !stale_http_placeholder {
+                stats.resolved += 1;
+                return Some(id.to_string());
+            }
+        }
+        // 精确 ID 不存在(或只是旧 HTTP 占位):客户端调用先在**全仓** method 分桶段 Trie 里按段汇合,
+        // 于是 `GET /users/42` 能连到别的文件定义的 `GET /users/{param}`。
+        // 表读写/外键/事件/RPC 与之前一致:精确 ID 不存在就是不存在,没有段级回退。
+        if reference.relation == Relation::CallsEndpoint && kind == NodeKind::ApiEndpoint {
+            match self.http_routes.lookup(id) {
+                EndpointRoute::Hit(target) => {
+                    stats.resolved += 1;
+                    return Some(target);
+                }
+                // 同精度多义:绝不挑一个,也不物化字面量占位——占位是"定义了但没连上"的
+                // 证据,拿它冒充"已解析的定义"会把猜不到伪装成事实。
+                EndpointRoute::Ambiguous => {
+                    stats.ambiguous += 1;
+                    return None;
+                }
+                EndpointRoute::Miss => {}
+            }
+        }
+        // Trie 也没有候选时保留旧占位及其原锚点,不要把每次增量重建都计成新物化。
+        if stale_http_placeholder {
+            stats.resolved += 1;
+            return Some(id.to_string());
+        }
+        // 占位节点的 `file:line` 取引用发生处,签名标记缺失原因;ID 派生不出展示名说明
+        // 引用本身是坏数据,按"无候选"丢弃,不造无从核实的节点。
+        let Some(node) = canonical_node(
+            kind,
+            id,
+            &reference.file,
+            reference.line,
+            canonical_placeholder_signature(kind),
+        ) else {
+            stats.missing += 1;
+            return None;
+        };
+        graph.add_node(node);
+        stats.resolved += 1;
+        stats.materialized += 1;
+        Some(id.to_string())
+    }
 }
 
 /// 两个符号是否可能有关系:语言不同就不可能(跨语言 FFI 不建模)。
@@ -557,7 +699,7 @@ fn scope_tail<'a>(id: &'a str, file: &str) -> Option<&'a str> {
 ///
 /// Java/Go 的导入是包级的(见 `add_edge_or_prune`),所以"导入"既可能是文件,也可能是
 /// 一个目录前缀;收窄时两者都算被导入。
-struct Imported<'a> {
+pub(crate) struct Imported<'a> {
     files: Vec<&'a str>,
     directories: Vec<&'a str>,
     /// 被导入的 `mod.rs` 门面**再导出**的文件(`pub use` 一层)。
@@ -573,8 +715,13 @@ impl Imported<'_> {
     fn covers(&self, file: &str) -> bool {
         self.files.contains(&file)
             || self.directories.iter().any(|directory| {
-                file.strip_prefix(directory)
-                    .is_some_and(|rest| rest.starts_with('/'))
+                // `dir:.` 是工作区根包:只覆盖直接位于根下的文件,不能吞掉子目录。
+                if *directory == "." {
+                    !file.contains('/')
+                } else {
+                    file.strip_prefix(directory)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                }
             })
     }
 
@@ -582,7 +729,7 @@ impl Imported<'_> {
     ///
     /// 只放宽到门面文件的一层 `pub use`,不做传递闭包:传递会把"导入了 `services/mod.rs`"
     /// 变成"能看见 services 下所有文件",多义引用会被错误地收窄成唯一。
-    fn reaches(&self, file: &str) -> bool {
+    pub(crate) fn reaches(&self, file: &str) -> bool {
         self.covers(file) || self.re_exports.contains(&file)
     }
 }
@@ -633,7 +780,7 @@ fn file_module_matches(file: &str, qualifier: &str) -> bool {
     parts.iter().rev().take(2).any(|part| *part == name)
 }
 
-fn imported_files<'a>(graph: &'a Graph, file: &str) -> Imported<'a> {
+pub(crate) fn imported_files<'a>(graph: &'a Graph, file: &str) -> Imported<'a> {
     let mut files: Vec<&str> = Vec::new();
     let mut directories: Vec<&str> = Vec::new();
     for edge in graph.out_edges(&format!("file:{file}")) {
@@ -646,26 +793,32 @@ fn imported_files<'a>(graph: &'a Graph, file: &str) -> Imported<'a> {
             files.push(target);
         }
     }
-    // Rust 门面文件(`…/mod.rs`)的 `pub use` 再导出:`use halo_core::controller::Reconciler`
-    // 的落点是 `controller/mod.rs`,名字本身定义在 `controller/traits.rs`。
-    // 只跟**一层**、只跟 `mod.rs`(不跟 crate 根 `lib.rs`,否则一个 `use a::b` 就能
-    // 看到整个 crate) —— 这样既补回 `impl Reconciler for …` 这类实现边,又不至于
-    // 把"够得着"放宽到全仓。
+    // 门面重导出按工作列表求不动点：Rust `mod.rs`/crate 入口、JS/TS `index.*`、
+    // Python `__init__.py`。只有直接候选为空时才使用这些间接文件（见调用方），
+    // 并设置明确轮次上限，循环 glob 不会导致无限遍历。
     let mut re_exports: Vec<&str> = Vec::new();
-    for facade in files
-        .iter()
-        .copied()
-        .filter(|target| target.ends_with("/mod.rs"))
-    {
+    let mut visited: BTreeSet<&str> = files.iter().copied().collect();
+    let mut queue: VecDeque<&str> = files.iter().copied().collect();
+    let mut rounds = 0usize;
+    let max_rounds = graph.node_count().saturating_add(2);
+    while let Some(facade) = queue.pop_front() {
+        rounds += 1;
+        if rounds > max_rounds {
+            break;
+        }
+        if !is_reexport_facade(facade) {
+            continue;
+        }
         for edge in graph.out_edges(&format!("file:{facade}")) {
             if edge.relation != Relation::Imports {
                 continue;
             }
             if let Some(inner) = edge.dst.strip_prefix("file:")
                 && inner != file
-                && inner != facade
+                && visited.insert(inner)
             {
                 re_exports.push(inner);
+                queue.push_back(inner);
             }
         }
     }
@@ -679,6 +832,47 @@ fn imported_files<'a>(graph: &'a Graph, file: &str) -> Imported<'a> {
         files,
         directories,
         re_exports,
+    }
+}
+
+/// 是否为允许传播重导出的模块门面，而非任意普通源码文件。
+fn is_reexport_facade(file: &str) -> bool {
+    matches!(
+        file.rsplit('/').next().unwrap_or(file),
+        "mod.rs"
+            | "lib.rs"
+            | "main.rs"
+            | "index.ts"
+            | "index.tsx"
+            | "index.js"
+            | "index.jsx"
+            | "index.mjs"
+            | "index.cjs"
+            | "__init__.py"
+    )
+}
+
+/// 根据最终命中证据标注来源精度；调用方显式给出的更高/更低精度不被覆盖。
+fn resolved_provenance(graph: &Graph, reference: &UnresolvedRef, dst: &str) -> Provenance {
+    if let Some(kind) = canonical_reference_kind(reference)
+        && let Some(target) = graph.node(dst)
+    {
+        if target.signature.as_deref() != canonical_placeholder_signature(kind) {
+            return Provenance::ContractAnchored;
+        }
+        return Provenance::StaticNormalized;
+    }
+    let Some(target) = graph.node(dst) else {
+        return Provenance::HeuristicAst;
+    };
+    let imported = imported_files(graph, &reference.file);
+    if imported.reaches(&target.file)
+        || !reference.qualifier.is_empty()
+        || reference.file == target.file
+    {
+        Provenance::StaticNormalized
+    } else {
+        Provenance::HeuristicAst
     }
 }
 
@@ -714,6 +908,8 @@ mod dropped_tests {
 
     fn reference(name: &str, line: u32) -> UnresolvedRef {
         UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "src/lib.rs::run".into(),
             relation: Relation::Calls,
             name: name.into(),
@@ -771,6 +967,8 @@ mod tests {
 
     fn call(src: &str, name: &str, qualifier: &str, file: &str) -> UnresolvedRef {
         UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             relation: Relation::Calls,
             name: name.to_string(),
@@ -910,6 +1108,8 @@ mod tests {
             Vec::new(),
         );
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:crates/app/src/controller.rs".into(),
             dst: "file:crates/core/src/controller/mod.rs".into(),
             relation: Relation::Imports,
@@ -918,6 +1118,8 @@ mod tests {
             line: 5,
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:crates/core/src/controller/mod.rs".into(),
             dst: "file:crates/core/src/controller/traits.rs".into(),
             relation: Relation::Imports,
@@ -926,6 +1128,8 @@ mod tests {
             line: 3,
         });
         let reference = UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "crates/app/src/controller.rs::AttachmentReconciler".into(),
             relation: Relation::Implements,
             name: "Reconciler".into(),
@@ -1001,6 +1205,8 @@ mod tests {
             9,
         ));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/a.rs".into(),
             dst: "file:src/c.rs".into(),
             relation: Relation::Imports,
@@ -1030,6 +1236,8 @@ mod tests {
             9,
         ));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/a.rs".into(),
             dst: "file:src/c.rs".into(),
             relation: Relation::Imports,
@@ -1120,6 +1328,8 @@ mod tests {
             "go",
         ));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:models/log.go".into(),
             dst: "file:models/db/log.go".into(),
             relation: Relation::Imports,
@@ -1197,6 +1407,8 @@ mod tests {
             9,
         ));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:cmd/hook.go".into(),
             dst: "dir:modules/zstd".into(),
             relation: Relation::Imports,
@@ -1246,6 +1458,8 @@ mod tests {
             language: None,
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:pkg/app/app.go".into(),
             dst: "dir:pkg/util".into(),
             relation: Relation::Imports,
@@ -1346,6 +1560,8 @@ mod tests {
         ));
         // 真实 Rust 里要先 `use c::Agent;` 才写得出 `Agent::helper()`。
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/a.rs".into(),
             dst: "file:src/c.rs".into(),
             relation: Relation::Imports,
@@ -1369,6 +1585,8 @@ mod tests {
             4,
         ));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/a.rs".into(),
             dst: "file:src/paths.rs".into(),
             relation: Relation::Imports,
@@ -1458,6 +1676,8 @@ mod tests {
         line: u32,
     ) -> UnresolvedRef {
         UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             relation,
             name: name.to_string(),
@@ -1525,6 +1745,348 @@ mod tests {
         assert_eq!(edge.file.as_deref(), Some("web/src/api/client.ts"));
         assert_eq!(edge.line, 12);
         assert!(graph.validate().is_empty(), "占位/定义必须闭合");
+    }
+
+    // ---- 跨文件参数路由(全仓段 Trie) -------------------------------------
+
+    /// 前端调用方节点(TS 方法)。
+    fn client_node(id: &str, file: &str, line: u32) -> Node {
+        symbol_in(id, NodeKind::Function, file, line, "typescript")
+    }
+
+    #[test]
+    fn cross_file_call_links_to_parameter_endpoint() {
+        // 后端在 api.rs 定义 `GET /users/{param}`,前端在别的文件用具体 id 调用:
+        // 精确 ID 不存在,必须由全仓段 Trie 汇合到真实端点,而不是物化字面量占位。
+        let mut graph = Graph::new();
+        graph.add_node(Node::file("web/src/api/client.ts"));
+        graph.add_node(Node::file("crates/server/src/api.rs"));
+        graph.add_node(endpoint_node(
+            "endpoint:http:GET:/users/{param}",
+            "crates/server/src/api.rs",
+            40,
+            "rust",
+        ));
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_user",
+            "web/src/api/client.ts",
+            12,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::load_user",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/users/42",
+            "web/src/api/client.ts",
+            12,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+
+        assert_eq!(
+            stats,
+            LinkStats {
+                resolved: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(stats.materialized, 0, "命中真实定义就不许物化占位");
+        let edge = graph
+            .out_edges("web/src/api/client.ts::load_user")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("跨端调用边");
+        assert_eq!(edge.dst, "endpoint:http:GET:/users/{param}");
+        assert_eq!(edge.confidence, Confidence::Inferred);
+        assert_eq!(edge.file.as_deref(), Some("web/src/api/client.ts"));
+        assert_eq!(edge.line, 12);
+        assert!(
+            graph.node("endpoint:http:GET:/users/42").is_none(),
+            "字面量占位不能出现: {:?}",
+            graph.node("endpoint:http:GET:/users/42")
+        );
+        assert!(graph.validate().is_empty(), "占位/定义必须闭合");
+    }
+
+    #[test]
+    fn static_route_wins_over_parameter_route() {
+        // 静态段最多的 pattern 优先:`/users/me` 落到静态端点,`/users/42` 落到参数端点。
+        let mut graph = Graph::new();
+        for id in [
+            "endpoint:http:GET:/users/me",
+            "endpoint:http:GET:/users/{param}",
+        ] {
+            graph.add_node(endpoint_node(id, "crates/server/src/api.rs", 10, "rust"));
+        }
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_me",
+            "web/src/api/client.ts",
+            20,
+        ));
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_one",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let references = [
+            canonical_ref(
+                "web/src/api/client.ts::load_me",
+                Relation::CallsEndpoint,
+                "endpoint:http:GET:/users/me",
+                "web/src/api/client.ts",
+                20,
+            ),
+            canonical_ref(
+                "web/src/api/client.ts::load_one",
+                Relation::CallsEndpoint,
+                "endpoint:http:GET:/users/42",
+                "web/src/api/client.ts",
+                30,
+            ),
+        ];
+        let stats = link_into(&mut graph, &references);
+
+        assert_eq!(stats.resolved, 2);
+        let dst = |src: &str| {
+            graph
+                .out_edges(src)
+                .find(|edge| edge.relation == Relation::CallsEndpoint)
+                .map(|edge| edge.dst.clone())
+        };
+        assert_eq!(
+            dst("web/src/api/client.ts::load_me").as_deref(),
+            Some("endpoint:http:GET:/users/me")
+        );
+        assert_eq!(
+            dst("web/src/api/client.ts::load_one").as_deref(),
+            Some("endpoint:http:GET:/users/{param}")
+        );
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_never_borrows_another_method() {
+        // 只有 POST 参数路由:GET 调用不能借道,仍按原逻辑物化占位。
+        let mut graph = Graph::new();
+        graph.add_node(endpoint_node(
+            "endpoint:http:POST:/users/{param}",
+            "crates/server/src/api.rs",
+            10,
+            "rust",
+        ));
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_one",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::load_one",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/users/42",
+            "web/src/api/client.ts",
+            30,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+
+        assert_eq!(stats.resolved, 1);
+        assert_eq!(stats.materialized, 1, "没有 GET 路由就该物化占位");
+        let edge = graph
+            .out_edges("web/src/api/client.ts::load_one")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("跨端调用边");
+        assert_eq!(
+            edge.dst, "endpoint:http:GET:/users/42",
+            "GET 不能连到 POST 路由上"
+        );
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_requires_the_same_segment_count() {
+        // 参数段只吃一段:`/users/42/posts` 不是 `/users/{param}`,也不能凑成假匹配。
+        let mut graph = Graph::new();
+        graph.add_node(endpoint_node(
+            "endpoint:http:GET:/users/{param}",
+            "crates/server/src/api.rs",
+            10,
+            "rust",
+        ));
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_posts",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::load_posts",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/users/42/posts",
+            "web/src/api/client.ts",
+            30,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+
+        assert_eq!(stats.materialized, 1, "段数不同就该按盲区物化占位");
+        let edge = graph
+            .out_edges("web/src/api/client.ts::load_posts")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("跨端调用边");
+        assert_eq!(edge.dst, "endpoint:http:GET:/users/42/posts");
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_honours_trailing_wildcards() {
+        // 尾段通配吃剩下的全部段(至少一段):Axum `/*rest` 这类兜底路由要能接住。
+        let mut graph = Graph::new();
+        graph.add_node(endpoint_node(
+            "endpoint:http:GET:/api/*rest",
+            "crates/server/src/api.rs",
+            10,
+            "rust",
+        ));
+        graph.add_node(client_node(
+            "web/src/api/client.ts::call_api",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::call_api",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/api/users/42",
+            "web/src/api/client.ts",
+            30,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+
+        assert_eq!(stats.resolved, 1);
+        assert_eq!(stats.materialized, 0);
+        let edge = graph
+            .out_edges("web/src/api/client.ts::call_api")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("跨端调用边");
+        assert_eq!(edge.dst, "endpoint:http:GET:/api/*rest");
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_refuses_same_specificity_ties() {
+        // `/a/{p}/x` 与 `/a/x/{p}` 同精度:不挑一个,也不物化字面量占位冒充已定义定义。
+        let mut graph = Graph::new();
+        for id in [
+            "endpoint:http:GET:/a/{param}/x",
+            "endpoint:http:GET:/a/x/{param}",
+        ] {
+            graph.add_node(endpoint_node(id, "crates/server/src/api.rs", 10, "rust"));
+        }
+        graph.add_node(client_node(
+            "web/src/api/client.ts::call_a",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::call_a",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/a/x/x",
+            "web/src/api/client.ts",
+            30,
+        );
+        let outcome = link_into_detailed(&mut graph, std::slice::from_ref(&reference));
+
+        assert_eq!(outcome.stats.ambiguous, 1, "多义要计数成 ambiguous");
+        assert_eq!(outcome.stats.resolved, 0);
+        assert_eq!(outcome.stats.materialized, 0, "多义不许物化占位");
+        assert_eq!(outcome.dropped, vec![reference]);
+        assert!(
+            graph
+                .out_edges("web/src/api/client.ts::call_a")
+                .all(|edge| edge.relation != Relation::CallsEndpoint),
+            "多义不能落边"
+        );
+        assert!(
+            graph.node("endpoint:http:GET:/a/x/x").is_none(),
+            "多义时不能把字面量占位伪装成已解析定义"
+        );
+        // 只有一条能命中时不构成多义。
+        let reference = canonical_ref(
+            "web/src/api/client.ts::call_a",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/a/x/y",
+            "web/src/api/client.ts",
+            30,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+        assert_eq!(stats.resolved, 1);
+        let edge = graph
+            .out_edges("web/src/api/client.ts::call_a")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("唯一命中的跨端调用边");
+        assert_eq!(edge.dst, "endpoint:http:GET:/a/x/{param}");
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_ignores_placeholders_as_definitions() {
+        // 旧一轮链接物化出来的字面量占位不是路由定义:不能反过来让别的调用命中它。
+        let mut graph = Graph::new();
+        let mut placeholder = endpoint_node(
+            "endpoint:http:GET:/users/{param}",
+            "web/src/api/client.ts",
+            5,
+            "typescript",
+        );
+        placeholder.signature = Some(crate::extract::UNRESOLVED_ENDPOINT_SIGNATURE.to_string());
+        graph.add_node(placeholder);
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_one",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::load_one",
+            Relation::CallsEndpoint,
+            "endpoint:http:GET:/users/42",
+            "web/src/api/client.ts",
+            30,
+        );
+        let stats = link_into(&mut graph, &[reference]);
+
+        // 占位端点不是定义 → 没有可汇合的路由 → 按原逻辑物化自己的占位。
+        assert_eq!(stats.materialized, 1);
+        let edge = graph
+            .out_edges("web/src/api/client.ts::load_one")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("跨端调用边");
+        assert_eq!(edge.dst, "endpoint:http:GET:/users/42");
+        assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn route_fallback_does_not_let_stale_literal_placeholder_win() {
+        let literal = "endpoint:http:GET:/users/42";
+        let parameter = "endpoint:http:GET:/users/{param}";
+        let mut graph = Graph::new();
+        graph.add_node(endpoint_node(parameter, "server/src/routes.rs", 8, "rust"));
+        let mut stale = endpoint_node(literal, "web/src/api/client.ts", 12, "typescript");
+        stale.signature = Some(crate::extract::UNRESOLVED_ENDPOINT_SIGNATURE.to_string());
+        graph.add_node(stale);
+        graph.add_node(client_node(
+            "web/src/api/client.ts::load_one",
+            "web/src/api/client.ts",
+            30,
+        ));
+        let reference = canonical_ref(
+            "web/src/api/client.ts::load_one",
+            Relation::CallsEndpoint,
+            literal,
+            "web/src/api/client.ts",
+            30,
+        );
+
+        let outcome = link_into_detailed(&mut graph, &[reference]);
+        assert_eq!(outcome.stats.resolved, 1);
+        assert_eq!(outcome.stats.materialized, 0);
+        let edge = graph
+            .out_edges("web/src/api/client.ts::load_one")
+            .find(|edge| edge.relation == Relation::CallsEndpoint)
+            .expect("旧占位不能抢占新参数路由");
+        assert_eq!(edge.dst, parameter);
     }
 
     #[test]

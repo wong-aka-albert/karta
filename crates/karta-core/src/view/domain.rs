@@ -705,6 +705,8 @@ mod tests {
             .map(|node| node.file.clone())
             .unwrap_or_default();
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             dst: dst.to_string(),
             relation,
@@ -744,6 +746,8 @@ mod tests {
         );
         edge(&mut graph, &order, &item, Relation::HasField, 2);
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: order.clone(),
             dst: item.clone(),
             relation: Relation::HasField,

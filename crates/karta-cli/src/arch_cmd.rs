@@ -674,6 +674,8 @@ mod tests {
             }
             for line in 1..=refs {
                 graph.add_edge(Edge {
+                    scope: Default::default(),
+                    provenance: Default::default(),
                     src: "web/src/app.ts::caller".into(),
                     dst: "core/src/lib.rs::run".into(),
                     relation: Relation::Calls,
@@ -953,6 +955,8 @@ mod tests {
                 ("cli/src/main.rs::main", "core/src/lib.rs::main"),
             ] {
                 graph.add_edge(Edge {
+                    scope: Default::default(),
+                    provenance: Default::default(),
                     src: src.into(),
                     dst: dst.into(),
                     relation: Relation::Calls,

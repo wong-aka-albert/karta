@@ -659,6 +659,8 @@ mod tests {
         line: u32,
     ) {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             dst: dst.to_string(),
             relation,

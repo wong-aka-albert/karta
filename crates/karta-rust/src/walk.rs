@@ -4,7 +4,9 @@
 //! - [`extract`] —单文件入口(预扫描 → 收集条目 → 扫描函数体);
 //! - [`Walker`] —遍历状态:待扫描函数体、当前作用域与 `impl`/`trait` 标记;
 //! - 条目处理:`fn`/`impl`/`mod`/`trait`/`struct`/`enum`/`type`/`const`/`static`/`macro`;
-//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_core::UnresolvedRef`]。
+//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_core::UnresolvedRef`];
+//! - 测试作用域:[`item_is_test_scope`] 沿属性回溯判 `#[cfg(test)]`/`#[test]`,
+//!   该范围内发出的引用边与未解析引用标 [`EdgeScope::Test`]。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、内建过滤、统一产出)全部交给
 //! [`karta_core::FragmentBuilder`];本文件只负责 Rust 的语法判断与路径策略。
@@ -17,10 +19,10 @@
 //! - `impl` 块不单独建节点(方法直接挂在类型作用域下),避免和类型节点 ID 撞车。
 
 use karta_core::{
-    FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
-    make_symbol_id,
+    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
+    Relation, make_symbol_id,
 };
-use karta_treesitter::{end_line_of, line_of, named_children, signature_of, text_opt};
+use karta_treesitter::{end_line_of, line_of, named_children, signature_of, text_of, text_opt};
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::paths::{is_builtin_type, mod_files, module_files, type_name};
@@ -31,6 +33,14 @@ const POLICY: QualifierPolicy = QualifierPolicy::RustPath;
 /// 单文件抽取入口。
 pub(crate) fn extract(file: &str, source: &str, tree: &Tree) -> FileFragment {
     let mut walker = Walker::new(file, source);
+    // `#![cfg(test)]`:整份文件的条目都只进测试构建(`tests/` 目录之外的显式写法)。
+    if named_children(tree.root_node())
+        .into_iter()
+        .filter(|child| child.kind() == "inner_attribute_item")
+        .any(|attribute| attribute_implies_test(attribute, source))
+    {
+        walker.edge_scope = EdgeScope::Test;
+    }
     walker.prescan(tree.root_node(), &mut Vec::new());
     walker.visit_container(tree.root_node(), &format!("file:{file}"));
     walker.scan_bodies();
@@ -45,6 +55,8 @@ struct Body<'tree> {
     owner: NodeId,
     /// 函数所在作用域(模块 + impl 类型)。
     scope: Vec<String>,
+    /// 函数体里的引用属于哪个作用域(测试函数里发出的边一律 `Test`)。
+    edge_scope: EdgeScope,
 }
 
 /// 遍历状态。
@@ -61,6 +73,8 @@ struct Walker<'a, 'tree> {
     in_type_scope: bool,
     /// 同文件 inline `mod { … }` 的嵌套层数(`use super::…` 的解析要用)。
     mod_depth: usize,
+    /// 当前条目发出的引用属于哪个作用域:`#[cfg(test)]`/`#[test]` 作用域内为 `Test`。
+    edge_scope: EdgeScope,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -72,6 +86,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             bodies: Vec::new(),
             in_type_scope: false,
             mod_depth: 0,
+            edge_scope: EdgeScope::Production,
         }
     }
 
@@ -121,6 +136,15 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     }
 
     fn visit_item(&mut self, node: TsNode<'tree>, parent: &NodeId) {
+        if matches!(node.kind(), "attribute_item" | "inner_attribute_item") {
+            // 属性是条目在父节点里的**兄弟**:由 [`item_is_test_scope`] 回溯读取,
+            // 遍历时不需要单独处理。
+            return;
+        }
+        let outer_scope = self.edge_scope;
+        if item_is_test_scope(node, self.source) {
+            self.edge_scope = EdgeScope::Test;
+        }
         match node.kind() {
             "function_item" | "function_signature_item" => self.visit_function(node, parent),
             "struct_item" => self.visit_type_item(node, parent, NodeKind::Struct),
@@ -135,6 +159,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             "use_declaration" => self.visit_use(node),
             _ => {}
         }
+        self.edge_scope = outer_scope;
     }
 
     fn visit_function(&mut self, node: TsNode<'tree>, parent: &NodeId) {
@@ -165,6 +190,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 node,
                 owner: id,
                 scope: self.builder.scope().to_vec(),
+                edge_scope: self.edge_scope,
             });
         }
     }
@@ -276,7 +302,8 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             // `mod foo;`:内容在别的文件里,只留文件级依赖,不建空模块节点。
             let line = line_of(node);
             for target in mod_files(self.file, &name) {
-                self.builder.push_file_import(&target, line);
+                self.builder
+                    .push_file_import_scoped(&target, line, self.edge_scope);
             }
             return;
         };
@@ -319,7 +346,8 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 continue;
             }
             for target in module_files(self.file, &segments, !wildcard, self.mod_depth) {
-                self.builder.push_file_import(&target, line);
+                self.builder
+                    .push_file_import_scoped(&target, line, self.edge_scope);
             }
         }
     }
@@ -395,6 +423,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 collect_locals(parameters, self.source, &mut locals);
             }
             collect_let_locals(body.node, self.source, &mut locals);
+            self.edge_scope = body.edge_scope;
             self.scan_calls(body.node, &body.owner, &body.scope, &locals);
         }
     }
@@ -493,14 +522,58 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             };
             let target = make_symbol_id(self.file, std::slice::from_ref(&receiver_type), &name);
             if self.builder.contains_node(&target) {
-                self.builder
-                    .push_edge(owner.clone(), target, Relation::Calls, line);
+                self.builder.push_scoped_edge(
+                    owner.clone(),
+                    target,
+                    Relation::Calls,
+                    line,
+                    self.edge_scope,
+                );
             }
             return;
         }
         // 局部变量/参数的调用是闭包或函数指针,名字撞上同名函数也不是同一条边。
-        self.builder
-            .emit_call(owner, scope, locals, true, &name, &qualifier, line, POLICY);
+        if locals.contains(&name) {
+            return;
+        }
+        self.emit_call(owner, scope, &name, &qualifier, line);
+    }
+
+    /// 发射一条调用边或未解析引用,并带上当前作用域。
+    ///
+    /// 消歧(词法作用域链 → 限定路径 → 同文件唯一)仍全部由
+    /// [`FragmentBuilder::resolve_in_file`] 决定;这里只补作用域标注。
+    fn emit_call(
+        &mut self,
+        owner: &NodeId,
+        scope: &[String],
+        name: &str,
+        qualifier: &str,
+        line: u32,
+    ) {
+        let edge_scope = self.edge_scope;
+        match self
+            .builder
+            .resolve_in_file(name, qualifier, scope, Relation::Calls, POLICY)
+        {
+            Some(target) => {
+                self.builder.push_scoped_edge(
+                    owner.clone(),
+                    target,
+                    Relation::Calls,
+                    line,
+                    edge_scope,
+                );
+            }
+            None => self.builder.push_unresolved_scoped(
+                owner,
+                Relation::Calls,
+                name,
+                qualifier,
+                line,
+                edge_scope,
+            ),
+        }
     }
 
     /// receiver 的静态类型:`self` → 当前 impl/trait 类型;标识符 → 显式类型标注。
@@ -580,6 +653,9 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     }
 
     /// 一条类型引用:同文件唯一就落 `EXTRACTED` 边,内建名只在本地定义时才算。
+    ///
+    /// 内建过滤、名字/种类消歧全部由 [`FragmentBuilder`] 决定,这里只把当前作用域
+    /// (测试作用域内的引用不算生产依赖)带进边/未解析引用。
     fn push_reference(
         &mut self,
         owner: &NodeId,
@@ -588,15 +664,27 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         qualifier: &str,
         line: u32,
     ) {
-        self.builder.emit_type_relation(
-            owner,
-            name,
-            qualifier,
-            relation,
-            line,
-            is_builtin_type(name),
-            POLICY,
-        );
+        if name.is_empty() || matches!(name, "Self" | "self" | "cls" | "this") {
+            return;
+        }
+        if is_builtin_type(name) && !self.builder.has_local_type(name) {
+            return;
+        }
+        let edge_scope = self.edge_scope;
+        let scope = self.builder.scope().to_vec();
+        match self
+            .builder
+            .resolve_in_file(name, qualifier, &scope, relation, POLICY)
+        {
+            Some(target) if target != *owner => {
+                self.builder
+                    .push_scoped_edge(owner.clone(), target, relation, line, edge_scope);
+            }
+            Some(_) => {}
+            None => self
+                .builder
+                .push_unresolved_scoped(owner, relation, name, qualifier, line, edge_scope),
+        }
     }
 
     // ---- 小工具 ---------------------------------------------------------------
@@ -642,6 +730,110 @@ fn is_item_kind(kind: &str) -> bool {
             | "macro_definition"
             | "function_signature_item"
     )
+}
+
+// ---- 测试作用域 ---------------------------------------------------------------
+
+/// 该条目是否只会在测试构建里存在:`#[cfg(test)]` / `#[test]`(含 `#[tokio::test]` 等)。
+///
+/// tree-sitter 把属性放在**条目在父节点里的兄弟位置**(`attribute_item`),所以这里
+/// 沿 `prev_sibling` 回溯;文档注释夹在属性与条目之间时不能中断回溯。
+/// 嵌套条目由遍历器按"外层是测试作用域则内层也是"继承,不需要重复判断。
+fn item_is_test_scope(node: TsNode<'_>, source: &str) -> bool {
+    let mut previous = node.prev_sibling();
+    while let Some(attribute) = previous {
+        match attribute.kind() {
+            "attribute_item" | "inner_attribute_item" => {
+                if attribute_implies_test(attribute, source) {
+                    return true;
+                }
+            }
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        previous = attribute.prev_sibling();
+    }
+    false
+}
+
+/// 单条属性是否把条目限定在测试构建里。
+fn attribute_implies_test(attribute_item: TsNode<'_>, source: &str) -> bool {
+    // `#![cfg(test)]` 与 `#[cfg(test)]` 的具名子节点都是 `attribute`。
+    let Some(attribute) = attribute_item.named_child(0) else {
+        return false;
+    };
+    let Some(path) = named_children(attribute).into_iter().next() else {
+        return false;
+    };
+    let path = text_of(path, source);
+    if path == "cfg" {
+        return attribute
+            .child_by_field_name("arguments")
+            .is_some_and(|arguments| cfg_implies_test(&text_of(arguments, source)));
+    }
+    // `#[test]`:函数本身只在测试构建里跑;`#[tokio::test]`/`#[async_std::test]` 同理。
+    // `#[cfg_attr(test, …)]` 不走这里(它不是 `cfg`),也不会把条目限定成测试。
+    path == "test" || path.ends_with("::test")
+}
+
+/// `cfg(…)` 的谓词文本是否**必然**含 `test`(即该条目只存在于测试构建)。
+///
+/// - `test` → 是;`all(a, b)` → 任一分支必然含 test 即为是;
+/// - `any(a, b)` → 所有分支都必然含 test 才是(否则生产构建里也存在);
+/// - `not(…)` / `feature = "x"` / `unix` 等 → 否。
+///
+/// 参数文本形如 `(all(test, unix))`(带最外层括号),递归前先剥掉一层。
+fn cfg_implies_test(predicate: &str) -> bool {
+    let predicate = predicate.trim();
+    let predicate = predicate
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .map_or(predicate, str::trim);
+    let (name, args) = match predicate.split_once('(') {
+        Some((name, rest)) => match rest.strip_suffix(')') {
+            Some(rest) => (name.trim(), split_cfg_args(rest)),
+            None => (predicate, Vec::new()),
+        },
+        None => (predicate, Vec::new()),
+    };
+    match name {
+        "test" => args.is_empty(),
+        "all" => !args.is_empty() && args.iter().any(|arg| cfg_implies_test(arg)),
+        "any" => !args.is_empty() && args.iter().all(|arg| cfg_implies_test(arg)),
+        _ => false,
+    }
+}
+
+/// 按顶层逗号切分 `cfg` 谓词的参数(嵌套括号与字符串里的逗号不切)。
+fn split_cfg_args(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                current.push(ch);
+            }
+            '(' if !quoted => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' if !quoted => {
+                depth = depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if !quoted && depth == 0 => {
+                args.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    args.push(current.trim().to_string());
+    args.retain(|arg| !arg.is_empty());
+    args
 }
 
 /// 路径节点的各段(`a::b::c` → `[a, b, c]`)。

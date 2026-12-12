@@ -1,16 +1,18 @@
 /**
- * 顶栏：单行 44px —— 3 个 split 大类按钮 + 锚定浮层子视图选择。
+ * 顶栏：单行 44px —— 3 个核心工作台 split 按钮 + 锚定浮层形态选择。
  *
  * 本文件包含:
- * - [`TopBar`] —品牌、历史、3 个大类 split 按钮、面包屑、Audit/Blast、Ctrl K、复制/导入、
- *   主题与左右栏折叠;子视图只出现在锚定浮层 [`CategoryMenu`] 里;
- * - [`CategorySplit`] —「点击文字进入最近视图 + 独立 chevron 展开浮层」的紧凑 split 按钮;
+ * - [`TopBar`] —品牌、历史、3 个工作台 split 按钮、面包屑、Audit/Blast、Ctrl K、复制/导入、
+ *   主题与左右栏折叠;11 个形态只出现在锚定浮层 [`CategoryMenu`] 里;
+ * - [`CategorySplit`] —「点击文字进入该工作台最近形态 + 独立 chevron 展开浮层」的紧凑 split 按钮;
  * - [`breadcrumbDetail`] —面包屑尾段的视图内定位信息（纯函数）。
  *
- * 约束:
+ * 约束（ADR-2）:
+ * - 顶栏只保留 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态;
  * - 浮层是 `position: fixed` 的 overlay，**不占**文档流高度：顶栏下面直接就是工作区网格;
- * - 同时最多展开一个大类浮层；点击浮层外、Escape/Tab、切换视图/历史/URL 变化、窗口 resize 都关闭它;
- * - 大类只是 UI 分组，URL 仍是扁平 `v=architecture|…|data_model`;
+ * - 同时最多展开一个工作台浮层；点击浮层外、Escape/Tab、切换视图/历史/URL 变化、窗口 resize 都关闭它;
+ * - 工作台只是 UI 分组，URL 是扁平 `v=architecture|…|events`（11 个子形态 ID），
+ *   从不写入工作台 ID;
  * - 布局 `flex` + `nowrap`，宽屏与约 920px 都不折行、不互相遮挡。
  */
 
@@ -111,21 +113,21 @@ function CategorySplit({
       <button
         type="button"
         className="nav-main"
-        title={`${category.label}：${candidates}｜${active ? "点击展开/收起子视图浮层" : "点击进入该组最近访问的视图"}`}
+        title={`${category.label}：${candidates}｜${active ? "点击展开/收起形态浮层" : "点击进入该工作台最近访问的形态"}`}
         aria-pressed={active}
         onClick={onEnter}
       >
         <span className="nav-main-label">{category.label}</span>
         {active && (
-          <span className="nav-main-view" title={`当前子视图：${currentLabel}`}>· {currentLabel}</span>
+          <span className="nav-main-view" title={`当前形态：${currentLabel}`}>· {currentLabel}</span>
         )}
       </button>
       <button
         type="button"
         className="nav-chevron"
         ref={onChevronRef}
-        title={`展开 ${category.label} 子视图（${candidates}）`}
-        aria-label={`选择${category.label}子视图`}
+        title={`展开 ${category.label} 形态（${candidates}）`}
+        aria-label={`选择${category.label}形态`}
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-controls={navMenuId(category.id)}
@@ -263,7 +265,7 @@ export function TopBar(props: Props) {
           <button title="后退 (Alt+←)" disabled={!props.canBack} onClick={props.onBack}>←</button>
           <button title="前进 (Alt+→)" disabled={!props.canForward} onClick={props.onForward}>→</button>
         </div>
-        <nav className="category-tabs" aria-label="视图大类">
+        <nav className="category-tabs" aria-label="核心工作台">
           {VIEW_CATEGORIES.map((category) => (
             <CategorySplit
               key={category.id}
@@ -272,8 +274,8 @@ export function TopBar(props: Props) {
               expanded={menu?.category === category.id}
               currentView={recipe.view}
               onEnter={() => {
-                // 已激活大类的主文字区不再是无反应的空操作：它就是这个大类浮层的开关；
-                // 未激活大类才直达该组最近访问的视图（一次点击换一组）。
+                // 已激活工作台的主文字区不再是无反应的空操作：它就是这个工作台浮层的开关；
+                // 未激活工作台才直达该组最近访问的形态（一次点击换一组）。
                 if (props.activeCategory === category.id) {
                   const toggleElement = chevronRefs.current[category.id];
                   if (toggleElement) toggleMenu(category.id, toggleElement);
@@ -289,7 +291,7 @@ export function TopBar(props: Props) {
             />
           ))}
         </nav>
-        {/* 大类与子视图名已由左侧激活的 split 按钮展示（`· 当前子视图`），面包屑只留差异信息。 */}
+        {/* 工作台与形态名已由左侧激活的 split 按钮展示（`· 当前形态`），面包屑只留差异信息。 */}
         <div className={`breadcrumbs${detail ? " has-detail" : ""}`} title={detail ? detail.raw : "当前工作区"}>
           <span>工作区</span>
           {detail && <><span>›</span><strong>{detail.display}</strong></>}

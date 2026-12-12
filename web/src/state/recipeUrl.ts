@@ -45,7 +45,11 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("depth", String(normalized.pathDepth));
   params.set("expanded", [...normalized.expanded].sort().join(","));
   if (normalized.archScope) params.set("arch_scope", normalized.archScope);
+  params.set("arch_tree_mode", normalized.archTreeMode);
+  params.set("inline_samples", normalized.archInlineSamples ? "1" : "0");
   params.set("dsm_granularity", normalized.dsmGranularity);
+  params.set("dsm_sequencing", normalized.dsmSequencing);
+  params.set("dsm_indirect", normalized.dsmIndirect ? "1" : "0");
   if (normalized.dsmScope) params.set("dsm_scope", normalized.dsmScope);
   params.set("dsm_limit", String(normalized.dsmLimit));
   params.set("hide_tests", normalized.filters.hide_tests ? "1" : "0");
@@ -114,12 +118,23 @@ export function parseRecipe(hash: string): ViewRecipe {
     to: params.get("to") || null,
     expanded: (params.get("expanded") ?? "").split(",").filter(Boolean),
     archScope: params.get("arch_scope") || null,
+    archTreeMode: params.get("arch_tree_mode") === "logical_domain" ? "logical_domain" : "physical",
+    archInlineSamples: boolValue(params.get("inline_samples"), defaults.archInlineSamples),
     dsmGranularity:
-      params.get("dsm_granularity") === "directory"
-        ? "directory"
-        : params.get("dsm_granularity") === "file"
-          ? "file"
-          : "group",
+      params.get("dsm_granularity") === "package"
+        ? "package"
+        : params.get("dsm_granularity") === "directory"
+          ? "directory"
+          : params.get("dsm_granularity") === "file"
+            ? "file"
+            : "group",
+    dsmSequencing:
+      params.get("dsm_sequencing") === "aeap_banding"
+        ? "aeap_banding"
+        : params.get("dsm_sequencing") === "alap_banding"
+          ? "alap_banding"
+          : "component_partition",
+    dsmIndirect: boolValue(params.get("dsm_indirect"), defaults.dsmIndirect),
     dsmScope: params.get("dsm_scope") || null,
     dsmLimit: numberValue(params.get("dsm_limit"), defaults.dsmLimit),
     filters: {

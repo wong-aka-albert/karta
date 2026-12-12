@@ -1,10 +1,10 @@
 //! Java 语法树遍历:产出节点、确定的边与待解析引用。
 //!
 //! 本文件包含:
-//! - [`extract`] —单文件入口(预扫描 → 收集条目 → 扫描方法体);
-//! - [`Walker`] —遍历状态:待扫描方法体、当前作用域与类型作用域标记;
+//! - [`extract`] —单文件入口(预扫描 → 收集条目 → 扫描方法体 → 测试作用域标注);
+//! - [`Walker`] —遍历状态:待扫描方法体、当前作用域、类型作用域标记与静态导入事实;
 //! - 条目处理:`class`/`interface`/`enum`/`record`/`@interface`、方法、构造、紧凑构造;
-//! - 导入处理:`package`/`import` → Maven/Gradle 源码根候选(见 `java_import_candidates`);
+//! - 导入处理:`package`/`import`/`import static` → Maven/Gradle 源码根候选;
 //! - 调用处理:`Helper.run()` 这类类型限定静态调用、`this.m()`/无 receiver 的隐式调用。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、限定路径收窄、内建过滤、统一产出)全部交给
@@ -14,21 +14,28 @@
 //! - **不做跨文件猜测**:方法体里解析不到的目标只留名字,交给 `karta_core::link`;
 //! - **receiver 类型未知就丢**:`store.save()` 的 `store` 是小写标识符、类型未知,
 //!   名字对上也不落边;只有首字母大写的 `Helper.run()` 才当类型限定;
+//! - **静态导入只补限定名**:`import static a.b.C.run;` 之后裸写的 `run()` 先按词法
+//!   作用域解析,解析不到才把限定名补成 `C`(`*` 通配只在唯一时用),不猜别的类型;
+//! - **测试作用域**:`src/test/**` 里发出的边与引用整文件标 `EdgeScope::Test`;
 //! - **注解类型不下钻**:`@interface` 只建类型节点,体里的成员不再产出条目;
 //! - **继承只看 `extends`/`implements` 子句**:Java 的 `interface A extends B` 用的是
 //!   `extends_interfaces`,与 `class ... extends ...` 的 `superclass` 不同口径,
 //!   本 walker 保持只认后者(与拆分前逐条等价)。
 
+use std::collections::HashMap;
+
 use karta_core::{
-    FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
-    make_symbol_id,
+    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
+    Relation, make_symbol_id,
 };
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins::is_builtin;
-use crate::paths::java_import_candidates;
+use crate::paths::{
+    caller_directory, java_import_candidates_for, static_import_candidates_for, static_member,
+};
 
 /// Java 的限定路径策略:通用作用域消歧(至少保留一个限定段)。
 const POLICY: QualifierPolicy = QualifierPolicy::Standard;
@@ -42,7 +49,33 @@ pub(crate) fn extract(file: &str, source: &str, tree: &Tree) -> FileFragment {
     walker.prescan(tree.root_node(), &mut Vec::new());
     walker.visit_container(tree.root_node(), &format!("file:{file}"));
     walker.scan_bodies();
-    walker.finish()
+    let mut fragment = walker.finish();
+    // `src/test/**` 整个文件都是测试代码:边与待链接引用统一标测试作用域。
+    if is_test_file(file) {
+        mark_scope(&mut fragment, EdgeScope::Test);
+    }
+    fragment
+}
+
+/// 是否是 Maven/Gradle 的测试源码(`<任何前缀>/src/test/**`)。
+///
+/// 只认 `src/test` 这两级目录:包名叫 `test`(`src/main/java/com/example/test/`)
+/// 的生产代码不算测试。
+pub(crate) fn is_test_file(path: &str) -> bool {
+    let components: Vec<&str> = path.split('/').collect();
+    components
+        .windows(2)
+        .any(|pair| pair[0] == "src" && pair[1] == "test")
+}
+
+/// 把本文件发出的全部边与引用标成指定使用场景。
+fn mark_scope(fragment: &mut FileFragment, scope: EdgeScope) {
+    for edge in &mut fragment.edges {
+        edge.scope = scope;
+    }
+    for reference in &mut fragment.unresolved {
+        reference.scope = scope;
+    }
 }
 
 /// 待扫描的方法体:条目处理完、符号表齐了再解析调用。
@@ -77,6 +110,10 @@ struct Walker<'a, 'tree> {
     bodies: Vec<Body<'tree>>,
     /// 是否处在类型作用域内(类/接口/枚举/记录体):命中时函数条目是方法。
     in_type_scope: bool,
+    /// `import static a.b.C.run;` 的「成员名 → 声明类型短名」;`None` = 同名多类型。
+    static_members: HashMap<String, Option<String>>,
+    /// `import static a.b.C.*;` 的声明类型短名(去重,保序)。
+    static_wildcards: Vec<String>,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -87,6 +124,8 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             builder: FragmentBuilder::new(file, "java"),
             bodies: Vec::new(),
             in_type_scope: false,
+            static_members: HashMap::new(),
+            static_wildcards: Vec::new(),
         }
     }
 
@@ -302,37 +341,86 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     // ---- 导入 ----------------------------------------------------------------
 
     /// `package a.b;` → 同包目录导入;`import a.b.C;` → 源码根候选文件;
-    /// `import a.b.*;` → 源码根候选目录。
+    /// `import a.b.*;` → 源码根候选目录;`import static a.b.C.m|*;` → 声明类文件候选。
     fn visit_import(&mut self, node: TsNode<'tree>) {
         let line = line_of(node);
-        let (files, directories) = self.import_targets(node);
+        if node.kind() == "package_declaration" {
+            for directory in self.package_directories(node) {
+                // 目录候选保留尾斜杠:`file:a/b/` 交给索引归一化成 `dir:a/b`。
+                self.builder.push_file_import(&directory, line);
+            }
+            return;
+        }
+        let text = text_of(node, self.source);
+        let specifier = import_specifier(&text);
+        if is_static_import(&text) {
+            for target in static_import_candidates_for(self.file, &specifier) {
+                self.builder.push_file_import(&target, line);
+            }
+            self.note_static_member(&specifier);
+            return;
+        }
+        let (files, directories) = java_import_candidates_for(self.file, &specifier);
         for target in files {
             self.builder.push_file_import(&target, line);
         }
         for directory in directories {
-            // 目录候选保留尾斜杠:`file:a/b/` 交给索引归一化成 `dir:a/b`。
             self.builder.push_file_import(&directory, line);
         }
     }
 
-    fn import_targets(&self, node: TsNode<'tree>) -> (Vec<String>, Vec<String>) {
-        if node.kind() == "package_declaration" {
-            // 同包类型不需要 import:把本包目录当隐式导入,跨文件同包调用才能收窄。
-            let text = text_of(node, self.source);
-            let name = text
-                .trim_start_matches("package")
-                .trim()
-                .trim_end_matches(';')
-                .trim();
-            let (_, dirs) = java_import_candidates(&format!("{name}.*"));
-            return (Vec::new(), dirs);
+    /// 同包目录候选:引用方自己的目录(精确事实)在前,包名推导的源码根候选在后。
+    fn package_directories(&self, node: TsNode<'tree>) -> Vec<String> {
+        let text = text_of(node, self.source);
+        let name = text
+            .trim_start_matches("package")
+            .trim()
+            .trim_end_matches(';')
+            .trim();
+        let mut directories: Vec<String> = caller_directory(self.file).into_iter().collect();
+        let (_, package_directories) = java_import_candidates_for(self.file, &format!("{name}.*"));
+        for directory in package_directories {
+            if !directories.contains(&directory) {
+                directories.push(directory);
+            }
         }
-        let mut text = text_of(node, self.source);
-        // `import static a.b.C.m;` 与 `import a.b.C;` 的目标文件是同一个。
-        text = text.trim_start_matches("import").trim().to_string();
-        text = text.trim_start_matches("static").trim().to_string();
-        text = text.trim_end_matches(';').trim().to_string();
-        java_import_candidates(&text)
+        directories
+    }
+
+    /// 记下 `import static` 引入的名字事实(成员名/通配 + 声明类型短名)。
+    fn note_static_member(&mut self, specifier: &str) {
+        let Some(member) = static_member(specifier) else {
+            return;
+        };
+        if member.member == "*" {
+            if !self
+                .static_wildcards
+                .iter()
+                .any(|name| name == member.type_name)
+            {
+                self.static_wildcards.push(member.type_name.to_string());
+            }
+            return;
+        }
+        // 同名成员来自两个声明类型是非法 Java:真的出现就记多义,不猜。
+        let entry = self
+            .static_members
+            .entry(member.member.to_string())
+            .or_insert_with(|| Some(member.type_name.to_string()));
+        if entry.as_deref() != Some(member.type_name) {
+            *entry = None;
+        }
+    }
+
+    /// 静态导入事实给出的限定名;多义时返回空串(不猜)。
+    fn static_qualifier(&self, name: &str) -> String {
+        if let Some(declaring) = self.static_members.get(name) {
+            return declaring.clone().unwrap_or_default();
+        }
+        match self.static_wildcards.as_slice() {
+            [only] => only.clone(),
+            _ => String::new(),
+        }
     }
 
     // ---- 阶段 3:方法体里的调用 -------------------------------------------------
@@ -442,22 +530,49 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         receiver: Receiver,
         line: u32,
     ) {
-        let (qualifier, check_locals) = match receiver {
+        let qualifier = match receiver {
             Receiver::Unknown => return,
-            Receiver::SelfScope => (String::new(), true),
+            Receiver::SelfScope => {
+                // 无 receiver / `this.`:先按词法作用域找,找不到再用静态导入事实收窄。
+                self.emit_unqualified_call(owner, scope, locals, name, line);
+                return;
+            }
             // 限定调用是"类型名.成员",与同名局部变量无关。
-            Receiver::Qualified(qualifier) => (qualifier, false),
+            Receiver::Qualified(qualifier) => qualifier,
         };
-        self.builder.emit_call(
-            owner,
-            scope,
-            locals,
-            check_locals,
-            name,
-            &qualifier,
-            line,
-            POLICY,
-        );
+        self.builder
+            .emit_call(owner, scope, locals, false, name, &qualifier, line, POLICY);
+    }
+
+    /// 无 receiver 的调用(`run()` / `this.run()` / `bump()`)。
+    ///
+    /// 先按词法作用域在本文件解析(同类方法、`this.`、同文件唯一同名);解析不到时,
+    /// 若本文件确实 `import static` 了这个名字(或只有唯一一处 `import static ...*`),
+    /// 就把限定名补成声明类型短名。链接阶段只认「名字 + 限定名」,裸名字永远连不到
+    /// `Helper::run` 这种方法;补上类型名才可能在 import 覆盖到的类里精确收窄。
+    fn emit_unqualified_call(
+        &mut self,
+        owner: &NodeId,
+        scope: &[String],
+        locals: &LocalBindings,
+        name: &str,
+        line: u32,
+    ) {
+        let name = name.trim();
+        if name.is_empty() || locals.contains(name) {
+            return;
+        }
+        if let Some(target) = self
+            .builder
+            .resolve_in_file(name, "", scope, Relation::Calls, POLICY)
+        {
+            self.builder
+                .push_edge(owner.clone(), target, Relation::Calls, line);
+            return;
+        }
+        let qualifier = self.static_qualifier(name);
+        self.builder
+            .push_unresolved(owner, Relation::Calls, name, &qualifier, line);
     }
 
     /// `new Foo()`:落 `references` 边或 `references` 未解析引用。
@@ -611,6 +726,38 @@ fn is_function(kind: &str) -> bool {
 /// 是否是导入语句。
 fn is_import(kind: &str) -> bool {
     matches!(kind, "import_declaration" | "package_declaration")
+}
+
+/// 是否是 `import static ...`。
+///
+/// `static` 必须自成关键字(`import staticfoo.Bar;` 只是普通导入一个叫 `staticfoo`
+/// 的包,不能当静态导入处理)。
+fn is_static_import(text: &str) -> bool {
+    keyword_rest(text, "import")
+        .and_then(|rest| keyword_rest(rest, "static"))
+        .is_some()
+}
+
+/// `import static a.b.C.m;` → `a.b.C.m`(去掉 `import`/`static` 与分号)。
+///
+/// 两个关键字都按「独立关键字」收口,避免把 `staticfoo` 这类包名截断。
+fn import_specifier(text: &str) -> String {
+    let rest = keyword_rest(text.trim(), "import").unwrap_or_else(|| text.trim());
+    let rest = keyword_rest(rest, "static").unwrap_or(rest);
+    rest.trim().trim_end_matches(';').trim().to_string()
+}
+
+/// `text` 以独立关键字 `keyword` 开头时返回其后剩余文本(已 trim 前导空白)。
+fn keyword_rest<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let text = text.trim_start();
+    let after = text.strip_prefix(keyword)?;
+    let mut chars = after.chars();
+    match chars.next() {
+        // 关键是后面必须跟空白(`import a.b.C` / `import static a.b.C`),不能是字母/点。
+        Some(ch) if ch.is_whitespace() => Some(after.trim_start()),
+        None => Some(after),
+        Some(_) => None,
+    }
 }
 
 /// 是否是调用表达式(`new Foo()` 也在其中,关系由调用处决定)。

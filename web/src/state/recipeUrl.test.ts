@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultRecipe } from "./recipe";
 import { parseRecipe, serializeRecipe } from "./recipeUrl";
+import { categoryOfView, isViewKind } from "./navCategories";
 
 describe("View Recipe URL 持久化", () => {
   it("所有语义字段完整往返且坐标不存在", () => {
@@ -231,5 +232,64 @@ describe("架构/DSM 作用域与矩阵上限的 URL 往返", () => {
     expect(invalid.dsmGranularity).toBe("group");
     expect(invalid.dsmLimit).toBe(20000);
     expect(invalid.archScope).toBeNull();
+  });
+});
+
+describe("v1 URL 协议：11 个子形态与三工作台", () => {
+  /** 11 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
+  const VIEW_WORKBENCH: ReadonlyArray<[string, string]> = [
+    ["architecture", "dependencies"],
+    ["dsm", "dependencies"],
+    ["contracts", "dependencies"],
+    ["data_model", "dependencies"],
+    ["events", "dependencies"],
+    ["butterfly", "dependencies"],
+    ["path", "dependencies"],
+    ["reflexion", "domains"],
+    ["domain", "domains"],
+    ["treemap", "domains"],
+    ["flow", "flow"],
+  ];
+
+  it("11 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
+    expect(VIEW_WORKBENCH).toHaveLength(11);
+    for (const [view, workbench] of VIEW_WORKBENCH) {
+      const parsed = parseRecipe(`#v=${view}`);
+      expect(parsed.view).toBe(view);
+      expect(isViewKind(parsed.view)).toBe(true);
+      expect(categoryOfView(parsed.view)).toBe(workbench);
+      const roundTrip = new URLSearchParams(serializeRecipe(parsed));
+      expect(roundTrip.get("v")).toBe(view);
+      if (view !== workbench) expect(roundTrip.get("v")).not.toBe(workbench);
+    }
+  });
+
+  it("子形态夹带其它参数时形态与工作台都不受影响", () => {
+    const cases: Array<[string, string, string]> = [
+      ["#hide_tests=1&v=dsm&dsm_granularity=file", "dsm", "dependencies"],
+      ["#v=contracts&protocols=http&limit=40", "contracts", "dependencies"],
+      ["#v=data_model&data_mode=erd", "data_model", "dependencies"],
+      ["#v=events&event_brokers=kafka", "events", "dependencies"],
+      ["#v=butterfly&focus=src/lib.rs::run", "butterfly", "dependencies"],
+      ["#v=path&from=a&to=b&depth=3", "path", "dependencies"],
+      ["#v=reflexion&reflexion_mode=reflect", "reflexion", "domains"],
+      ["#v=domain&domain_scope=crates%2Fcore", "domain", "domains"],
+      ["#v=treemap&audit=1", "treemap", "domains"],
+      ["#v=flow&lane=file&flow_mode=topology", "flow", "flow"],
+    ];
+    for (const [hash, view, workbench] of cases) {
+      const parsed = parseRecipe(hash);
+      expect(parsed.view).toBe(view);
+      expect(categoryOfView(parsed.view)).toBe(workbench);
+    }
+  });
+
+  it("工作台 ID 与未知 v= 都不是合法形态：回退默认形态", () => {
+    for (const hash of ["#v=dependencies", "#v=domains", "#v=unknown", ""]) {
+      const parsed = parseRecipe(hash);
+      expect(isViewKind(parsed.view)).toBe(true);
+      expect(parsed.view).toBe("architecture");
+      expect(categoryOfView(parsed.view)).toBe("dependencies");
+    }
   });
 });

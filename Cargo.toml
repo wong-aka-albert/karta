@@ -45,6 +45,10 @@ tree-sitter-python = "0.25"
 tree-sitter-cpp = "0.23"
 tree-sitter-java = "0.23"
 tree-sitter-go = "0.25"
+# JS/TS 索引期模块解析（ESM/CJS + tsconfig paths/extends/references + package.json
+# exports；MIT，纯 Rust）。只允许出现在 karta-artifacts（`src/module_resolver.rs`），
+# 严禁进入 karta-core / karta-viz-web 依赖树；解析必须使用内存 FileSystem，绝不直连 OS FS。
+oxc_resolver = { version = "11.23", default-features = false }
 # 只为 wasm 包体优化的 profile:桌面端继续用普通 release。
 [profile.wasm-release]
 inherits = "release"

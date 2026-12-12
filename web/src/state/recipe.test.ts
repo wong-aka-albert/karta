@@ -2,40 +2,81 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_RELATIONS,
   BOUNDARY_RELATIONS,
-  LEGACY_DEFAULT_RELATIONS,
+  MANIFEST_RELATIONS,
+  SOURCE_RELATIONS,
   defaultRecipe,
-  migrateLegacyRecipe,
+  normalizeRecipe,
 } from "./recipe";
+import { archParams, dsmParams } from "../api/params";
+import { parseRecipe, serializeRecipe } from "./recipeUrl";
 
-describe("v1 缓存配方迁移", () => {
-  it("旧默认的 7 条源码关系会补齐 5 条跨边界关系", () => {
-    const legacy = defaultRecipe();
-    legacy.filters.relations = [...LEGACY_DEFAULT_RELATIONS];
-    const migrated = migrateLegacyRecipe(legacy);
-    expect(migrated.filters.relations).toEqual(ALL_RELATIONS);
-    for (const relation of BOUNDARY_RELATIONS) {
-      expect(migrated.filters.relations).toContain(relation);
-    }
+describe("v1 默认配方", () => {
+  it("默认关系集覆盖源码、清单与跨边界三类，且不含 contains/defines", () => {
+    expect(ALL_RELATIONS).toEqual([...SOURCE_RELATIONS, ...MANIFEST_RELATIONS, ...BOUNDARY_RELATIONS]);
+    expect(ALL_RELATIONS).toContain("manifest_dep");
+    expect(ALL_RELATIONS).not.toContain("contains");
+    expect(ALL_RELATIONS).not.toContain("defines");
+    expect(defaultRecipe().filters.relations).toEqual(ALL_RELATIONS);
   });
 
-  it("顺序不同但集合相同的旧默认也会被识别", () => {
-    const legacy = defaultRecipe();
-    legacy.filters.relations = [...LEGACY_DEFAULT_RELATIONS].reverse();
-    expect(migrateLegacyRecipe(legacy).filters.relations).toHaveLength(ALL_RELATIONS.length);
+  it("默认架构口径：物理包含树 + 不内联样本（大仓靠 evidence_ids 按需下钻）", () => {
+    const recipe = defaultRecipe();
+    expect(recipe.archTreeMode).toBe("physical");
+    expect(recipe.archInlineSamples).toBe(false);
+    expect(archParams(recipe)).toMatchObject({ tree_mode: "physical", inline_samples: false });
   });
 
-  it("用户自定义的关系组合原样保留，不被强行加回跨边界关系", () => {
-    const custom = defaultRecipe();
-    custom.filters.relations = ["calls", "imports"];
-    const migrated = migrateLegacyRecipe(custom);
-    expect(migrated).toBe(custom);
-    expect(migrated.filters.relations).toEqual(["calls", "imports"]);
+  it("默认 DSM 口径：Lattix 分区 + Direct（不展开传递闭包）", () => {
+    const recipe = defaultRecipe();
+    expect(recipe.dsmSequencing).toBe("component_partition");
+    expect(recipe.dsmIndirect).toBe(false);
+    expect(dsmParams(recipe)).toMatchObject({
+      sequencing: "component_partition",
+      indirect: false,
+    });
   });
 
-  it("已经关掉全部跨边界关系（仍是源码 7 条）的显式选择也按旧默认升级", () => {
-    // 旧版本无法区分「没动过」与「显式只选 7 条」，按保守口径升级；这是已知取舍。
-    const explicit = defaultRecipe();
-    explicit.filters.relations = [...LEGACY_DEFAULT_RELATIONS];
-    expect(migrateLegacyRecipe(explicit).filters.relations).toContain("calls_endpoint");
+  it("normalizeRecipe 收敛排序模式与包含树非法值", () => {
+    const recipe = normalizeRecipe({
+      ...defaultRecipe(),
+      archTreeMode: "bogus" as never,
+      dsmSequencing: "bogus" as never,
+    });
+    expect(recipe.archTreeMode).toBe("physical");
+    expect(recipe.dsmSequencing).toBe("component_partition");
+  });
+
+  it("11 个子形态与新增开关都能在 URL 里完整往返", () => {
+    const recipe = defaultRecipe();
+    recipe.view = "dsm";
+    recipe.dsmGranularity = "package";
+    recipe.dsmSequencing = "aeap_banding";
+    recipe.dsmIndirect = true;
+    recipe.archTreeMode = "logical_domain";
+    recipe.archInlineSamples = true;
+    const encoded = serializeRecipe(recipe);
+    const params = new URLSearchParams(encoded);
+    expect(params.get("dsm_granularity")).toBe("package");
+    expect(params.get("dsm_sequencing")).toBe("aeap_banding");
+    expect(params.get("dsm_indirect")).toBe("1");
+    expect(params.get("arch_tree_mode")).toBe("logical_domain");
+    expect(params.get("inline_samples")).toBe("1");
+
+    const decoded = parseRecipe(`#${encoded}`);
+    expect(decoded).toMatchObject({
+      ...normalizeRecipe(recipe),
+      // URL 序列化会把关系去重排序：解出来是同一集合的有序副本。
+      filters: { ...normalizeRecipe(recipe).filters, relations: [...recipe.filters.relations].sort() },
+    });
+    expect(dsmParams(decoded)).toMatchObject({ granularity: "package", sequencing: "aeap_banding", indirect: true });
+    expect(archParams(decoded)).toMatchObject({ tree_mode: "logical_domain", inline_samples: true });
+  });
+
+  it("非法粒度/排序/包含树安全回落默认值", () => {
+    expect(parseRecipe("v=dsm&dsm_granularity=module").dsmGranularity).toBe("group");
+    expect(parseRecipe("v=dsm&dsm_sequencing=bogus").dsmSequencing).toBe("component_partition");
+    expect(parseRecipe("v=dsm&dsm_indirect=maybe").dsmIndirect).toBe(false);
+    expect(parseRecipe("v=architecture&arch_tree_mode=bogus").archTreeMode).toBe("physical");
+    expect(parseRecipe("v=architecture&inline_samples=maybe").archInlineSamples).toBe(false);
   });
 });

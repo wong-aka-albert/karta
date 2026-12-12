@@ -35,6 +35,8 @@ fn file_node(graph: &mut Graph, file: &str) -> String {
 
 fn edge(graph: &mut Graph, src: &str, dst: &str, relation: Relation, file: &str, line: u32) {
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: src.to_string(),
         dst: dst.to_string(),
         relation,
@@ -1084,6 +1086,8 @@ fn read_write_edges_keep_real_confidence() {
     let orders = table(&mut graph, "orders", "db/schema.sql", 1, Some("id: int PK"));
     let reader = symbol(&mut graph, "crates/a/src/r.rs", "load", 4);
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: reader,
         dst: orders,
         relation: Relation::ReadsTable,

@@ -7,16 +7,17 @@ use std::process::Command;
 
 use karta_core::{
     ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ButterflyOptions, ClusterOptions, ContractHealth,
-    ContractOptions, ContractProtocol, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT,
-    DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT,
-    DataModelOptions, DataViewMode, DomainOptions, DsmGranularity, DsmOptions, EventBroker,
-    EventChannelHealth, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
-    FilterOptions, FlowLaneGranularity, FlowOptions, IndexStatus, NodeKind, QueryOptions,
-    ReflexionOptions, Relation, SymbolQuery, TreemapOptions, arch_init_draft, architecture_view,
-    audit_overlay, butterfly_view, cluster_view, contracts_view, contributing_links_for_endpoints,
-    data_model_view, detect_stale, display_path, domain_model_view, dsm_view, entry_flow_view,
-    events_view, export_view, find_arch_spec, impact_overlay, load_arch_spec, reflexion_view,
-    resolve_target, search, trace_paths, treemap_view,
+    ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
+    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT,
+    DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode, DomainOptions, DsmGranularity,
+    DsmOptions, DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat,
+    ExportRequest, ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions,
+    HierarchyTreeMode, IndexStatus, NodeKind, Provenance, QueryOptions, ReflexionOptions, Relation,
+    SymbolQuery, TreemapOptions, arch_init_draft, architecture_view, audit_overlay, butterfly_view,
+    cluster_view, contracts_view, contributing_view, data_model_view, detect_stale, display_path,
+    domain_model_view, dsm_view, entry_flow_view, events_view, export_view, find_arch_spec,
+    impact_overlay, load_arch_spec, reflexion_view, resolve_target, search, trace_paths,
+    treemap_view,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,6 +71,7 @@ impl ApiResponse {
     }
 }
 
+#[derive(Debug)]
 struct ApiError {
     status: u16,
     message: String,
@@ -226,11 +228,13 @@ impl Bridge {
                 let view = architecture_view(
                     &self.graph,
                     &ArchOptions {
-                        filters: filters(&query, FilterOptions::default()),
+                        filters: filters(&query, FilterOptions::default())?,
                         expanded_containers,
                         reduce: query.flag("reduce"),
                         expand_cross_edges: query.flag("expand_cross"),
                         scope,
+                        tree_mode: tree_mode(&query)?,
+                        inline_samples: query.flag_or("inline_samples", false),
                     },
                 );
                 Ok(ApiResponse::json(200, view))
@@ -263,7 +267,7 @@ impl Bridge {
                     &self.graph,
                     entry.as_ref(),
                     &FlowOptions {
-                        filters: filters(&query, defaults),
+                        filters: filters(&query, defaults)?,
                         lane_granularity: granularity,
                         max_depth: query.usize("max_depth", 5)?,
                         max_steps: query.usize("max_steps", 120)?,
@@ -283,7 +287,7 @@ impl Bridge {
                 let view = domain_model_view(
                     &self.graph,
                     &DomainOptions {
-                        filters: filters(&query, defaults),
+                        filters: filters(&query, defaults)?,
                         scope: query
                             .get("scope")
                             .map(str::trim)
@@ -303,7 +307,7 @@ impl Bridge {
                 let view = contracts_view(
                     &self.graph,
                     &ContractOptions {
-                        filters: filters(&query, defaults.filters),
+                        filters: filters(&query, defaults.filters)?,
                         protocols: protocols(&query)?,
                         health: health(&query)?,
                         scope: query
@@ -336,7 +340,7 @@ impl Bridge {
                 let view = data_model_view(
                     &self.graph,
                     &DataModelOptions {
-                        filters: filters(&query, defaults.filters),
+                        filters: filters(&query, defaults.filters)?,
                         mode,
                         focus_table: query
                             .get("focus_table")
@@ -358,16 +362,19 @@ impl Bridge {
             ("GET", "/api/view/contributing") => {
                 let src = query.required("src")?;
                 let dst = query.required("dst")?;
-                let links = contributing_links_for_endpoints(
+                let view = contributing_view(
                     &self.graph,
                     src,
                     dst,
-                    query.usize("limit", 100)?.clamp(1, 500),
+                    &ContributingOptions {
+                        filters: filters(&query, FilterOptions::default())?,
+                        scope: non_empty(&query, "scope"),
+                        tree_mode: tree_mode(&query)?,
+                        edge_ids: edge_ids(&query)?,
+                        limit: query.usize("limit", 100)?.clamp(1, 500),
+                    },
                 );
-                Ok(ApiResponse::json(
-                    200,
-                    json!({"src": src, "dst": dst, "links": links}),
-                ))
+                Ok(ApiResponse::json(200, view))
             }
             ("GET", "/api/view/butterfly") => {
                 let target = query
@@ -383,7 +390,7 @@ impl Bridge {
                     &self.graph,
                     target.as_ref(),
                     &ButterflyOptions {
-                        filters: filters(&query, defaults),
+                        filters: filters(&query, defaults)?,
                         hops_in: query.usize("hops_in", 1)?.min(3),
                         hops_out: query.usize("hops_out", 1)?.min(3),
                         limit: query.usize("limit", 50)?.clamp(1, 500),
@@ -411,13 +418,25 @@ impl Bridge {
             }
             ("GET", "/api/view/dsm") => {
                 let granularity = match query.get("granularity").unwrap_or("group") {
+                    "package" => DsmGranularity::Package,
                     "group" => DsmGranularity::Group,
                     "directory" => DsmGranularity::Directory,
                     "file" => DsmGranularity::File,
                     _ => {
                         return Err(ApiError::new(
                             400,
-                            "granularity 仅支持 group/directory/file",
+                            "granularity 仅支持 package/group/directory/file",
+                        ));
+                    }
+                };
+                let sequencing = match query.get("sequencing").unwrap_or("component_partition") {
+                    "component_partition" => DsmSequencing::ComponentPartition,
+                    "aeap_banding" => DsmSequencing::AeapBanding,
+                    "alap_banding" => DsmSequencing::AlapBanding,
+                    _ => {
+                        return Err(ApiError::new(
+                            400,
+                            "sequencing 仅支持 component_partition/aeap_banding/alap_banding",
                         ));
                     }
                 };
@@ -429,11 +448,13 @@ impl Bridge {
                 let view = dsm_view(
                     &self.graph,
                     &DsmOptions {
-                        filters: filters(&query, FilterOptions::default()),
+                        filters: filters(&query, FilterOptions::default())?,
                         granularity,
                         // 默认全量不截断，上限统一由核心 `DSM_MAX_LIMIT` 把控。
                         limit: query.usize("limit", 0)?,
                         scope,
+                        sequencing,
+                        indirect: query.flag("indirect"),
                     },
                 );
                 Ok(ApiResponse::json(200, view))
@@ -443,7 +464,7 @@ impl Bridge {
                     &self.graph,
                     &self.graph_file,
                     &TreemapOptions {
-                        filters: filters(&query, FilterOptions::default()),
+                        filters: filters(&query, FilterOptions::default())?,
                         ..TreemapOptions::default()
                     },
                 );
@@ -460,7 +481,7 @@ impl Bridge {
                 let view = cluster_view(
                     &self.graph,
                     &ClusterOptions {
-                        filters: filters(&query, defaults.filters),
+                        filters: filters(&query, defaults.filters)?,
                         resolution,
                         hide_isolated: query.flag_or("hide_isolated", defaults.hide_isolated),
                         min_cluster_size: query
@@ -495,7 +516,7 @@ impl Bridge {
                     &self.graph,
                     &spec,
                     &ReflexionOptions {
-                        filters: filters(&query, defaults.filters),
+                        filters: filters(&query, defaults.filters)?,
                         scope: query
                             .get("scope")
                             .map(str::trim)
@@ -523,7 +544,7 @@ impl Bridge {
                 let view = events_view(
                     &self.graph,
                     &EventsOptions {
-                        filters: filters(&query, defaults.filters),
+                        filters: filters(&query, defaults.filters)?,
                         brokers: event_brokers(&query)?,
                         health: event_health(&query)?,
                         scope: query
@@ -655,7 +676,7 @@ impl Bridge {
                     &self.graph,
                     &ArchInitOptions {
                         cluster: ClusterOptions {
-                            filters: filters(&query, defaults.filters.clone()),
+                            filters: filters(&query, defaults.filters.clone())?,
                             resolution,
                             min_cluster_size: query
                                 .usize("min_cluster_size", defaults.min_cluster_size)?,
@@ -841,15 +862,68 @@ fn event_health(query: &Query) -> Result<Vec<EventChannelHealth>, ApiError> {
     Ok(health)
 }
 
-fn filters(query: &Query, mut defaults: FilterOptions) -> FilterOptions {
+fn tree_mode(query: &Query) -> Result<HierarchyTreeMode, ApiError> {
+    match query.get("tree_mode").unwrap_or("physical") {
+        "physical" => Ok(HierarchyTreeMode::Physical),
+        "logical_domain" => Ok(HierarchyTreeMode::LogicalDomain),
+        _ => Err(ApiError::new(
+            400,
+            "tree_mode 仅支持 physical/logical_domain",
+        )),
+    }
+}
+
+fn edge_ids(query: &Query) -> Result<Vec<u32>, ApiError> {
+    let mut ids = Vec::new();
+    for raw in query
+        .get("edge_ids")
+        .into_iter()
+        .flat_map(|value| value.split(','))
+    {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let id = raw
+            .parse::<u32>()
+            .map_err(|_| ApiError::new(400, "edge_ids 必须是逗号分隔的非负整数"))?;
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+fn filters(query: &Query, mut defaults: FilterOptions) -> Result<FilterOptions, ApiError> {
     if query.get("hide_tests").is_some() {
         defaults.hide_tests = query.flag("hide_tests");
     }
     if query.get("extracted_only").is_some() {
         defaults.extracted_only = query.flag("extracted_only");
     }
+    if query.get("include_type_only").is_some() {
+        defaults.include_type_only = query.flag("include_type_only");
+    }
+    if query.get("include_build_dev").is_some() {
+        defaults.include_build_dev = query.flag("include_build_dev");
+    }
+    if let Some(raw) = query.get("min_provenance") {
+        defaults.min_provenance = Some(match raw {
+            "exact_compiler" => Provenance::ExactCompiler,
+            "contract_anchored" => Provenance::ContractAnchored,
+            "static_normalized" => Provenance::StaticNormalized,
+            "heuristic_ast" => Provenance::HeuristicAst,
+            "speculative" => Provenance::Speculative,
+            _ => {
+                return Err(ApiError::new(
+                    400,
+                    "min_provenance 仅支持 exact_compiler/contract_anchored/static_normalized/heuristic_ast/speculative",
+                ));
+            }
+        });
+    }
     defaults.relations = query.relations(defaults.relations);
-    defaults
+    Ok(defaults)
 }
 
 /// `protocols=http,mcp` → 协议过滤;缺省为空(全部),未知协议直接 400。
@@ -990,6 +1064,19 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn provenance_filter_is_parsed_and_validated() {
+        let query = Query::parse("min_provenance=static_normalized&include_type_only=1").unwrap();
+        let parsed_filters = filters(&query, FilterOptions::default()).unwrap();
+        assert_eq!(
+            parsed_filters.min_provenance,
+            Some(Provenance::StaticNormalized)
+        );
+        assert!(parsed_filters.include_type_only);
+        let invalid = Query::parse("min_provenance=unknown").unwrap();
+        assert!(filters(&invalid, FilterOptions::default()).is_err());
+    }
+
     fn fixture() -> (TempDir, Bridge) {
         fixture_with_static(None)
     }
@@ -1025,6 +1112,8 @@ mod tests {
                 language: Some("rust".into()),
             });
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: format!("file:{file}"),
                 dst: id.into(),
                 relation: Relation::Contains,
@@ -1034,6 +1123,8 @@ mod tests {
             });
         }
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "crates/a/src/main.rs::main".into(),
             dst: "crates/b/src/lib.rs::run".into(),
             relation: Relation::Calls,
@@ -1054,6 +1145,8 @@ mod tests {
             });
         }
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: format!("{lib}::Order"),
             dst: format!("{lib}::Item"),
             relation: Relation::HasField,
@@ -1062,6 +1155,8 @@ mod tests {
             line: 4,
         });
         let unresolved = UnresolvedRef {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "crates/a/src/main.rs::main".into(),
             relation: Relation::Calls,
             name: "missing".into(),
@@ -1243,7 +1338,10 @@ mod tests {
                 .as_array()
                 .is_some_and(|nodes| !nodes.is_empty())
         );
-        assert_eq!(responses[3]["links"][0]["line"], 2);
+        assert_eq!(
+            responses[3]["packages"][0]["file_pairs"][0]["callsites"][0]["line"],
+            2
+        );
         assert!(
             responses[4]["nodes"]
                 .as_array()
@@ -1611,6 +1709,8 @@ mod tests {
                 dst: dst.into(),
                 relation,
                 confidence,
+                scope: Default::default(),
+                provenance: Default::default(),
                 file: Some(file.into()),
                 line,
             });
@@ -1802,6 +1902,8 @@ mod tests {
             ),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,
@@ -1896,6 +1998,8 @@ mod tests {
             ),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,

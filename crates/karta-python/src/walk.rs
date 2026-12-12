@@ -2,7 +2,7 @@
 //!
 //! 本文件包含:
 //! - [`extract`] —单文件入口(收集条目 → 扫描函数体);
-//! - [`Walker`] —遍历状态:待扫描函数体、当前作用域与类内标记;
+//! - [`Walker`] —遍历状态:待扫描函数体、当前作用域、类内标记与导入别名;
 //! - 条目处理:`class` / `def` / 装饰器包装 / 导入;
 //! - 字段处理:类体注解与 `__init__` 里 `self.x: T` 的 `has_field`;
 //! - 调用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记
@@ -20,12 +20,29 @@
 //!   调用也不算外层函数的调用;
 //! - 类体内的函数是 `method`,模块级函数是 `function`。
 //!
+//! 局部类型推导(L1–L3,单文件可判、歧义不猜):
+//! - **L1**:`self.method()` / `cls.method()` 只绑当前类的方法,本类没有时按**直接基类**
+//!   收窄(`class Store(Base)` → `Base::save`),不退化成「同文件唯一同名」;
+//!   `self.attr.method()` 用类体注解 `attr: T`、`self.attr: T` 与方法体里的
+//!   `self.attr = Ctor()` 推出来的属性类型;
+//! - **L2**:参数与局部变量的注解(`x: UserService`、`Optional[T]` → `T`);
+//!   `Union[A, B]` / `A | B` 属于多义,不取任何一个;
+//! - **L3**:局部构造赋值 `svc = UserService()`(也认 `pkg.UserService()`)按类名大写
+//!   约定推类型;同一个名字被赋成两种类型就退回「未知」,只留名字不落边。
+//!
+//! 导入事实:`import a.b as m` / `import a.b` / `from . import util` 记下
+//! 「调用处限定名 → 模块短名」,`m.helper()` 才能被链接阶段按模块名收窄;
+//! `__init__.py` 里的重导出仍按文件级 `imports` 边记录(传播由链接阶段做)。
+//!
 //! 与拆分前 `karta-langs` 的 Python 行为逐条一致,包括两处历史口径(本次拆分
 //! 不改产出语义,故保留并在此写明):
 //! - 基类列表(`class Child(Base)`)不产生 `inherits` 边:旧通用引擎按节点**种类**
 //!   `superclasses` 匹配,而 tree-sitter-python 里基类节点的种类是 `argument_list`;
 //! - `from a.b import C` 会先按模块 `a.b`、再按叶子 `a.b.C` 各展开一批候选文件
 //!   (旧引擎对叶子的读取天然重复一次,重复边由索引的边去重吸收)。
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use karta_core::{
     FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
@@ -65,6 +82,10 @@ struct Body<'tree> {
     owner: NodeId,
     /// 函数所在作用域(类名链)。
     scope: Vec<String>,
+    /// 所属类的属性类型(`self.x` → 类型);模块级函数为空。
+    attrs: Bindings,
+    /// 所属类的基类短名(本文件里能解析到的 `self.m()` 继承候选);模块级函数为空。
+    bases: Vec<String>,
 }
 
 /// 遍历状态。
@@ -77,6 +98,12 @@ struct Walker<'a, 'tree> {
     bodies: Vec<Body<'tree>>,
     /// 是否处在类体里(决定 `def` 落在 `method` 还是 `function`)。
     in_class: bool,
+    /// 类属性类型栈:内层类优先,`self.x` 的接收者类型由此而来。
+    class_attrs: Vec<Bindings>,
+    /// 类基类栈(与 [`Self::class_attrs`] 同步):`self.m()` 在本类找不到时按基类收窄。
+    class_bases: Vec<Vec<String>>,
+    /// 导入事实:调用处的限定名(别名或点分模块路径)→ 模块短名。
+    module_aliases: HashMap<String, String>,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -86,6 +113,9 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             builder: FragmentBuilder::new(file, LANGUAGE),
             bodies: Vec::new(),
             in_class: false,
+            class_attrs: Vec::new(),
+            class_bases: Vec::new(),
+            module_aliases: HashMap::new(),
         }
     }
 
@@ -153,11 +183,17 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let Some(body) = node.child_by_field_name("body") else {
             return;
         };
+        let attrs = class_attribute_types(node, self.source);
+        let bases = class_bases(node, self.source);
         let scope_len = self.builder.scope_len();
         let was_in_class = self.in_class;
         self.builder.push_scope(name);
         self.in_class = true;
+        self.class_attrs.push(attrs);
+        self.class_bases.push(bases);
         self.walk_container(body, &id);
+        self.class_bases.pop();
+        self.class_attrs.pop();
         self.builder.truncate_scope(scope_len);
         self.in_class = was_in_class;
     }
@@ -193,10 +229,23 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             self.add_type_refs(&id, return_type);
         }
         if node.child_by_field_name("body").is_some() {
+            // 类属性类型跟着方法走:`self.x` 的接收者类型只在本类里成立。
+            let attrs = if self.in_class {
+                self.class_attrs.last().cloned().unwrap_or_default()
+            } else {
+                Bindings::default()
+            };
+            let bases = if self.in_class {
+                self.class_bases.last().cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             self.bodies.push(Body {
                 node,
                 owner: id,
                 scope,
+                attrs,
+                bases,
             });
         }
     }
@@ -266,6 +315,78 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let line = line_of(node);
         for target in self.dotted_targets(node) {
             self.builder.push_file_import(&target, line);
+        }
+        self.note_module_aliases(node);
+    }
+
+    /// 记下「调用处限定名 → 模块短名」。
+    ///
+    /// - `import a.b` → `a`→`a`、`a.b`→`b`(`a.b.helper()` 的 receiver 是 `a.b`);
+    /// - `import a.b as m` → `m` → `b`;
+    /// - `from . import util` / `from pkg import util [as u]` → `util`/`u` → `util`
+    ///   (只对小写叶子登记:大写是类,不是模块);
+    /// - `from pkg.util import *` 不登记(名字集合未知,不猜)。
+    fn note_module_aliases(&mut self, node: TsNode<'tree>) {
+        match node.kind() {
+            "import_statement" => {
+                let specs: Vec<String> = named_children(node)
+                    .into_iter()
+                    .map(|child| text_of(child, self.source))
+                    .collect();
+                for spec in specs {
+                    let (module, alias) = split_alias(&spec);
+                    self.note_module_path(&module, alias);
+                }
+            }
+            "import_from_statement" => {
+                let module_node = node.child_by_field_name("module_name");
+                let mut leaves: Vec<String> = Vec::new();
+                for child in named_children(node) {
+                    if Some(child) == module_node {
+                        continue;
+                    }
+                    if matches!(
+                        child.kind(),
+                        "dotted_name" | "aliased_import" | "identifier"
+                    ) {
+                        leaves.push(text_of(child, self.source));
+                    }
+                }
+                for leaf in leaves {
+                    let (name, alias) = split_alias(&leaf);
+                    let Some(short) = name.rsplit('.').next().filter(|short| !short.is_empty())
+                    else {
+                        continue;
+                    };
+                    // 小写叶子按模块登记;大写是类/常量,方法调用交给类型限定路径。
+                    if !short.chars().next().is_some_and(char::is_lowercase) {
+                        continue;
+                    }
+                    let key = alias.unwrap_or_else(|| short.to_string());
+                    self.module_aliases.insert(key, short.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 点分模块路径 → 逐段登记(`a`→`a`、`a.b`→`b`);显式别名只登记整条路径。
+    fn note_module_path(&mut self, module: &str, alias: Option<String>) {
+        let segments: Vec<&str> = module
+            .split('.')
+            .map(str::trim)
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let Some(last) = segments.last() else {
+            return;
+        };
+        if let Some(alias) = alias {
+            self.module_aliases.insert(alias, (*last).to_string());
+            return;
+        }
+        for end in 1..=segments.len() {
+            self.module_aliases
+                .insert(segments[..end].join("."), segments[end - 1].to_string());
         }
     }
 
@@ -340,12 +461,9 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     fn scan_bodies(&mut self) {
         let bodies = std::mem::take(&mut self.bodies);
         for body in bodies {
-            let mut locals = LocalBindings::new();
-            if let Some(parameters) = body.node.child_by_field_name("parameters") {
-                collect_locals(parameters, self.source, &mut locals);
-            }
-            collect_locals(body.node, self.source, &mut locals);
-            self.scan_calls(body.node, &body.owner, &body.scope, &locals);
+            let bindings = collect_bindings(body.node, self.source);
+            let locals = bindings.to_locals(&body.attrs);
+            self.scan_calls(body.node, &body.owner, &body.scope, &body.bases, &locals);
         }
     }
 
@@ -354,6 +472,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         node: TsNode<'tree>,
         owner: &NodeId,
         scope: &[String],
+        bases: &[String],
         locals: &LocalBindings,
     ) {
         for child in named_children(node) {
@@ -361,9 +480,9 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 continue;
             }
             if child.kind() == "call" {
-                self.record_call(child, owner, scope, locals);
+                self.record_call(child, owner, scope, bases, locals);
             }
-            self.scan_calls(child, owner, scope, locals);
+            self.scan_calls(child, owner, scope, bases, locals);
         }
     }
 
@@ -372,6 +491,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         call: TsNode<'tree>,
         owner: &NodeId,
         scope: &[String],
+        bases: &[String],
         locals: &LocalBindings,
     ) {
         let Some(function) = call.child_by_field_name("function") else {
@@ -401,18 +521,68 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             }
             _ => return,
         };
-        self.emit_call(owner, scope, locals, &name, receiver, line);
+        match receiver {
+            Receiver::SelfScope => self.emit_self_call(owner, scope, bases, locals, &name, line),
+            receiver => self.emit_call(owner, scope, locals, &name, receiver, line),
+        }
     }
 
-    /// receiver 能确定到什么程度:`self` → 当前类作用域;已知静态类型的变量 →
-    /// 该类型;其余(局部变量、调用结果、外部包)一律未知。
+    /// `self.m()` / `cls.m()`:只绑**当前类**的方法;本类没有时按本文件里的直接基类收窄。
+    ///
+    /// 为什么不用 [`karta_core::FragmentBuilder::emit_call`] 的空限定路径:它最后会退到
+    /// 「本文件唯一同名」,把 `self.save()` 连到另一个类的 `save`(甚至模块级自由函数)。
+    /// L1 的语义是「self 就是当前实例」,候选只有当前类与它的基类。
+    fn emit_self_call(
+        &mut self,
+        owner: &NodeId,
+        scope: &[String],
+        bases: &[String],
+        locals: &LocalBindings,
+        name: &str,
+        line: u32,
+    ) {
+        let name = name.trim();
+        if name.is_empty() || locals.contains(name) {
+            return;
+        }
+        let mut candidates: Vec<Vec<String>> = Vec::new();
+        if !scope.is_empty() {
+            candidates.push(scope.to_vec());
+        }
+        // 直接基类只认本文件模块级的定义:跨文件基类由链接阶段按类型限定路径处理。
+        for base in bases {
+            candidates.push(vec![base.clone()]);
+        }
+        for candidate_scope in candidates {
+            let id = make_symbol_id(self.builder.file(), &candidate_scope, name);
+            if self.builder.contains_node(&id) {
+                self.builder
+                    .push_edge(owner.clone(), id, Relation::Calls, line);
+                return;
+            }
+        }
+        // 本类与已知基类都没有这个方法:留裸名字(动态属性/跨文件基类交给链接阶段)。
+        self.builder
+            .push_unresolved(owner, Relation::Calls, name, "", line);
+    }
+
+    /// receiver 能确定到什么程度:`self`/`cls` → 当前类作用域;已知静态类型的变量或
+    /// 类属性 → 该类型;导入的模块名 → 模块短名;其余(局部变量、调用结果、外部包)
+    /// 一律未知。
     fn classify_receiver(&self, receiver: TsNode<'tree>, locals: &LocalBindings) -> Receiver {
         let text = text_of(receiver, self.source);
-        if text == "self" {
+        if text == "self" || text == "cls" {
             return Receiver::SelfScope;
         }
         if let Some(ty) = locals.type_of(&text) {
             return Receiver::Qualified(ty.to_string());
+        }
+        // 局部变量/参数会遮蔽同名模块:遮蔽时不能退回模块名。
+        if locals.contains(&text) {
+            return Receiver::Unknown;
+        }
+        if let Some(module) = self.module_aliases.get(&text) {
+            return Receiver::Qualified(module.clone());
         }
         Receiver::Unknown
     }
@@ -532,6 +702,41 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     }
 }
 
+/// 类定义里的直接基类短名(`class Store(Base, mixins.Mixin)` → `["Base", "Mixin"]`)。
+///
+/// 单文件只可能解析到模块级的类节点:点分基类取最后一段,泛型基类去掉 `[...]`,
+/// 关键字实参(`metaclass=Meta`)与内建 `object` 直接跳过。
+fn class_bases(node: TsNode<'_>, source: &str) -> Vec<String> {
+    let Some(superclasses) = node.child_by_field_name("superclasses") else {
+        return Vec::new();
+    };
+    let mut bases: Vec<String> = Vec::new();
+    for base in named_children(superclasses) {
+        if base.kind() == "keyword_argument" {
+            continue;
+        }
+        let text = text_of(base, source);
+        let text = text.split(['[', '(']).next().unwrap_or(&text);
+        let Some(name) = text.trim().rsplit('.').next() else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty()
+            || name == "object"
+            || !name
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        {
+            continue;
+        }
+        if !bases.iter().any(|existing| existing == name) {
+            bases.push(name.to_string());
+        }
+    }
+    bases
+}
+
 /// 是否是条目节点(扫描函数体时跳过,避免把嵌套定义算进调用方)。
 fn is_item_kind(kind: &str) -> bool {
     matches!(kind, "function_definition" | "class_definition")
@@ -549,31 +754,272 @@ enum Receiver {
     Unknown,
 }
 
-/// 收集参数与局部变量里的名字与显式类型标注。
+/// 函数体内的名字 → 静态类型(只保留无歧义的类型)。
 ///
-/// Python 只对**带注解**的参数(`x: T`)与赋值语句登记:裸参数
-/// (`def f(x)`)在拆分前也没有登记,这里保持一致。
-fn collect_locals(node: TsNode<'_>, source: &str, out: &mut LocalBindings) {
-    if matches!(
-        node.kind(),
-        "typed_parameter" | "typed_default_parameter" | "assignment"
-    ) {
-        let ty = node
-            .child_by_field_name("type")
-            .map(|ty| normalize_type(&text_of(ty, source)));
-        if let Some(name) = declaration_name(node, source) {
-            out.note(&name, ty);
+/// 合并规则按源码顺序推进:
+/// - 同一个名字出现两种**不同的**已知类型(`x = A()` 之后又 `x = B()`)→ 多义(`None`),
+///   宁可丢边也不猜;
+/// - 先赋未知值再赋构造出来的类型(`x = f()` → `x = A()`)→ 用最新的已知类型;
+/// - `x = None` 这类空值只登记名字,不抹掉已知类型。
+#[derive(Debug, Default, Clone)]
+struct Bindings {
+    types: HashMap<String, Option<String>>,
+}
+
+impl Bindings {
+    /// 登记一个名字与可选类型(本次赋值是类型事实)。
+    fn note(&mut self, name: &str, ty: Option<String>) {
+        self.merge(name, ty, true);
+    }
+
+    /// 只登记名字:`x = None` 不改变已知类型。
+    fn note_name(&mut self, name: &str) {
+        self.merge(name, None, false);
+    }
+
+    fn merge(&mut self, name: &str, ty: Option<String>, authoritative: bool) {
+        let name = normalize_name(name);
+        if name.is_empty() {
+            return;
+        }
+        match self.types.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(ty);
+            }
+            Entry::Occupied(mut entry) => {
+                if !authoritative {
+                    return;
+                }
+                let next = match (entry.get().clone(), ty) {
+                    (Some(current), Some(next)) if current != next => None,
+                    (_, next) => next,
+                };
+                entry.insert(next);
+            }
         }
     }
-    for child in named_children(node) {
-        collect_locals(child, source, out);
+
+    /// 合并成 [`LocalBindings`]:类属性(`self.x`)与局部名字一起进表。
+    fn to_locals(&self, attrs: &Bindings) -> LocalBindings {
+        let mut locals = LocalBindings::new();
+        for (name, ty) in &self.types {
+            locals.note(name, ty.clone());
+        }
+        for (name, ty) in &attrs.types {
+            locals.note(name, ty.clone());
+        }
+        locals
     }
+}
+
+/// 收集一个函数的参数与局部变量类型事实(L2 + L3)。
+fn collect_bindings(function: TsNode<'_>, source: &str) -> Bindings {
+    let mut bindings = Bindings::default();
+    if let Some(parameters) = function.child_by_field_name("parameters") {
+        collect_parameter_bindings(parameters, source, &mut bindings);
+    }
+    if let Some(body) = function.child_by_field_name("body") {
+        collect_local_bindings(body, source, &mut bindings);
+    }
+    bindings
+}
+
+/// 参数:`x: T` 取注解;裸参数只登记名字。
+fn collect_parameter_bindings(node: TsNode<'_>, source: &str, out: &mut Bindings) {
+    for parameter in named_children(node) {
+        match parameter.kind() {
+            "typed_parameter" | "typed_default_parameter" => {
+                let ty = parameter
+                    .child_by_field_name("type")
+                    .and_then(|ty| annotation_type(&text_of(ty, source)));
+                if let Some(name) = declaration_name(parameter, source) {
+                    out.note(&name, ty);
+                }
+            }
+            "default_parameter" => {
+                if let Some(name) = parameter.child_by_field_name("name") {
+                    out.note(&text_of(name, source), None);
+                }
+            }
+            "identifier" => out.note(&text_of(parameter, source), None),
+            _ => {}
+        }
+    }
+}
+
+/// 局部变量:`x: T = ...` 取注解,`x = UserService()` 取构造类型(L3)。
+///
+/// 嵌套函数/类里的名字不属于当前函数体:它们的形参与局部变量有自己的作用域。
+fn collect_local_bindings(node: TsNode<'_>, source: &str, out: &mut Bindings) {
+    for child in named_children(node) {
+        if matches!(child.kind(), "function_definition" | "class_definition") {
+            continue;
+        }
+        if child.kind() == "assignment" {
+            let ty = child
+                .child_by_field_name("type")
+                .and_then(|ty| annotation_type(&text_of(ty, source)))
+                .or_else(|| {
+                    child
+                        .child_by_field_name("right")
+                        .and_then(|right| constructed_type(right, source))
+                });
+            if let Some(name) = declaration_name(child, source) {
+                // `x = None` 只是占位:别把已知类型抹掉。
+                match child.child_by_field_name("right") {
+                    Some(right) if right.kind() == "none" => out.note_name(&name),
+                    _ => out.note(&name, ty),
+                }
+            }
+        }
+        collect_local_bindings(child, source, out);
+    }
+}
+
+/// 类属性 → 静态类型(`self.x`,含类体注解、类体构造赋值与方法体里的赋值)。
+///
+/// 只从三类可判位置取:类体 `x: T`、类体 `x = Ctor()`、方法体 `self.x: T` /
+/// `self.x = Ctor()`;其它写法(参数传给某个函数、返回值)不猜。
+fn class_attribute_types(node: TsNode<'_>, source: &str) -> Bindings {
+    let mut attrs = Bindings::default();
+    let Some(body) = node.child_by_field_name("body") else {
+        return attrs;
+    };
+    for statement in named_children(body) {
+        match statement.kind() {
+            "expression_statement" => {
+                for assignment in named_children(statement) {
+                    if assignment.kind() != "assignment" {
+                        continue;
+                    }
+                    let name = assignment
+                        .child_by_field_name("left")
+                        .filter(|left| left.kind() == "identifier")
+                        .map(|left| format!("self.{}", text_of(left, source)));
+                    note_attribute(&mut attrs, assignment, name, source);
+                }
+            }
+            // 方法体里的 `self.x: T` / `self.x = Ctor()`:同名不同类型由合并规则判多义。
+            "function_definition" => {
+                if let Some(method_body) = statement.child_by_field_name("body") {
+                    collect_self_assignments(method_body, source, &mut attrs);
+                }
+            }
+            _ => {}
+        }
+    }
+    attrs
+}
+
+/// `self.x: T` / `self.x = Ctor()`(递归,跳过嵌套函数与类)。
+fn collect_self_assignments(node: TsNode<'_>, source: &str, out: &mut Bindings) {
+    for child in named_children(node) {
+        if matches!(child.kind(), "function_definition" | "class_definition") {
+            continue;
+        }
+        if child.kind() == "assignment" {
+            let name = child
+                .child_by_field_name("left")
+                .filter(|left| left.kind() == "attribute")
+                .and_then(|left| {
+                    let object = left.child_by_field_name("object")?;
+                    if text_of(object, source) != "self" {
+                        return None;
+                    }
+                    let attribute = left.child_by_field_name("attribute")?;
+                    Some(format!("self.{}", text_of(attribute, source)))
+                });
+            note_attribute(out, child, name, source);
+        }
+        collect_self_assignments(child, source, out);
+    }
+}
+
+/// 把一个赋值语句的类型写进属性表;合并规则与局部变量一致(多义不猜)。
+fn note_attribute(
+    attrs: &mut Bindings,
+    assignment: TsNode<'_>,
+    name: Option<String>,
+    source: &str,
+) {
+    let Some(name) = name else {
+        return;
+    };
+    let ty = assignment
+        .child_by_field_name("type")
+        .and_then(|ty| annotation_type(&text_of(ty, source)))
+        .or_else(|| {
+            assignment
+                .child_by_field_name("right")
+                .and_then(|right| constructed_type(right, source))
+        });
+    match assignment.child_by_field_name("right") {
+        Some(right) if right.kind() == "none" => attrs.note_name(&name),
+        _ => attrs.note(&name, ty),
+    }
+}
+
+/// 注解文本 → 类型短名;多义与匿名容器不猜。
+///
+/// - `Optional[T]` / `Annotated[T, ...]` 取内层 `T`;
+/// - `Union[A, B]` / `A | B` 是多义,返回 `None`;
+/// - 其余容器(`list[Item]`、`dict[K, V]`)取外层名,供 `items.append(...)` 这类
+///   接收者类型使用(内置容器名不会连到站内类);
+/// - 只有**首字母大写**的名字才当类型:Python 的模块/函数是小写,不该拿来收窄。
+fn annotation_type(text: &str) -> Option<String> {
+    let text = text.trim().trim_matches(['"', '\'']).trim();
+    if text.is_empty() || text.contains('|') {
+        return None;
+    }
+    if let Some((outer, inner)) = text.split_once('[') {
+        let outer = outer
+            .trim()
+            .rsplit('.')
+            .next()
+            .unwrap_or(outer)
+            .trim()
+            .to_string();
+        let inner = inner.trim().trim_end_matches(']');
+        return match outer.as_str() {
+            "Optional" => annotation_type(inner),
+            "Annotated" => annotation_type(inner.split(',').next().unwrap_or(inner)),
+            "Union" => None,
+            _ => short_type_name(&outer),
+        };
+    }
+    short_type_name(text)
+}
+
+/// 类型文本的最后一段;只保留首字母大写的名字(类约)。
+fn short_type_name(text: &str) -> Option<String> {
+    let name = text.trim().rsplit('.').next().unwrap_or(text).trim();
+    name.chars()
+        .next()
+        .filter(|ch| ch.is_uppercase())
+        .map(|_| name.to_string())
+}
+
+/// 构造赋值右值 → 类型:`UserService()` / `pkg.UserService()`;其余表达式不猜。
+///
+/// 只认首字母大写的被调名:Python 的类是类名大写,`build_service()` 这种函数返回
+/// 什么类型语法树上看不出来。
+fn constructed_type(node: TsNode<'_>, source: &str) -> Option<String> {
+    if node.kind() != "call" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    let name = match function.kind() {
+        "identifier" => text_of(function, source),
+        "attribute" => text_of(function.child_by_field_name("attribute")?, source),
+        _ => return None,
+    };
+    short_type_name(&name)
 }
 
 /// 声明里的名字:`name` 字段 → `declarator` 字段 → 第一个标识符。
 fn declaration_name(node: TsNode<'_>, source: &str) -> Option<String> {
     if let Some(name) = node.child_by_field_name("name") {
-        let text = normalize_type(&text_of(name, source));
+        let text = normalize_name(&text_of(name, source));
         if !text.is_empty() {
             return Some(text);
         }
@@ -587,15 +1033,28 @@ fn declaration_name(node: TsNode<'_>, source: &str) -> Option<String> {
         .map(|child| text_of(child, source))
 }
 
-/// 类型文本归一:`pkg.Foo[int]` → `Foo`(取最后一段、去掉下标/指针)。
-fn normalize_type(text: &str) -> String {
-    let mut text = text.trim();
-    if let Some(index) = text.find('<') {
-        text = &text[..index];
+/// 名字归一:去掉首尾空白;非字母/下划线开头的一律当噪声丢弃。
+fn normalize_name(text: &str) -> String {
+    let name = text.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+    {
+        return String::new();
     }
-    let text = text
-        .trim_end_matches(['*', '&', '?', ']', '[', ' '])
-        .trim_start_matches(['*', '&', ' ']);
-    let text = text.rsplit(['.', ':']).next().unwrap_or(text);
-    text.trim().to_string()
+    name.to_string()
+}
+
+/// `import a.b as m` → (`a.b`, `Some(m)`);无别名时别名为 `None`。
+fn split_alias(text: &str) -> (String, Option<String>) {
+    let text = text.trim();
+    match text.split_once(" as ") {
+        Some((module, alias)) => (
+            module.trim().to_string(),
+            Some(alias.trim().to_string()).filter(|alias| !alias.is_empty()),
+        ),
+        None => (text.to_string(), None),
+    }
 }

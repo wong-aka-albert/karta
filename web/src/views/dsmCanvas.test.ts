@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { DsmCell } from "../api/types";
+import type { DsmCell, DsmDirection } from "../api/types";
 import {
   DSM_COL_HEADER,
   DSM_MIN_CELL,
   DSM_ROW_HEADER,
   cellBucket,
-  cellFill,
+  cellPaint,
   cycleScrollTarget,
   dsmCellAt,
+  dsmCellEndpoints,
   dsmItemLabels,
   dsmCellRect,
   dsmExtent,
@@ -17,10 +18,17 @@ import {
   dsmWindow,
   formatCellCount,
   indexDsmCells,
+  mirrorDsmCells,
   rowCellsInRange,
+  type DsmPalette,
 } from "./dsmCanvas";
 
-function cell(row: number, column: number, count = 1): DsmCell {
+function cell(
+  row: number,
+  column: number,
+  count = 1,
+  overrides: Partial<DsmCell> = {},
+): DsmCell {
   return {
     row,
     column,
@@ -28,6 +36,11 @@ function cell(row: number, column: number, count = 1): DsmCell {
     is_cycle: false,
     in_upper_triangle: false,
     sample_callsites: [],
+    uses_direction: "row_uses_col",
+    mfas_recommended: false,
+    unique_file_pairs: count,
+    max_provenance: "static_normalized",
+    ...overrides,
   };
 }
 
@@ -140,28 +153,186 @@ describe("DSM canvas 窗口覆盖真实视口", () => {
   });
 });
 
-describe("DSM 配色对比度", () => {
-  const palette = {
+describe("DSM 配色语义（uses_direction，不按行列猜方向）", () => {
+  const palette: DsmPalette = {
     bg: "#fff", grid: "#eee", headerBg: "#f8f8f8", headerText: "#111", headerMuted: "#777",
-    occ: ["#EDF4FF", "#C7DFFE", "#8FBDFC"] as [string, string, string],
+    blue: "#2563EB", green: "#0F766E", mutual: "#181715", mfas: "#D97706",
     cycle: "#FEE4E2", cycleHi: "#FCA5A5", cycleText: "#C83226", diag: "#eee", upper: "#C83226",
     crosshair: "rgba(0,0,0,.05)", selection: "#2563eb", text: "#111", textOnCell: "#111",
     impact: ["#a", "#b", "#c", "#d"] as [string, string, string, string], audit: "#C83226",
   };
 
-  it("热力档整体提一档饱和度：2px 的点不融进背景", () => {
-    expect(cellFill(palette, 1, "heat", false, 1)).toBe(palette.occ[1]);
-    expect(cellFill(palette, 3, "heat", false, 20)).toBe(palette.occ[2]);
-    // 精读档仍按 1/2/≥16 三档
-    expect(cellFill(palette, 1, "detail", false, 1)).toBe(palette.occ[0]);
-    expect(cellFill(palette, 2, "detail", false, 5)).toBe(palette.occ[1]);
-    expect(cellFill(palette, 3, "detail", false, 20)).toBe(palette.occ[2]);
+  it("蓝色 = 列依赖行，绿色 = 行依赖列（强度随引用条数）", () => {
+    const colUsesRow = cellPaint(palette, cell(0, 1, 2, { uses_direction: "col_uses_row" }), "detail");
+    expect(colUsesRow.fill).toBe(palette.blue);
+    const strong = cellPaint(palette, cell(0, 1, 40, { uses_direction: "col_uses_row" }), "detail");
+    expect(strong.fill).toBe(palette.blue);
+    expect(strong.alpha).toBeGreaterThan(colUsesRow.alpha);
+
+    const rowUsesCol = cellPaint(palette, cell(1, 0, 2, { uses_direction: "row_uses_col" }), "detail");
+    expect(rowUsesCol.fill).toBe(palette.green);
   });
 
-  it("循环格热力档用高饱和填充，精读档用浅填充", () => {
-    expect(cellFill(palette, 1, "heat", true, 2)).toBe(palette.cycleHi);
-    expect(cellFill(palette, 1, "detail", true, 2)).toBe(palette.cycle);
-    expect(cellFill(palette, 1, "detail", true, 20)).toBe(palette.cycleHi);
+  it("黑色 = 互依；间接可达用同色低透明度区分（不是直接引用）", () => {
+    const mutual = cellPaint(palette, cell(0, 0, 3, { uses_direction: "mutual" }), "detail");
+    expect(mutual.fill).toBe(palette.mutual);
+    expect(mutual.alpha).toBeGreaterThan(0.8);
+
+    const indirect = cellPaint(palette, cell(0, 2, 0, { uses_direction: "indirect_reachable" }), "detail");
+    expect(indirect.fill).toBe(palette.mutual);
+    expect(indirect.alpha).toBeLessThan(0.4);
+  });
+
+  it("SCC 循环格用红色系填充，且在热力档更饱和", () => {
+    const heat = cellPaint(palette, cell(0, 0, 2, { is_cycle: true }), "heat");
+    expect(heat.fill).toBe(palette.cycleHi);
+    const detail = cellPaint(palette, cell(0, 0, 2, { is_cycle: true }), "detail");
+    expect(detail.fill).toBe(palette.cycle);
+    const heavy = cellPaint(palette, cell(0, 0, 20, { is_cycle: true }), "detail");
+    expect(heavy.fill).toBe(palette.cycleHi);
+  });
+});
+
+describe("DSM 方向枚举与色阶口径", () => {
+  it("四种 uses_direction 都能映射到一个确定的填充色", () => {
+    const seen = new Map<DsmDirection, string>();
+    for (const direction of ["col_uses_row", "row_uses_col", "mutual", "indirect_reachable"] as DsmDirection[]) {
+      seen.set(direction, cellPaint({
+        bg: "#fff", grid: "#eee", headerBg: "#fff", headerText: "#111", headerMuted: "#777",
+        blue: "#blue", green: "#green", mutual: "#black", mfas: "#orange",
+        cycle: "#red", cycleHi: "#red2", cycleText: "#red3", diag: "#eee", upper: "#red3",
+        crosshair: "#000", selection: "#00f", text: "#111", textOnCell: "#111",
+        impact: ["#a", "#b", "#c", "#d"], audit: "#red3",
+      }, cell(0, 0, 1, { uses_direction: direction }), "detail").fill);
+    }
+    expect([...seen.values()]).toEqual(["#blue", "#green", "#black", "#black"]);
+  });
+});
+
+describe("DSM 蓝格镜像投影（方案 A：核心只传单向直接格，前端补转置格）", () => {
+  const palette: DsmPalette = {
+    bg: "#fff", grid: "#eee", headerBg: "#f8f8f8", headerText: "#111", headerMuted: "#777",
+    blue: "#2563EB", green: "#0F766E", mutual: "#181715", mfas: "#D97706",
+    cycle: "#FEE4E2", cycleHi: "#FCA5A5", cycleText: "#C83226", diag: "#eee", upper: "#C83226",
+    crosshair: "rgba(0,0,0,.05)", selection: "#2563eb", text: "#111", textOnCell: "#111",
+    impact: ["#a", "#b", "#c", "#d"] as [string, string, string, string], audit: "#C83226",
+  };
+
+  it("单向直接格在转置位置补一个蓝格，count / evidence_ids / MFAS 原样保留", () => {
+    const original = cell(2, 5, 7, {
+      evidence_ids: [11, 12],
+      mfas_recommended: true,
+      unique_file_pairs: 3,
+      max_provenance: "heuristic_ast",
+    });
+    const projected = mirrorDsmCells([original], 8);
+    expect(projected).toHaveLength(2);
+    const mirror = projected.find((item) => item.row === 5 && item.column === 2);
+    expect(mirror).toBeDefined();
+    expect(mirror!.uses_direction).toBe("col_uses_row");
+    expect(mirror!.count).toBe(7);
+    expect(mirror!.evidence_ids).toEqual([11, 12]);
+    expect(mirror!.mfas_recommended).toBe(true);
+    expect(mirror!.unique_file_pairs).toBe(3);
+    expect(mirror!.max_provenance).toBe("heuristic_ast");
+    // 违例红角属于真实格：镜像跟着转置会凭空造出一个上三角违例。
+    expect(mirror!.in_upper_triangle).toBe(false);
+    // 图例承诺的蓝色真的出现了；原始格保持绿色。
+    expect(cellPaint(palette, mirror!, "detail").fill).toBe(palette.blue);
+    const kept = projected.find((item) => item.row === 2 && item.column === 5)!;
+    expect(kept.uses_direction).toBe("row_uses_col");
+    expect(cellPaint(palette, kept, "detail").fill).toBe(palette.green);
+  });
+
+  it("SCC 循环格连镜像一起保持红色：块内配色按循环高亮，不因为转置退回蓝色", () => {
+    const inCycle = cell(1, 3, 2, { is_cycle: true, mfas_recommended: true });
+    const mirror = mirrorDsmCells([inCycle], 5).find((item) => item.row === 3 && item.column === 1)!;
+    expect(mirror.is_cycle).toBe(true);
+    expect(mirror.mfas_recommended).toBe(true);
+    expect(cellPaint(palette, mirror, "detail").fill).toBe(palette.cycle);
+  });
+
+  it("镜像位置已有真实格（互依/往返）时不覆盖、不重复；mutual 自身也不补镜像", () => {
+    // 往返依赖：核心两侧都标 mutual，投影只保留真实格，一个镜像都不加。
+    const both = [
+      cell(0, 1, 3, { uses_direction: "mutual", evidence_ids: [1] }),
+      cell(1, 0, 3, { uses_direction: "mutual", evidence_ids: [2] }),
+    ];
+    const projected = mirrorDsmCells([...both].reverse(), 4);
+    expect(projected).toHaveLength(2);
+    expect(projected.map((item) => [item.row, item.column, item.uses_direction])).toEqual([
+      [0, 1, "mutual"],
+      [1, 0, "mutual"],
+    ]);
+    // 真实格的证据不被镜像覆盖。
+    expect(projected.find((item) => item.row === 1 && item.column === 0)!.evidence_ids).toEqual([2]);
+    // 只剩一侧是单向、转置位置已被真实格占用：真实格优先，不覆盖也不重复插一格。
+    const halfMutual = [cell(0, 1, 5), cell(1, 0, 2, { uses_direction: "mutual" })];
+    const kept = mirrorDsmCells(halfMutual, 4);
+    expect(kept).toHaveLength(2);
+    expect(kept.map((item) => [item.row, item.column, item.uses_direction])).toEqual([
+      [0, 1, "row_uses_col"],
+      [1, 0, "mutual"],
+    ]);
+    // 单侧 mutual 不产生任何镜像。
+    expect(mirrorDsmCells([cell(0, 1, 3, { uses_direction: "mutual" })], 4)).toHaveLength(1);
+  });
+
+  it("indirect_reachable 不补镜像（反向补格等于编造一条反向证据）", () => {
+    const indirect = cell(0, 3, 0, { uses_direction: "indirect_reachable" });
+    const projected = mirrorDsmCells([indirect], 5);
+    expect(projected).toHaveLength(1);
+    expect(projected[0]).toBe(indirect);
+    // 对角格没有反向位置，也不补。
+    expect(mirrorDsmCells([cell(2, 2, 1)], 5)).toHaveLength(1);
+  });
+
+  it("不修改入参：原数组与原始格对象都保持原样，输出按 (row, column) 升序", () => {
+    const input = [cell(3, 1), cell(0, 2), cell(2, 0, 4, { evidence_ids: [9] })];
+    const snapshot = input.map((item) => ({ ...item }));
+    const keys = (cells: readonly DsmCell[]) => cells.map((item) => [item.row, item.column] as const);
+
+    const projected = mirrorDsmCells(input, 6);
+    // 入参没被就地改写（顺序、字段、evidence_ids 都不动）。
+    expect(input).toEqual(snapshot);
+    expect(keys(input)).toEqual([[3, 1], [0, 2], [2, 0]]);
+    // (2,0) 与 (0,2) 互为转置且都是真实格 → 两处都不补镜像；只剩 (3,1) 补出 (1,3)。
+    expect(keys(projected)).toEqual([[0, 2], [1, 3], [2, 0], [3, 1]]);
+    expect(projected.find((item) => item.row === 1 && item.column === 3)!.uses_direction).toBe("col_uses_row");
+    // 输出顺序与输入顺序无关：倒着传得到同一个矩阵。
+    expect(keys(mirrorDsmCells([...input].reverse(), 6))).toEqual(keys(projected));
+  });
+
+  it("行索引直接消费投影结果：镜像落在正确的行桶里、列升序，并画成蓝色", () => {
+    const rows = indexDsmCells(mirrorDsmCells([cell(0, 2, 4), cell(2, 1, 2)], 4), 4);
+    expect(rows[0]!.map((item) => [item.column, item.uses_direction])).toEqual([[2, "row_uses_col"]]);
+    expect(rows[1]!.map((item) => [item.column, item.uses_direction])).toEqual([[2, "col_uses_row"]]);
+    expect(rows[2]!.map((item) => [item.column, item.uses_direction])).toEqual([
+      [0, "col_uses_row"],
+      [1, "row_uses_col"],
+    ]);
+    expect(cellPaint(palette, rows[2]![0]!, "detail").fill).toBe(palette.blue);
+  });
+});
+
+describe("DSM 证据方向：蓝色格按 A→B 读", () => {
+  it("行依赖列 = row→column；列依赖行 = column→row；互依/间接/空白按行→列", () => {
+    expect(dsmCellEndpoints({ row: 1, col: 4 }, cell(1, 4))).toEqual({ src: 1, dst: 4 });
+    expect(dsmCellEndpoints({ row: 4, col: 1 }, cell(4, 1, 1, { uses_direction: "col_uses_row" })))
+      .toEqual({ src: 1, dst: 4 });
+    expect(dsmCellEndpoints({ row: 4, col: 1 }, cell(4, 1, 1, { uses_direction: "mutual" })))
+      .toEqual({ src: 4, dst: 1 });
+    expect(dsmCellEndpoints({ row: 4, col: 1 }, cell(4, 1, 0, { uses_direction: "indirect_reachable" })))
+      .toEqual({ src: 4, dst: 1 });
+    expect(dsmCellEndpoints({ row: 4, col: 1 }, undefined)).toEqual({ src: 4, dst: 1 });
+  });
+
+  it("镜像蓝格与原始绿格解析出同一对 evidence 端点（证据 IDs 因此可复用）", () => {
+    const original = cell(1, 4, 6, { evidence_ids: [7, 8] });
+    const mirror = mirrorDsmCells([original], 6).find((item) => item.row === 4 && item.column === 1)!;
+    expect(dsmCellEndpoints({ row: 1, col: 4 }, original)).toEqual({ src: 1, dst: 4 });
+    expect(dsmCellEndpoints({ row: 4, col: 1 }, mirror)).toEqual({ src: 1, dst: 4 });
+    expect(mirror.evidence_ids).toEqual(original.evidence_ids);
   });
 });
 

@@ -6,6 +6,14 @@
 //!
 //! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
 //! 本 crate 只负责 Java 自己的 AST 判断与导入路径策略。
+//!
+//! 抽取范围:
+//! - 节点:类/接口/枚举/记录/`@interface`、方法、构造与紧凑构造;
+//! - `EXTRACTED` 边:`contains`、同文件 `calls`、字段与 record component 的 `has_field`、
+//!   参数/返回类型/继承子句的 `references`/`inherits`/`implements`、文件级 `imports`;
+//! - 导入候选按**同源根**推导(`src/main/java`、`src/test/java`、`src` 与多模块仓的
+//!   模块前缀);`import static` 的目标是声明类文件,裸成员调用补「成员名 → 类型短名」;
+//! - `src/test/**` 整文件的边与引用标 `EdgeScope::Test`。
 
 #![forbid(unsafe_code)]
 

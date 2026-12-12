@@ -1,6 +1,7 @@
 # karta 设计文档
 
-> 状态：P0/P1 已完成,P2 的**多语言**部分与**跨边界业务视图**已完成
+> 状态：v1 依赖全景已落地：Schema 3、静态清单层级、六语言作用域、文件级双 CSR、双层 SCC/MFAS、Arch/DSM 证据树与三工作台。
+> v1 不提供旧 URL、旧 Schema 或旧 API/响应适配层。此前的 P0/P1 与 P2 多语言/跨边界视图均已完成，
 > (JavaScript / TypeScript / Python / C++ / Java / Go),
 > 新鲜度闭环已闭合(过期检测、启动时增量索引、后台看守)。图模型/查询/MCP/CLI/外部图导入、
 > Rust tree-sitter 解析器、跨文件链接、增量索引、并发解析与取消、精度审计与差分测试均已落地。
@@ -121,34 +122,41 @@ AI coding agent 每天都在做三类定位：
 ```mermaid
 flowchart TB
   n0["karta-cli"]
-  n1["karta-cpp"]
-  n2["karta-go"]
-  n3["karta-java"]
-  n4["karta-js"]
-  n5["karta-python"]
-  n6["karta-rust"]
-  n7["karta-viz-web"]
-  n8["web"]
-  n9["karta-mcp"]
-  n10["karta-treesitter"]
-  n11["karta-viz-server"]
-  n12["karta-artifacts"]
+  n1["karta-viz-web"]
+  n2["web"]
+  n3["karta-cpp"]
+  n4["karta-go"]
+  n5["karta-java"]
+  n6["karta-js"]
+  n7["karta-mcp"]
+  n8["karta-python"]
+  n9["karta-rust"]
+  n10["karta-viz-server"]
+  n11["karta-artifacts"]
+  n12["karta-treesitter"]
   n13["karta-core"]
-  n14["scripts · 孤立"]
-  n12 -->|×19| n13
+  n14["(root) · 孤立"]
+  n15["scripts · 孤立"]
+  n11 -->|×164| n13
+  n0 -->|×2| n3
+  n0 -->|×2| n4
+  n0 -->|×2| n5
+  n0 -->|×2| n6
+  n0 -->|×11| n7
+  n0 -->|×2| n8
   n0 -->|×2| n9
-  n0 -->|×2| n11
-  n1 -->|×46| n10
-  n2 -->|×39| n10
-  n3 -->|×39| n10
-  n4 -->|×52| n10
-  n9 -->|×1| n12
-  n5 -->|×41| n10
-  n6 -->|×41| n10
-  n10 -->|×1| n13
-  n11 -->|×3| n13
-  n7 -->|×1| n13
-  n8 -->|×21| n11
+  n0 -->|×3| n10
+  n3 -->|×48| n12
+  n4 -->|×46| n12
+  n5 -->|×41| n12
+  n6 -->|×62| n12
+  n7 -->|×3| n11
+  n8 -->|×60| n12
+  n9 -->|×46| n12
+  n12 -->|×2| n13
+  n10 -->|×66| n13
+  n1 -->|×32| n13
+  n2 -->|×21| n10
 ```
 <!-- karta:end -->
 
@@ -211,30 +219,38 @@ flowchart TB
 `FilterOptions::default().relations`、`DEFAULT_IMPACT_RELATIONS` 与 `verify` 默认审计集合。
 `has_field` 只表达字段/枚举变体的拥有关系（拥有方 → 字段类型）；函数签名、类型别名与常量位置仍用
 `references`，同位置不双写。字段类型会递归解包 `Vec<Arc<Item>>` 等容器，并过滤语言内建类型。
-置信度：`EXTRACTED/INFERRED`。
+置信度：`EXTRACTED/INFERRED`。每条边另有：
+- `scope=production|test|type_only|build_dev|generated`，默认视图隔离 Test/TypeOnly/BuildDev；
+- `provenance=exact_compiler|contract_anchored|static_normalized|heuristic_ast|speculative`，
+  精度分数依次为 1.00/0.95/0.85/0.60/0.30，可按最低精度过滤；
+- `manifest_dep` 表达内部包清单依赖，由 Cargo/npm/Go 等清单静态生成，不执行构建命令。
 
 ### 5.3 图文件
 
 ```json
 {
-  "schema": 2,
+  "schema": 3,
   "root": "/abs/path/to/repo",
   "generated_at_ms": 1795922285082,
   "nodes": [],
   "edges": [],
+  "hierarchy": [
+    {"id":"pkg:crates/karta-core","label":"karta-core","kind":"package","parent":"workspace:.","root_path":"crates/karta-core"}
+  ],
   "unresolved": [],
   "dropped": [],
   "warnings": []
 }
 ```
 
-- `schema` 高于当前版本 → 拒绝加载；低于当前版本 → 由迁移逻辑处理（P1）。
-  当前为 **2**：新增 `dropped` 改变了图文件里"引用"的语义，读图方必须精确匹配；
-  作为增量缓存时旧图仍可加载（结构未变，`dropped` 每轮重算）。
+- `schema != SCHEMA_VERSION` → 拒绝加载与查询；当前为 **3**。v1 不做旧 Schema 迁移，
+  不一致的缓存只能触发全量重建，不能复用分片。
+- `hierarchy` 持久化 `Workspace → Package → Directory → File` 的 `PhysicalUnit` 纯数据树；
+  运行期 `ContainmentIndex` 用欧拉进入/离开时间做 O(1) 祖先判断，无清单时按图回退构建。
 - `unresolved` 是链接的**输入**（解析器产出的全部引用，含已解析），`dropped` 是链接的
   **输出**（没能落成边的引用）。任何"盲区/未解析"统计都必须读 `dropped`，读
   `unresolved` 会把已解析的引用也算成盲区。
-- 节点按 `id`、边按 `(src,dst,relation,file,line)` 排序后再写盘，保证稳定。
+- 节点按 `id`、边按 `(src,dst,relation,file,line,scope,provenance)` 排序后再写盘，保证稳定。
 - 悬空边 → 加载失败；索引损坏要响亮，不静默丢边。
 
 ### 5.4 稳定 ID 规则
@@ -552,7 +568,7 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 
 ### 7.4 跨端规范引用的链接与占位物化
 
-跨语言/跨端连接**不按名字猜**，只按完整规范 ID 精确汇合：
+跨语言/跨端连接**不按名字猜**：先按完整规范 ID 精确汇合；HTTP 客户端的静态字面量路径还可以通过全仓段级路由索引归并到已定义的参数端点：
 
 1. 只有**定义方**产出 `api_endpoint`/`db_table` 节点（路由注册、MCP 注册、`.proto`、
    OpenAPI、DDL、ORM Schema），节点 `file:line` 锚定权威定义处；
@@ -560,12 +576,14 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
    name: "endpoint:…" | "table:…" }`，不建节点；
 3. 链接阶段对这些引用**跳过语言隔离**（前端 TS 调 Rust 后端合法）：
    - 图里已有该 ID 且种类相符 → 直接落边（`INFERRED`；同文件/同 DDL 内可见时为 `EXTRACTED`）；
-   - 图里没有该 ID → 按确定性顺序物化占位节点（`file:line` 取**引用发生处**，
+   - HTTP `calls_endpoint` 的精确 ID 不存在时，链接器从图中真实 HTTP 端点建立按 method 分桶的只读 Segment Trie，逐段匹配静态段、单段参数与尾通配；静态程度最高者胜出，同精度多义直接丢弃。`GET /users/42` 因而可以跨文件连到 `GET /users/{param}`，不同 method、段数不符或多义时均不猜；
+   - 图里没有该 ID 且没有唯一 HTTP 段级路由命中 → 按确定性顺序物化占位节点（`file:line` 取**引用发生处**，
      `signature` 为 `unresolved_endpoint`/`implicit_table`），再落边。因此
      `Graph::validate()` 永远没有悬空边，契约漂移与隐式表能被视图精确标出；
    - 同一 ID 被别种节点占用（外部导入的脏数据）或 ID 派生不出展示名 → 丢弃并计入
      `ambiguous`/`missing`，不造节点；
 4. 占位是**可被覆盖的**：真正的定义方后写入即覆盖占位，增量重建后占位自然消失。
+   HTTP 字面量占位不作为文件事实复用，也不能挡住后来出现的参数路由；没有路由命中时仍保留原占位。
    定义方被删除时，下一轮构建会退回占位（契约漂移重新可见），不会静默留一条假联通边；
 5. `verify` 对这些边单独给口径（§14.1.1）：目标是规范节点时身份天然唯一，
    `handled_by` 按普通函数/方法的身份证据核对；位置核对按端点静态路径前缀 / RPC 方法名 /
@@ -602,11 +620,18 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 
 ### 8.2 清单
 
+工程清单与代码/普通 JSON 制品分通道发现，仅认领 `Cargo.toml`、`package.json`、`go.work/go.mod`、
+`pom.xml`、`settings.gradle[.kts]`、`pyproject.toml`、`tsconfig.json` 与 `compile_commands.json`。
+`karta-artifacts::StaticManifestProvider` 安全读盘后交给纯函数解析，支持 workspace 成员、依赖作用域、
+本地 path/replace 对齐与包入口；不执行 `cargo metadata`、`npm`、`go list`、`mvn` 等构建命令。
+核心只消费 `ManifestModel`，因此 `karta-core` 不反向依赖 `toml`/`serde_json` 清单实现或制品 crate。
+内部包依赖生成 `ManifestDep`，文件层级与入口随图持久化；外部依赖不猜边。
+
 ```json
 {
   "schema": 1,
-  "extractor": "cpp,go,java,javascript,python,rust,typescript,artifact:contracts,artifact:data",
-  "extractor_version": 8,
+  "extractor": "cpp,go,java,javascript,python,rust,typescript,artifact:contracts,artifact:data,artifact:events,manifest:manifests",
+  "extractor_version": 12,
   "root": "/abs/path",
   "generated_at_ms": 0,
   "files": {
@@ -632,9 +657,9 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
   避免 `touch`/`git checkout` 造成无谓重解析；
 - `lines` 持久化真实行数且带 `#[serde(default)]`：旧清单缺省为 0，下一次构建只在
   这类旧条目上补读一次源码；行数与 `hash` 都来自同一次 `read_source`，不二次读盘；
-- `extractor` 是**语言集 + 制品解析器名**（`artifact:<name>`）的逗号串，
-  `extractor_version` 当前为 **8**（新增 2 种规范节点与 5 种跨端关系，口径变化必须让旧分片
-  全量重建）；两者任一变化 → 全量重建，不混用旧分片；
+- `extractor` 是**语言集 + 制品解析器名 + 清单提供器**（`artifact:<name>` / `manifest:<name>`）的逗号串，
+  `extractor_version` 当前为 **12**（引号 include 原始请求与 Go 根包解析口径）；解析器集合、注册名、
+  root 或图 schema 任一变化都全量重建，不混用旧分片；
 - `stats` 是本次构建的增量统计，`status` 工具直接透出。
 
 ### 8.3 增量（已实现）
@@ -643,7 +668,7 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 2. 对比清单：`size`+`mtime` 未变且已有 `lines` → 直接复用（连文件都不读）；
    旧清单缺 `lines` → 补读一次并保留分片；`size` 未变但 `mtime` 变了 → 读内容比
    `hash`，一致则复用；否则重新解析；
-3. 复用文件的**节点、`EXTRACTED` 边、未解析引用**从上一次的图文件原样取回；
+3. 复用文件的**节点、`EXTRACTED` 边、未解析引用**从上一次的图文件取回，但 HTTP 字面量占位属于链接派生物，不复用；
    `INFERRED` 边一律丢弃重算（新增同名符号会让旧边变成多义，不能留）；
 4. 制品文件的处理与普通源码完全同构：独立制品（`.sql`/`.proto`/`.prisma`/OpenAPI）
    直接产出分片并进 `FileStamp`；普通源码的 `enrich_source` 产物在**同一次解析**里
@@ -658,7 +683,13 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 
 未解析引用随图文件一起落盘（`GraphFile.unresolved`），这是增量能保持
 `INFERRED` 边不消失的前提；同一轮链接的失败明细写成 `GraphFile.dropped`，供盲区统计使用
-（两者不是一回事，见 §5.3）。
+（两者不是一回事，见 §5.3）。JS/TS/Go/C++ 的原始模块说明符以 `UnresolvedRef(Imports)` 持久化；
+C++ 引号与尖括号 include 都保留原始请求，同时保留引号 include 的相对候选兜底；编译数据库命中后
+抑制同一语句的候选边，只留 `ExactCompiler`，未命中时才保留候选。每轮先交
+`ManifestProvider::resolve_modules`，再进入符号链接；TS/Go 静态规则
+命中标 `StaticNormalized`。Go 工作区根包用目录目标 `./` 表示，索引装配为稳定 `dir:.` 包节点；根包
+只覆盖直属根文件，限定调用可与非根包一样落到函数符号。空目标与其它 `.` 路径仍不合法。外部包与
+无目标说明符不按符号名猜，也不计为 missing。
 
 验收：`incremental_rebuild_matches_full_rebuild` 断言"改两个文件后的增量结果"
 与"同目录全量重建"逐边相等。
@@ -892,9 +923,15 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 - **目录作用域 `ArchOptions::scope`**：把任意目录（如 `src` 或 `src/api`）设为投影根，
   该目录的一级子目录成为顶层分组、直属文件直接成为顶层文件节点，作用域外的分组与边
   整体消失；归一化后的前缀回显在 `ArchitectureView::scope`，供面包屑与 URL 往返；
-- 聚合边保留关系计数与最多 10 条 `file:line` 证据；证据查询
-  `contributing_links_for_endpoints` 精确解析 `group:` / `dir:` / `file:` 三种端点前缀，
-  点开 `dir:* → dir:*` 或 `dir:* → file:*` 聚合边都能命中真实源码引用而不是空列表；
+- `tree_mode=physical|logical_domain` 选择物理包树或确定性聚类逻辑树；Arch 节点带
+  `unit_kind` 与 Martin `instability`。聚合边保留 `unique_file_pairs/raw_ref_count`、
+  源/目标文件覆盖率、六通道计数、最高来源精度、`evidence_ids` 与 MFAS 标记；
+  `inline_samples=false` 时不内联样本。`contributing_view` 返回唯一的
+  `Package → FilePair → CallSite` 证据树，支持 `pkg/group/dir/file` 端点、scope、tree_mode
+  与 EdgeId 过滤，每个调用点都保留原始 `src/dst/relation/confidence/file:line/scope/provenance`；
+- `ArchitectureView` 输出 Lakos `CCD/ACD/NCCD`、双层 SCC 归因（`ContainerTangle` 与
+  `TrueFileCycle`）和确定性 Demetrescu–Finocchi MFAS 极小拆环边集；文件级双 CSR 的正反邻接
+  共用同一套原子文件对，下钻不重跑另一套猜测逻辑；
 - 跨容器边默认收敛到折叠分组边界，只有同组内部、两组均展开或显式设置
   `expand_cross_edges` 时才落到文件端点，避免展开核心分组后外部边炸成蛛网；
 - **跨边界关系默认参与架构投影**（`calls_endpoint`/`handled_by`/`reads_table`/`writes_table`/
@@ -911,7 +948,9 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   启发式（不写回图）。字段聚合与签名引用严格分离；完全没有 `has_field` 的旧图才启用带标记的
   `references` 降级。全仓中心度 TopN 先给各组代表名额，作用域模式先保核心再保直接外部邻居；
 - 蝴蝶流无焦点只给 `code_map` Top 10 推荐；有焦点时输出三栏富节点、双向预算化边和
-  Type/Trait 镜头；DSM 按 SCC 分块并反向拓扑排序，使非环依赖落在左下三角；
+  Type/Trait 镜头；DSM 支持 `component_partition`（Lattix）、`aeap_banding`、`alap_banding`
+  三种排序，以及 Direct/Indirect 传递闭包。单元格带方向、MFAS、文件对数、来源精度和
+  `evidence_ids`，不再内联证据样本；
 - Treemap 按文件路径建树并压缩单子目录，文件叶子带 LOC、符号数、跨组耦合、未解析数
   和孤立符号数；Audit Lens 输出完整覆盖率、未解析清单、可点击孤立符号与边审计；
   Blast Radius 复用 `impact_many` 输出 d=0/1/2/3 节点和受影响文件；
@@ -1134,8 +1173,8 @@ client → tools/call {name, arguments}
 ### 10.5 版本
 
 - MCP 协议版本跟客户端协商（v0.1 固定声明）；
-- 工具 schema 只做加法；破坏性变更升 major 并在 `protocol.md` 记录；
-- 图文件 `schema` 独立版本化，不与 crate 版本绑定。
+- v1 工具与响应只使用 `protocol.md` 的当前定义，不做历史字段或旧 URL 适配；
+- 图文件 `schema` 独立版本化，不与 crate 版本绑定；当前只接受 Schema 3。
 
 ### 10.6 本地只读 Bridge 与纯 WASM
 
@@ -1156,14 +1195,19 @@ client → tools/call {name, arguments}
   `/api/view/contracts` 接受 `protocols`/`health`/`scope`/`path_prefix`/`limit`（默认 100），
   `/api/view/data` 接受 `mode=ownership|erd`/`focus_table`/`scope`/`shared_writes_only`/`erd_hops`/`limit`
   （默认 `ownership`/1/80），非法枚举值返回 400，越界预算由核心确定性收敛；
+  `/api/view/arch` 接受 `tree_mode`/`inline_samples`/`cycle_report`，`/api/view/dsm` 接受
+  `granularity=package|group|directory|file`、`sequencing`/`indirect`，`/api/view/contributing`
+  接受 `src/dst/scope/tree_mode/edge_ids/limit`；三者共用 `include_type_only`/`include_build_dev`/
+  `min_provenance` 等过滤，非法枚举与非法精度值均返回 400；
 - `/api/source` 拒绝绝对路径、任何 `..` 与盘符前缀，并对候选路径执行 `canonicalize`
   和 `starts_with(root)`；符号链接逃逸同样拒绝。每次最多返回 200 行；
 - 非 Git 工作区的 `/api/git-diff` 返回 `{"files":[],"available":false}`，不是 500；
 - `karta-core` 默认特性为 `fs`。`viz-web` 使用 `default-features=false`，清单与状态
   类型仍可序列化，但索引、磁盘加载和源码精度审计不编译；`ignore` 是 `fs` 可选依赖；
 - `VizEngine` 接收 `graph.json` 与可选清单，输出查询/视图 JSON 字符串，含 `contracts()`、
-  `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)` 与
-  `export_diagram()`（与桥接端共用同一份 `ContractOptions`/`DataModelOptions`/
+  `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)`、
+  `contributing(src, dst, options_json)` 与 `export_diagram()`（与桥接端共用同一份
+  `ContributingOptions`/`ContractOptions`/`DataModelOptions`/
   `EventsOptions`/`ReflexionOptions`/`ExportRequest` 口径）。
   `npm run build:wasm` 使用 nightly `build-std=std,panic_abort` + `optimize_for_size`、wasm-bindgen
   和 Binaryen `-Oz --converge`；体积只打印、不设门禁（压体积不是目标，功能完整性优先）；
@@ -1178,15 +1222,15 @@ client → tools/call {name, arguments}
   与 `WasmClient` 实现，不使用 mock 数据；顶部提供视图/导航/Cmd+K，左栏提供大纲、过滤
   与孤立目录，中栏使用 React Flow 富卡片，右栏显示定义、签名、边证据、200 行源码与
   `vscode://file` 链接；十一个视图共享 Recipe、历史、搜索与右侧 Inspector，新视图不使用 mock；
-- **顶栏是 44px 单行布局**：`模块结构`/`调用流转`/`领域与契约` 三个大类做成 split 按钮——
+- **顶栏是 44px 单行布局**：`依赖全景`/`业务领域与治理`/`业务流程与状态` 三大工作台做成 split 按钮——
   点大类文字直接进入该组「最近访问的子视图」（`lastViewInCategory`，记忆在
-  `localStorage`，读写失败退化为内存记忆），点右侧独立 chevron 才打开该组子视图（模块结构 / 调用流转各 4 个，领域与契约 3 个）的
+  `localStorage`，读写失败退化为内存记忆），点右侧独立 chevron 才打开该组子视图的
   **锚定浮层**。浮层是 `position: fixed` 的 overlay，**不占文档流高度**，顶栏下面直接就是
   工作区网格；没有 32px 二级子视图条，也没有双行顶栏。**点击已激活大类的主文字区就是开关该组浮层**
   （旧实现是静默 no-op，必须精准点中窄 chevron），只有未激活大类才是「直达最近视图」；
   同时最多展开一个大类，点浮层外、Escape/Tab、切换视图/历史/URL 变化、窗口 resize 都会关闭它并把焦点还给 chevron；
-  浮层内 ↑↓←→/Home/End 组内循环。大类只是 UI 分组，URL 仍是扁平
-  `v=architecture|dsm|treemap|reflexion|flow|butterfly|path|events|domain|contracts|data_model`，旧书签 100% 兼容；
+  浮层内 ↑↓←→/Home/End 组内循环。v1 URL 只表达三大工作台与当前子形态及语义参数，
+  不保留历史 `#v=` 映射；Graph Worker 独立加载 VizEngine/WASM，主线程只保留请求与渲染；
 - 跨视图联动各自落在**已有工具栏**里，不新增全局布局行：执行流选中入口时 Flow 工具栏出现
   「在路径追踪中查下游 →」（携带 `path.from = focus`）；接口契约选中服务端 Handler 时契约
   工具栏出现「展开执行流 →」（携带 `flow.focus = handler`）；
@@ -1239,14 +1283,15 @@ client → tools/call {name, arguments}
   0.11 表现为内部空引用），故复合图不启用该选项。分组与“还有文件的目录”都能双击或按钮
   **逐级展开一层**，卡片右上角 `+ / −` 旁常驻 `↘` 进入该目录作用域；首屏单根大目录
   （如 422 个文件但只有 12 个直接子项的 `src/`）按 `direct_child_count` 估算后自动展开一层；
-- 展开护栏是**画布内柔性横幅**而不是浏览器原生确认框：`assessExpansion` 用
-  `direct_child_count` 估算投影后活跃节点数，< 250 直接放行，250–1199 给“节点较多”
-  横幅并允许「仍然展开」，≥ 1200 只给「转到该目录 DSM」「进入此目录单独看」，
-  工作台里不存在任何原生确认弹窗；收起容器时 `collapseWithDescendants` 级联剔除
+- 活跃节点预算为 500：预算内用复合 ELK，超限时明确提示并一键切到 DSM；
+  展开操作用 `direct_child_count` 估算投影后的真实节点数，收起容器时 `collapseWithDescendants` 级联剔除
   后代目录，URL 里不会残留孤立展开路径；
-- 聚合边点击进入 `/api/view/contributing` 明细，不以 10 条样例冒充完整清单；端点保留
-  `group:` / `file:` 类型，文件对只查询该对文件，绝不扩大成整组。每条明细
-  都保留原始 src/dst、关系、置信度与 `file:line`，点击后直接定位右栏源码；
+- 聚合边点击通过 `/api/view/contributing` 的 Package → FilePair → CallSite 树展开，
+  不以少量样例冒充完整清单；DSM 格子携带 `evidence_ids`，文件对只查询该对文件。
+  每条明细保留原始 src/dst、关系、置信度、scope/provenance 与 `file:line`，点击后定位右栏源码；
+- DSM 核心只序列化单向 `RowUsesCol` 及互依/传递格，前端投影为单向直接格补转置的
+  `ColUsesRow` 蓝格，不复制协议证据。互依保持黑色、传递闭包不补反向格；蓝格与原绿格共用
+  evidence IDs，提示、Contributing 请求和局部拓扑都按真实的列→行方向解析；
 - 路径追踪器提供 A/B 真实候选消歧、最短路径切换和边证据；并行调用边只产生一个节点级
   BFS 状态，但所有调用行都保留。不可达显式显示，不当作异常；
 - Treemap 使用独立 Canvas 2D 与递归 squarify，面积指标和连续颜色指标可切换，支持 DPR、
@@ -1274,7 +1319,7 @@ client → tools/call {name, arguments}
   投影额外给出 `total_items`（截断前总数），工具栏显式写出 `已显示 50/165 · 截断` 并说明
   "未显示的项不参与矩阵"——按路径字典序切前 N 会把大仓库的矩阵削成"文件名靠前"的一段，
   看上去像项目真的没有别的依赖；
-- DSM 支持**三档粒度**（分组 / 目录 / 文件）与**目录作用域 `DsmOptions::scope`**：
+- DSM 支持**四档粒度**（包 / 分组 / 目录 / 文件）与**目录作用域 `DsmOptions::scope`**：
   作用域内按直接下一级子目录分桶、直属文件直接成文件项（目录里只有直属文件时自动摊平成
   文件级，不会退化成 1×1 黑盒）；行/列选择与 `file → item` 映射出自同一张
   `OrderedMap`，分桶口径与投影映射不可能对不上号。工具栏有 `全部 / src / api` 面包屑，
@@ -1533,7 +1578,8 @@ max_file_bytes = 1048576
 | `serde`/`serde_json` | 图/清单/协议序列化 | 核心依赖 |
 | `thiserror` | 错误类型 | 核心依赖 |
 | `ignore` | `.gitignore` 感知的文件遍历 | 仅核心 `fs` 特性；WASM 不编译 |
-| `toml` 0.9 | `karta.arch.toml` 解析 | MIT/Apache-2.0；仅核心 `fs` 特性与宿主 crate；**不进** `karta-viz-web` 依赖树 |
+| `toml` 0.9 | `karta.arch.toml` 与 Cargo/Python 清单解析 | MIT/Apache-2.0；仅核心 `fs` 特性与 `karta-artifacts`/宿主 crate；**不进** `karta-viz-web` 依赖树 |
+| `oxc_resolver` 11.23.0 | TS paths/extends/references、package exports 与扩展名回溯 | MIT；**仅** `karta-artifacts`，使用纯内存 `FileSystem`，不执行构建、不读源码内容、不进 core/WASM；11.24+ 的更高 MSRV 不引入 |
 | `tiny_http` 0.12 | 同步只读本地 HTTP Bridge | MIT/Apache-2.0；仅 `karta-viz-server` |
 | `wasm-bindgen` 0.2.120 | `VizEngine` WASM 绑定 | MIT/Apache-2.0；仅 `karta-viz-web` |
 | `tree-sitter` | 语法树运行期 | `karta-treesitter` 与各语言 crate；**不进** `karta-core` / `karta-viz-web` |
@@ -1551,6 +1597,6 @@ max_file_bytes = 1048576
 | `vitest` | Web 单元测试 | MIT；仅 `web/` dev |
 | `binaryen` 132 | `wasm-opt -Oz` 尺寸优化 | Apache-2.0；仅 `web/` 构建期 dev |
 
-P1 待新增：`blake3`（增量 hash）。`tree-sitter` 已作为 `karta-rust` 的依赖接入，
-核心层不依赖任何语法实现；`sqlparser` 只作为 `karta-artifacts` 的依赖接入，
-核心层与 WASM 侧同样不依赖任何 SQL 解析库。
+`tree-sitter` 只进入各语言 provider；`sqlparser` 与 `oxc_resolver` 只进入 `karta-artifacts`。
+核心层与 WASM 侧不依赖语法实现、SQL 解析库或模块解析器；双 CSR、欧拉序、Tarjan 与 MFAS
+均用 Rust 标准库实现。

@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { DataClient, PathEdge, SourceLine, SourceResponse } from "../api/types";
+import type { ContributingView, DataClient, PathEdge, SourceLine, SourceResponse } from "../api/types";
 import { canQuerySymbolContext, isExecutableSymbol, splitNodeReferences } from "./inspectorContext";
 import {
+  edgeScopeLabel,
   endpointPresentation,
   highlightCodeLine,
   initialSourceWindow,
   kindIcon,
   nodeKindLabel,
+  provenanceLabel,
+  PROVENANCE_HINTS,
   relationPresentation,
+  relationShortLabel,
   shortPath,
   visibilityOf,
   type InspectorValue,
@@ -75,6 +79,83 @@ function RelationCard({
 
 const SNIPPET_EXPAND_CHUNK = 80;
 const FULL_EXPAND_CHUNK = 500;
+
+/**
+ * v1 证据树：Package → FilePair → file:line。
+ *
+ * 行点击复用检视器既有的源码打开能力（`onSource`），因此 DSM 单元格与架构聚合边
+ * 都能一路点到真实代码行；来源精度与作用域直接标在行上，不做二次猜测。
+ */
+function EvidenceTree({
+  view,
+  activeFile,
+  activeLine,
+  onSource,
+}: {
+  view: ContributingView;
+  activeFile: string | null;
+  activeLine: number | null;
+  onSource(file: string, line: number): void;
+}) {
+  const filePairs = view.packages.reduce((sum, pkg) => sum + pkg.file_pairs.length, 0);
+  return (
+    <div className="evidence-tree">
+      <div className="evidence-summary tabular">
+        <span>{view.total} 调用点</span>
+        <span>{view.packages.length} 包对 / {filePairs} 文件对</span>
+        {view.truncated && <span className="dsm-truncated">已截断</span>}
+      </div>
+      {view.packages.length === 0 && (
+        <div className="empty-state">此耦合没有文件级证据：可能是清单声明、间接可达，或后端未返回证据树。</div>
+      )}
+      {view.packages.map((pkg) => (
+        <section className="evidence-package" key={pkg.id}>
+          <header className="evidence-package-head" title={pkg.id}>
+            <strong>{pkg.src_package}</strong>
+            <span aria-hidden="true">→</span>
+            <strong>{pkg.dst_package}</strong>
+            <span className="tabular">{pkg.file_pairs.length} 文件对</span>
+          </header>
+          {pkg.file_pairs.map((pair) => (
+            <div className="evidence-pair" key={`${pair.src_file}→${pair.dst_file}`}>
+              <div className="evidence-pair-head">
+                <code title={pair.src_file}>{shortPath(pair.src_file, 34)}</code>
+                <span aria-hidden="true">→</span>
+                <code title={pair.dst_file}>{shortPath(pair.dst_file, 34)}</code>
+              </div>
+              {pair.callsites.map((site) => {
+                const active = activeFile !== null && site.file === activeFile && site.line === activeLine;
+                return (
+                  <button
+                    key={`${site.edge_id}:${site.file ?? ""}:${site.line}:${site.relation}`}
+                    type="button"
+                    className={`evidence-row${active ? " active" : ""}`}
+                    disabled={!site.file}
+                    title={site.file ? `跳到 ${site.file}:${site.line}` : "该关系没有位置证据"}
+                    onClick={() => {
+                      if (site.file) onSource(site.file, site.line);
+                    }}
+                  >
+                    <span className="evidence-relation">{relationShortLabel(site.relation)}</span>
+                    <span className="evidence-location tabular">
+                      {site.file ? `${shortPath(site.file, 30)}:${site.line}` : "无位置"}
+                    </span>
+                    <span
+                      className={`provenance-badge prov-${site.provenance}`}
+                      title={PROVENANCE_HINTS[site.provenance]}
+                    >{provenanceLabel(site.provenance)}</span>
+                    <span className="evidence-scope">{edgeScopeLabel(site.scope)}</span>
+                    <span className="evidence-edge-id tabular" title={`原始边 #${site.edge_id}`}>#{site.edge_id}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function mergeSourceLines(first: SourceLine[], second: SourceLine[]): SourceLine[] {
   const seen = new Set<number>();
@@ -402,9 +483,9 @@ export function RightInspector({
   }
 
   return (
-    <aside className={`right-inspector panel ${value?.type === "edge" ? "edge-mode" : "node-mode"}`}>
+    <aside className={`right-inspector panel ${value?.type === "edge" ? "edge-mode" : value?.type === "evidence" ? "evidence-mode" : "node-mode"}`}>
       <div className="panel-heading">
-        <strong>源码与引用</strong>
+        <strong>{value?.type === "evidence" ? "证据与源码" : "源码与引用"}</strong>
         <div className="heading-actions">
           <button className="panel-close" title="收起检视器 (快捷键 ])" aria-label="收起检视器" onClick={onClose}>×</button>
         </div>
@@ -483,6 +564,18 @@ export function RightInspector({
         </div>
       ))}
       {value?.type === "edge" && sourcePreview}
+      {value?.type === "evidence" && sourcePreview}
+      {value?.type === "evidence" && (
+        <EvidenceTree
+          view={value.view}
+          activeFile={sourceRequest?.file ?? null}
+          activeLine={sourceRequest?.line ?? null}
+          onSource={(file, line) => {
+            onSource(file, line);
+            setTab("source");
+          }}
+        />
+      )}
       {value?.type === "edge" && (
         <div className="reference-list">
           <div className="section-title tabular">全部关系 · {value.links.length}</div>

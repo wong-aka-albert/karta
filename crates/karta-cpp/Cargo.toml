@@ -12,4 +12,6 @@ karta-treesitter = { path = "../karta-treesitter" }
 tree-sitter-cpp = { workspace = true }
 
 [dev-dependencies]
+# 端到端测试要跑「解析器 + 索引 + 真实静态清单提供者」,清单/编译数据库一侧在 artifacts。
+karta-artifacts = { path = "../karta-artifacts" }
 tempfile = { workspace = true }

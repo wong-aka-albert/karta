@@ -1,15 +1,20 @@
 //! 分层架构视图与跨分组 Contributing Links。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ordered::{OrderedMap, OrderedSet};
 
 use serde::{Deserialize, Serialize};
 
 use super::topology::Topology;
-use super::{FilterOptions, group_of, label_of_group};
-use crate::graph::{Graph, Node, NodeKind, Relation};
+use super::{FilterOptions, canonical_graph, group_of, label_of_group};
+use crate::graph::{Confidence, EdgeScope, Graph, Node, NodeKind, Provenance, Relation};
+use crate::hierarchy::PhysicalUnitKind;
 use crate::query::PathEdge;
+use crate::view::cycles::{
+    ContainerGraph, MfasBreakEdge, SccAttribution, WeightedEdge, cost_factor_milli,
+};
+use crate::view::file_graph::{EdgeId, FileGraph};
 
 /// 架构图节点种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -24,7 +29,7 @@ pub enum ArchNodeKind {
 }
 
 /// 架构图富节点。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchNode {
     /// 视图节点 ID（`group:`/`dir:`/`file:`）。
     pub id: String,
@@ -34,6 +39,10 @@ pub struct ArchNode {
     pub path: String,
     /// 节点种类。
     pub kind: ArchNodeKind,
+    /// 物理树中的包/目录/文件语义。
+    pub unit_kind: PhysicalUnitKind,
+    /// Martin 不稳定性 `I = Ce / (Ca + Ce)`。
+    pub instability: f64,
     /// ELK 复合节点父 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -72,15 +81,57 @@ pub struct ArchNode {
     pub file: Option<String>,
 }
 
+/// 跨边界通道计数；同一对容器的多通道依赖折叠在一条边中。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchChannelCounts {
+    pub code: usize,
+    pub type_only: usize,
+    pub manifest: usize,
+    pub http_rpc: usize,
+    pub event: usize,
+    pub shared_table: usize,
+}
+
+impl ArchChannelCounts {
+    fn add(&mut self, relation: Relation, scope: EdgeScope) {
+        let channel = match (relation, scope) {
+            (_, EdgeScope::TypeOnly) => &mut self.type_only,
+            (Relation::ManifestDep, _) => &mut self.manifest,
+            (Relation::CallsEndpoint | Relation::HandledBy, _) => &mut self.http_rpc,
+            (Relation::PublishesEvent | Relation::SubscribesEvent, _) => &mut self.event,
+            (Relation::ReadsTable | Relation::WritesTable | Relation::ForeignKey, _) => {
+                &mut self.shared_table
+            }
+            _ => &mut self.code,
+        };
+        *channel += 1;
+    }
+}
+
 /// 聚合架构边。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchEdge {
     /// 显示起点。
     pub src: String,
     /// 显示终点。
     pub dst: String,
-    /// 去重后的原始引用数。
-    pub ref_count: usize,
+    /// 不同有向文件对数。
+    pub unique_file_pairs: usize,
+    /// 原始引用边数。
+    pub raw_ref_count: usize,
+    /// 参与来源文件占来源容器文件数的比例。
+    pub src_file_ratio: f64,
+    /// 参与目标文件占目标容器文件数的比例。
+    pub dst_file_ratio: f64,
+    /// 代码/类型/清单/HTTP/事件/表通道计数。
+    pub channel_counts: ArchChannelCounts,
+    /// 最高来源精度。
+    pub max_provenance: Provenance,
+    /// MFAS 推荐优先拆除的低成本环边。
+    pub mfas_break_recommended: bool,
+    /// 无损下钻使用的原始边 ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_ids: Vec<EdgeId>,
     /// 按关系分类的计数。
     pub relation_counts: BTreeMap<String, usize>,
     /// 最多 10 条可定位的原始证据。
@@ -91,8 +142,19 @@ pub struct ArchEdge {
     pub is_transitive_redundant: bool,
 }
 
+/// 架构图的包含树模式。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HierarchyTreeMode {
+    /// 包 → 目录 → 文件的物理树。
+    #[default]
+    Physical,
+    /// 聚类/业务域树；无配置时使用确定性聚类分区。
+    LogicalDomain,
+}
+
 /// 架构投影选项。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArchOptions {
     /// 共用过滤器。
@@ -105,10 +167,36 @@ pub struct ArchOptions {
     pub expand_cross_edges: bool,
     /// 可选作用域目录前缀（如 `"src"` 或 `"src/api"`）；给出时只投影该目录内部并以其下一级子目录为顶层节点。
     pub scope: Option<String>,
+    /// 物理或逻辑包含树。
+    pub tree_mode: HierarchyTreeMode,
+    /// 是否内联最多 10 条样本；大仓关闭后仍保留 `evidence_ids` 按需下钻。
+    pub inline_samples: bool,
+}
+
+impl Default for ArchOptions {
+    fn default() -> Self {
+        Self {
+            filters: FilterOptions::default(),
+            expanded_containers: Vec::new(),
+            reduce: false,
+            expand_cross_edges: false,
+            scope: None,
+            tree_mode: HierarchyTreeMode::Physical,
+            inline_samples: true,
+        }
+    }
+}
+
+/// Lakos 全图耦合指标。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ArchMetrics {
+    pub ccd: usize,
+    pub acd: f64,
+    pub nccd: f64,
 }
 
 /// 分层架构视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchitectureView {
     /// 主图节点；不含孤立外围目录。
     pub nodes: Vec<ArchNode>,
@@ -121,6 +209,12 @@ pub struct ArchitectureView {
     /// 回显归一化后的作用域前缀（无作用域时省略）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// 全图 Lakos 耦合指标。
+    pub metrics: ArchMetrics,
+    /// 容器 SCC 的双层归因。
+    pub scc_attributions: Vec<SccAttribution>,
+    /// 极小反馈弧集拆环建议。
+    pub mfas_edges: Vec<MfasBreakEdge>,
 }
 
 /// 文件级依赖及原始证据；包导入展开后仍保留最初那条 import。
@@ -128,6 +222,8 @@ pub struct ArchitectureView {
 pub(crate) struct DependencyLink {
     pub(crate) src_file: String,
     pub(crate) dst_file: String,
+    /// 原始图边下标，供 CSR 与按需证据查询无损回溯。
+    pub(crate) edge_id: u32,
     pub(crate) evidence: PathEdge,
 }
 
@@ -170,23 +266,51 @@ struct TreeModel {
 
 #[derive(Default)]
 struct EdgeAccumulator {
-    seen: HashSet<PathEdge>,
-    ref_count: usize,
+    seen: BTreeSet<EdgeId>,
+    file_pairs: BTreeSet<(String, String)>,
+    pair_costs: BTreeMap<(String, String), u64>,
+    src_files: BTreeSet<String>,
+    dst_files: BTreeSet<String>,
     relation_counts: OrderedMap<String, usize>,
+    channel_counts: ArchChannelCounts,
+    max_provenance: Option<Provenance>,
     samples: Vec<PathEdge>,
 }
 
 impl EdgeAccumulator {
-    fn add(&mut self, evidence: PathEdge) {
-        if !self.seen.insert(evidence.clone()) {
+    fn add(&mut self, link: &DependencyLink, graph: &Graph) {
+        if !self.seen.insert(link.edge_id) {
             return;
         }
-        self.ref_count += 1;
+        let pair = (link.src_file.clone(), link.dst_file.clone());
+        self.file_pairs.insert(pair.clone());
+        let scope = graph
+            .edges()
+            .get(link.edge_id as usize)
+            .map_or(EdgeScope::Production, |edge| edge.scope);
+        let cost = cost_factor_milli(scope, link.evidence.relation);
+        self.pair_costs
+            .entry(pair)
+            .and_modify(|current| *current = (*current).max(cost))
+            .or_insert(cost);
+        self.src_files.insert(link.src_file.clone());
+        self.dst_files.insert(link.dst_file.clone());
         *self
             .relation_counts
-            .entry(evidence.relation.as_str().to_string())
+            .entry(link.evidence.relation.as_str().to_string())
             .or_default() += 1;
-        self.samples.push(evidence);
+        let edge = graph.edges().get(link.edge_id as usize);
+        self.channel_counts.add(
+            link.evidence.relation,
+            edge.map_or(EdgeScope::Production, |edge| edge.scope),
+        );
+        if let Some(edge) = edge {
+            self.max_provenance = Some(match self.max_provenance {
+                Some(current) if current.cap_score() >= edge.provenance.cap_score() => current,
+                _ => edge.provenance,
+            });
+        }
+        self.samples.push(link.evidence.clone());
     }
 }
 
@@ -215,9 +339,17 @@ pub(crate) fn file_in_scope(file: &str, scope: Option<&str>) -> bool {
 }
 
 /// 文件所属的顶层容器；`None` 表示作用域直属文件（直接产出顶层文件节点）。
-fn container_for_file(file: &str, scope: Option<&str>) -> Option<String> {
+fn container_for_file(
+    file: &str,
+    scope: Option<&str>,
+    logical_container: Option<&str>,
+) -> Option<String> {
     let Some(scope) = scope else {
-        return Some(group_of(file));
+        return Some(
+            logical_container
+                .map(str::to_string)
+                .unwrap_or_else(|| group_of(file)),
+        );
     };
     let relative = relative_in_group(scope, file);
     relative
@@ -225,10 +357,44 @@ fn container_for_file(file: &str, scope: Option<&str>) -> Option<String> {
         .map(|(segment, _)| format!("{scope}/{segment}"))
 }
 
+/// 逻辑树未配置业务规则时，复用确定性聚类结果；未覆盖文件回退到物理分组。
+fn logical_domains(
+    graph: &Graph,
+    options: &ArchOptions,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    if options.tree_mode != HierarchyTreeMode::LogicalDomain {
+        return (BTreeMap::new(), BTreeMap::new());
+    }
+    let clustered = super::cluster::cluster_view(
+        graph,
+        &super::cluster::ClusterOptions {
+            filters: options.filters.clone(),
+            hide_isolated: false,
+            min_cluster_size: 1,
+            max_files: usize::MAX,
+            limit: usize::MAX,
+            ..super::cluster::ClusterOptions::default()
+        },
+    );
+    let mut files = BTreeMap::new();
+    let mut labels = BTreeMap::new();
+    for cluster in clustered.clusters {
+        let container = format!("domain:{}", cluster.id);
+        labels.insert(container.clone(), cluster.label);
+        for file in cluster.files {
+            files.insert(file.file, container.clone());
+        }
+    }
+    (files, labels)
+}
+
 /// 投影分层架构图：统一逐级一层展开，支持目录作用域与 `dir:` 端点证据。
 pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureView {
+    let canonical = canonical_graph(graph);
+    let graph = &canonical;
     let scope = normalize_scope(options.scope.as_deref());
     let scope_ref = scope.as_deref();
+    let (logical_files, logical_labels) = logical_domains(graph, options);
     let links: Vec<DependencyLink> = dependency_links(graph, &options.filters)
         .into_iter()
         .filter(|link| {
@@ -246,7 +412,11 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         if !file_in_scope(&node.file, scope_ref) {
             continue;
         }
-        match container_for_file(&node.file, scope_ref) {
+        match container_for_file(
+            &node.file,
+            scope_ref,
+            logical_files.get(&node.file).map(String::as_str),
+        ) {
             Some(container) => files_by_container
                 .entry(container)
                 .or_default()
@@ -336,7 +506,13 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
             continue;
         };
         let root = format!("group:{container}");
-        let mut node = container_node(container, files, &symbol_counts, model);
+        let mut node = container_node(
+            container,
+            files,
+            &symbol_counts,
+            model,
+            logical_labels.get(container).map(String::as_str),
+        );
         if !connected.contains(&root) {
             node.expanded = false;
             isolated_groups.push(node);
@@ -404,11 +580,17 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         projected
             .entry((src_endpoint, dst_endpoint))
             .or_default()
-            .add(link.evidence.clone());
+            .add(link, graph);
     }
 
     let topology = Topology::build(&topology_adjacency);
+    let file_counts: BTreeMap<String, usize> = nodes
+        .iter()
+        .chain(isolated_groups.iter())
+        .map(|node| (node.id.clone(), node.file_count))
+        .collect();
     let mut edges = Vec::new();
+    let mut weighted_edges = Vec::new();
     for ((src, dst), mut accumulator) in projected {
         let cycle = topology.is_feedback_cycle(&src, &dst);
         let redundant = topology.is_transitive_redundant(&src, &dst);
@@ -418,16 +600,86 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         accumulator.samples.sort_by(compare_evidence);
         accumulator.samples.dedup();
         accumulator.samples.truncate(10);
+        let raw_ref_count = accumulator.seen.len();
+        let unique_file_pairs = accumulator.file_pairs.len();
+        let src_file_ratio = ratio(
+            accumulator.src_files.len(),
+            file_counts.get(&src).copied().unwrap_or(0),
+        );
+        let dst_file_ratio = ratio(
+            accumulator.dst_files.len(),
+            file_counts.get(&dst).copied().unwrap_or(0),
+        );
+        let weight = accumulator
+            .pair_costs
+            .values()
+            .fold(0u64, |total, cost| total.saturating_add(*cost));
+        weighted_edges.push(WeightedEdge::new(
+            src.clone(),
+            dst.clone(),
+            u32::try_from(unique_file_pairs).unwrap_or(u32::MAX),
+            weight,
+        ));
         edges.push(ArchEdge {
             src,
             dst,
-            ref_count: accumulator.ref_count,
+            unique_file_pairs,
+            raw_ref_count,
+            src_file_ratio,
+            dst_file_ratio,
+            channel_counts: accumulator.channel_counts,
+            max_provenance: accumulator.max_provenance.unwrap_or_default(),
+            mfas_break_recommended: false,
+            evidence_ids: accumulator.seen.into_iter().collect(),
             relation_counts: accumulator.relation_counts.into_iter().collect(),
-            sample_callsites: accumulator.samples,
+            sample_callsites: if options.inline_samples {
+                accumulator.samples
+            } else {
+                Vec::new()
+            },
             is_feedback_cycle: cycle,
             is_transitive_redundant: redundant,
         });
     }
+
+    let container_graph = ContainerGraph::new(file_counts.keys().cloned(), weighted_edges);
+    let mfas_edges = container_graph.minimum_feedback_arc_set();
+    for edge in &mut edges {
+        edge.mfas_break_recommended = mfas_edges
+            .binary_search_by(|candidate| {
+                (candidate.src.as_str(), candidate.dst.as_str())
+                    .cmp(&(edge.src.as_str(), edge.dst.as_str()))
+            })
+            .is_ok();
+    }
+    let component_of = container_graph.component_of();
+    for node in nodes.iter_mut().chain(isolated_groups.iter_mut()) {
+        if let Some(component) = component_of.get(&node.id) {
+            node.scc_id = Some(*component);
+        }
+    }
+    let file_graph = FileGraph::build(graph, &options.filters);
+    let container_of: BTreeMap<String, String> = file_graph
+        .files()
+        .iter()
+        .filter_map(|file| {
+            placements.get(file).map(|placement| {
+                let endpoint = if options.expand_cross_edges {
+                    format!("file:{file}")
+                } else {
+                    visible_endpoint(file, placement, &expanded_set)
+                };
+                (file.clone(), endpoint)
+            })
+        })
+        .collect();
+    let scc_attributions = container_graph.attributions(&file_graph, &container_of);
+    let coupling = container_graph.coupling_metrics();
+    let metrics = ArchMetrics {
+        ccd: usize::try_from(coupling.ccd).unwrap_or(usize::MAX),
+        acd: coupling.acd,
+        nccd: coupling.nccd,
+    };
 
     for node in nodes.iter_mut().chain(isolated_groups.iter_mut()) {
         let has_topology_edge = topology_adjacency
@@ -441,7 +693,9 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         } else {
             &topology
         };
-        node.scc_id = source.component(&node.id);
+        if node.scc_id.is_none() {
+            node.scc_id = source.component(&node.id);
+        }
         node.topo_layer = source.layer(&node.id);
         node.has_cycle = source.has_cycle(&node.id);
     }
@@ -452,9 +706,15 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         *outdegree.entry(edge.src.as_str()).or_default() += 1;
         *indegree.entry(edge.dst.as_str()).or_default() += 1;
     }
-    for node in &mut nodes {
+    for node in nodes.iter_mut().chain(isolated_groups.iter_mut()) {
         node.in_degree = indegree.get(node.id.as_str()).copied().unwrap_or(0);
         node.out_degree = outdegree.get(node.id.as_str()).copied().unwrap_or(0);
+        let total = node.in_degree + node.out_degree;
+        node.instability = if total == 0 {
+            0.0
+        } else {
+            node.out_degree as f64 / total as f64
+        };
     }
 
     nodes.sort_by(|left, right| {
@@ -472,6 +732,17 @@ pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureVi
         isolated_groups,
         expanded_containers: actually_expanded,
         scope,
+        metrics,
+        scc_attributions,
+        mfas_edges,
+    }
+}
+
+fn ratio(part: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        part as f64 / total as f64
     }
 }
 
@@ -642,18 +913,23 @@ fn container_node(
     files: &[Node],
     symbol_counts: &OrderedMap<String, usize>,
     model: &TreeModel,
+    logical_label: Option<&str>,
 ) -> ArchNode {
     ArchNode {
         id: format!("group:{container}"),
-        label: label_of_group(container),
+        label: logical_label
+            .map(str::to_string)
+            .unwrap_or_else(|| label_of_group(container)),
         path: container.to_string(),
         kind: ArchNodeKind::Group,
+        unit_kind: PhysicalUnitKind::Package,
+        instability: 0.0,
         parent: None,
         expanded: false,
         file_count: files.len(),
         directory_count: model.dirs.len(),
         direct_child_count: model.root_dirs.len() + model.root_files.len(),
-        scope_path: if container == "(root)" {
+        scope_path: if container == "(root)" || logical_label.is_some() {
             String::new()
         } else {
             container.to_string()
@@ -691,6 +967,8 @@ fn directory_node(
             .to_string(),
         path: path.to_string(),
         kind: ArchNodeKind::Directory,
+        unit_kind: PhysicalUnitKind::Directory,
+        instability: 0.0,
         parent: Some(parent),
         expanded,
         file_count: entry.file_count,
@@ -720,6 +998,8 @@ fn file_node(
         label: file.label.clone(),
         path: file.file.clone(),
         kind: ArchNodeKind::File,
+        unit_kind: PhysicalUnitKind::File,
+        instability: 0.0,
         parent,
         expanded: false,
         file_count: 1,
@@ -789,7 +1069,9 @@ enum EndpointTarget<'a> {
 }
 
 fn parse_endpoint(endpoint: &str) -> EndpointTarget<'_> {
-    if let Some(group) = endpoint.strip_prefix("group:") {
+    if let Some(package) = endpoint.strip_prefix("pkg:") {
+        EndpointTarget::Group(package)
+    } else if let Some(group) = endpoint.strip_prefix("group:") {
         EndpointTarget::Group(group)
     } else if let Some(dir) = endpoint.strip_prefix("dir:") {
         EndpointTarget::Dir(dir)
@@ -817,42 +1099,197 @@ fn matches_endpoint(file_path: &str, target: EndpointTarget<'_>) -> bool {
     }
 }
 
-/// 查询两个分组之间精确的原始参与边，包含调用文件与行号。
-pub fn contributing_links(
-    graph: &Graph,
-    src_group: &str,
-    dst_group: &str,
-    limit: usize,
-) -> Vec<PathEdge> {
-    contributing_links_for_endpoints(
-        graph,
-        &format!("group:{src_group}"),
-        &format!("group:{dst_group}"),
-        limit,
-    )
+/// 按需证据查询选项。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContributingOptions {
+    pub filters: FilterOptions,
+    pub scope: Option<String>,
+    pub tree_mode: HierarchyTreeMode,
+    /// 非空时只展开这些原始边；仍要求端点匹配。
+    pub edge_ids: Vec<EdgeId>,
+    /// 全局调用点预算，1..=500。
+    pub limit: usize,
 }
 
-/// 查询两个显示端点之间的证据；支持 `group:` / `dir:` / `file:` 三种前缀。
-pub fn contributing_links_for_endpoints(
+impl Default for ContributingOptions {
+    fn default() -> Self {
+        Self {
+            filters: FilterOptions::default(),
+            scope: None,
+            tree_mode: HierarchyTreeMode::Physical,
+            edge_ids: Vec::new(),
+            limit: 100,
+        }
+    }
+}
+
+/// 一条可回到原图与源码行的调用点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributingCallSite {
+    pub edge_id: EdgeId,
+    pub src: String,
+    pub dst: String,
+    pub relation: Relation,
+    pub confidence: Confidence,
+    pub file: Option<String>,
+    pub line: u32,
+    pub scope: EdgeScope,
+    pub provenance: Provenance,
+}
+
+/// 一对跨界文件及其全部已选调用点。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributingFilePair {
+    pub src_file: String,
+    pub dst_file: String,
+    pub callsites: Vec<ContributingCallSite>,
+}
+
+/// 包对 → 文件对 → 调用点的中间层。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributingPackage {
+    pub id: String,
+    pub src_package: String,
+    pub dst_package: String,
+    pub file_pairs: Vec<ContributingFilePair>,
+}
+
+/// Package → FilePair → CallSite 无损证据树。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributingView {
+    pub src: String,
+    pub dst: String,
+    pub total: usize,
+    pub truncated: bool,
+    pub packages: Vec<ContributingPackage>,
+}
+
+/// 按端点、过滤器与原始边 ID 展开 Package → FilePair → CallSite 证据树。
+pub fn contributing_view(
     graph: &Graph,
     src: &str,
     dst: &str,
-    limit: usize,
-) -> Vec<PathEdge> {
+    options: &ContributingOptions,
+) -> ContributingView {
+    let canonical = canonical_graph(graph);
+    let graph = &canonical;
+    let scope = normalize_scope(options.scope.as_deref());
+    let scope_ref = scope.as_deref();
     let src_target = parse_endpoint(src);
     let dst_target = parse_endpoint(dst);
-    let mut links: Vec<PathEdge> = dependency_links(graph, &FilterOptions::default())
+    let selected: BTreeSet<EdgeId> = options.edge_ids.iter().copied().collect();
+    let arch_options = ArchOptions {
+        filters: options.filters.clone(),
+        tree_mode: options.tree_mode,
+        inline_samples: false,
+        ..ArchOptions::default()
+    };
+    let (logical, _) = logical_domains(graph, &arch_options);
+    let package_of = |file: &str| logical.get(file).cloned().unwrap_or_else(|| group_of(file));
+    let mut records: Vec<(String, String, String, ContributingCallSite)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for link in dependency_links(graph, &options.filters) {
+        if !selected.is_empty() && !selected.contains(&link.edge_id) {
+            continue;
+        }
+        if !file_in_scope(&link.src_file, scope_ref)
+            || !file_in_scope(&link.dst_file, scope_ref)
+            || !matches_tree_endpoint(&link.src_file, src_target, &logical)
+            || !matches_tree_endpoint(&link.dst_file, dst_target, &logical)
+        {
+            continue;
+        }
+        if !seen.insert((link.edge_id, link.src_file.clone(), link.dst_file.clone())) {
+            continue;
+        }
+        let Some(edge) = graph.edges().get(link.edge_id as usize) else {
+            continue;
+        };
+        let src_package = package_of(&link.src_file);
+        let dst_package = package_of(&link.dst_file);
+        let package = format!("{src_package} → {dst_package}");
+        let file_pair = format!("{} → {}", link.src_file, link.dst_file);
+        records.push((
+            package,
+            file_pair,
+            format!("{}:{}", link.src_file, link.dst_file),
+            ContributingCallSite {
+                edge_id: link.edge_id,
+                src: edge.src.clone(),
+                dst: edge.dst.clone(),
+                relation: edge.relation,
+                confidence: edge.confidence,
+                file: edge.file.clone(),
+                line: edge.line,
+                scope: edge.scope,
+                provenance: edge.provenance,
+            },
+        ));
+    }
+    records.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.3.edge_id.cmp(&right.3.edge_id))
+    });
+    let total = records.len();
+    let limit = options.limit.clamp(1, 500);
+    let truncated = total > limit;
+    records.truncate(limit);
+    let mut packages: BTreeMap<String, BTreeMap<String, Vec<ContributingCallSite>>> =
+        BTreeMap::new();
+    for (package, _, pair, callsite) in records {
+        packages
+            .entry(package)
+            .or_default()
+            .entry(pair)
+            .or_default()
+            .push(callsite);
+    }
+    let packages = packages
         .into_iter()
-        .filter(|link| {
-            matches_endpoint(&link.src_file, src_target)
-                && matches_endpoint(&link.dst_file, dst_target)
+        .map(|(id, pairs)| {
+            let (src_package, dst_package) = id.split_once(" → ").unwrap_or((id.as_str(), ""));
+            ContributingPackage {
+                id: id.clone(),
+                src_package: src_package.to_string(),
+                dst_package: dst_package.to_string(),
+                file_pairs: pairs
+                    .into_iter()
+                    .map(|(pair, callsites)| {
+                        let (src_file, dst_file) =
+                            pair.split_once(':').unwrap_or((pair.as_str(), ""));
+                        ContributingFilePair {
+                            src_file: src_file.to_string(),
+                            dst_file: dst_file.to_string(),
+                            callsites,
+                        }
+                    })
+                    .collect(),
+            }
         })
-        .map(|link| link.evidence)
         .collect();
-    links.sort_by(compare_evidence);
-    links.dedup();
-    links.truncate(limit.clamp(1, 500));
-    links
+    ContributingView {
+        src: src.to_string(),
+        dst: dst.to_string(),
+        total,
+        truncated,
+        packages,
+    }
+}
+
+fn matches_tree_endpoint(
+    file: &str,
+    target: EndpointTarget<'_>,
+    logical: &BTreeMap<String, String>,
+) -> bool {
+    match target {
+        EndpointTarget::Group(group) if group.starts_with("domain:") => {
+            logical.get(file).is_some_and(|domain| domain == group)
+        }
+        _ => matches_endpoint(file, target),
+    }
 }
 
 /// 纯模块声明边：父模块声明它的直接子模块或子文件（`mod x;`）。
@@ -966,10 +1403,11 @@ pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<De
     }
 
     let mut links = Vec::new();
-    for edge in graph
+    for (edge_index, edge) in graph
         .edges()
         .iter()
-        .filter(|edge| filters.allows_edge(edge))
+        .enumerate()
+        .filter(|(_, edge)| filters.allows_edge(edge))
     {
         let (Some(src_node), Some(dst_node)) = (graph.node(&edge.src), graph.node(&edge.dst))
         else {
@@ -988,6 +1426,7 @@ pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<De
                 links.push(DependencyLink {
                     src_file: src_file.clone(),
                     dst_file: dst_file.clone(),
+                    edge_id: u32::try_from(edge_index).unwrap_or(u32::MAX),
                     evidence: PathEdge::from_edge(edge),
                 });
             }
@@ -1033,4 +1472,105 @@ pub(crate) fn compare_evidence(left: &PathEdge, right: &PathEdge) -> std::cmp::O
         .then_with(|| left.file.cmp(&right.file))
         .then_with(|| left.line.cmp(&right.line))
         .then_with(|| left.confidence.cmp(&right.confidence))
+}
+
+#[cfg(test)]
+mod contributing_tests {
+    use super::*;
+    use crate::graph::Edge;
+
+    #[test]
+    fn slim_arch_edge_drills_down_to_lossless_file_pair_tree() {
+        let source = "crates/a/src/lib.rs";
+        let target = "crates/b/src/lib.rs";
+        let graph = Graph::from_parts(
+            vec![Node::file(source), Node::file(target)],
+            vec![Edge {
+                src: format!("file:{source}"),
+                dst: format!("file:{target}"),
+                relation: Relation::ManifestDep,
+                confidence: Confidence::Extracted,
+                file: Some(source.into()),
+                line: 7,
+                scope: EdgeScope::Production,
+                provenance: Provenance::ExactCompiler,
+            }],
+        );
+        let arch = architecture_view(
+            &graph,
+            &ArchOptions {
+                inline_samples: false,
+                ..ArchOptions::default()
+            },
+        );
+        let edge = arch.edges.first().expect("聚合边");
+        assert!(edge.sample_callsites.is_empty());
+        assert_eq!(edge.unique_file_pairs, 1);
+        assert_eq!(edge.channel_counts.manifest, 1);
+        assert_eq!(edge.max_provenance, Provenance::ExactCompiler);
+        let evidence = contributing_view(
+            &graph,
+            &edge.src,
+            &edge.dst,
+            &ContributingOptions {
+                edge_ids: edge.evidence_ids.clone(),
+                ..ContributingOptions::default()
+            },
+        );
+        assert_eq!(evidence.total, 1);
+        assert_eq!(evidence.packages.len(), 1);
+        let pair = evidence.packages[0].file_pairs.first().expect("文件对");
+        assert_eq!(pair.src_file, source);
+        assert_eq!(pair.dst_file, target);
+        let call = pair.callsites.first().expect("调用点");
+        assert_eq!(call.file.as_deref(), Some(source));
+        assert_eq!(call.line, 7);
+        assert_eq!(call.scope, EdgeScope::Production);
+        assert_eq!(call.provenance, Provenance::ExactCompiler);
+        assert_eq!(call.relation, Relation::ManifestDep);
+    }
+
+    #[test]
+    fn arch_view_distinguishes_container_tangle_from_true_file_cycle() {
+        let files = ["main/index.js", "utl/helper.js", "main/utl.js"];
+        let edge = |src: &str, dst: &str| Edge {
+            src: format!("file:{src}"),
+            dst: format!("file:{dst}"),
+            relation: Relation::Imports,
+            confidence: Confidence::Extracted,
+            file: Some(src.into()),
+            line: 1,
+            scope: EdgeScope::Production,
+            provenance: Provenance::StaticNormalized,
+        };
+        let graph = Graph::from_parts(
+            files.iter().map(|file| Node::file(file)).collect(),
+            vec![
+                edge("main/index.js", "utl/helper.js"),
+                edge("utl/helper.js", "main/utl.js"),
+            ],
+        );
+        let view = architecture_view(&graph, &ArchOptions::default());
+        assert_eq!(view.scc_attributions.len(), 1);
+        assert!(matches!(
+            view.scc_attributions[0].cause,
+            crate::view::cycles::CycleCause::ContainerTangle { .. }
+        ));
+        assert_eq!(view.mfas_edges.len(), 1);
+        assert!(view.edges.iter().any(|edge| edge.mfas_break_recommended));
+
+        let graph = Graph::from_parts(
+            files.iter().map(|file| Node::file(file)).collect(),
+            vec![
+                edge("main/index.js", "utl/helper.js"),
+                edge("utl/helper.js", "main/utl.js"),
+                edge("utl/helper.js", "main/index.js"),
+            ],
+        );
+        let view = architecture_view(&graph, &ArchOptions::default());
+        assert!(matches!(
+            view.scc_attributions[0].cause,
+            crate::view::cycles::CycleCause::TrueFileCycle { .. }
+        ));
+    }
 }

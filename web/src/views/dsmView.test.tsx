@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { DsmItem } from "../api/types";
+import type { DsmCell, DsmItem } from "../api/types";
 import { dsmParams } from "../api/params";
 import { defaultRecipe } from "../state/recipe";
+import { dsmCellEndpoints, mirrorDsmCells } from "./dsmCanvas";
 import {
   DSM_LIMITS,
   autoCellForCount,
@@ -12,11 +13,13 @@ import {
   cycleLabel,
   scopeTrail,
   withDsmGranularity,
+  withDsmIndirect,
   withDsmLimit,
   withDsmScope,
+  withDsmSequencing,
 } from "./dsmDrill";
 
-describe("DSM 工具栏：全量默认值与三档粒度", () => {
+describe("DSM 工具栏：全量默认值与四档粒度", () => {
   it("默认就是「全部（不截断）」，请求里如实发出 limit=0", () => {
     const recipe = defaultRecipe();
     expect(recipe.dsmLimit).toBe(0);
@@ -131,5 +134,86 @@ describe("「下一循环」的计数口径", () => {
     expect(cycleLabel(0, 3)).toBe("(1/3)");
     expect(cycleLabel(2, 3)).toBe("(3/3)");
     expect(cycleLabel(0, 0)).toBe("");
+  });
+});
+
+describe("DSM 工具栏：排序（Lattix / AEAP / ALAP）与 Direct / Indirect", () => {
+  it("默认是 Lattix 分区 + Direct，直接进入请求参数", () => {
+    const recipe = defaultRecipe();
+    expect(recipe.dsmSequencing).toBe("component_partition");
+    expect(recipe.dsmIndirect).toBe(false);
+    expect(dsmParams(recipe)).toMatchObject({ sequencing: "component_partition", indirect: false });
+  });
+
+  it("切换排序后写进配方与请求，非法值回落 Lattix", () => {
+    const aeap = withDsmSequencing(defaultRecipe(), "aeap_banding");
+    expect(aeap.dsmSequencing).toBe("aeap_banding");
+    expect(dsmParams(aeap).sequencing).toBe("aeap_banding");
+    const alap = withDsmSequencing(aeap, "alap_banding");
+    expect(alap.dsmSequencing).toBe("alap_banding");
+    expect(withDsmSequencing(alap, "bogus" as never).dsmSequencing).toBe("component_partition");
+  });
+
+  it("Indirect 开关往返，并保留其它 DSM 口径", () => {
+    const recipe = withDsmIndirect(withDsmGranularity(defaultRecipe(), "file"), true);
+    expect(recipe.dsmIndirect).toBe(true);
+    expect(recipe.dsmGranularity).toBe("file");
+    expect(dsmParams(recipe)).toMatchObject({ granularity: "file", indirect: true });
+    expect(withDsmIndirect(recipe, false).dsmIndirect).toBe(false);
+  });
+
+  it("粒度新增 package（清单包），非法值仍回落分组", () => {
+    expect(withDsmGranularity(defaultRecipe(), "package").dsmGranularity).toBe("package");
+    expect(dsmParams(withDsmGranularity(defaultRecipe(), "package")).granularity).toBe("package");
+    expect(withDsmGranularity(defaultRecipe(), "module").dsmGranularity).toBe("group");
+  });
+});
+
+describe("DSM 交互方向：蓝色镜像格的证据端点是 A→B", () => {
+  const item = (path: string, index: number): DsmItem => ({
+    id: `file:${path}`,
+    label: path,
+    path,
+    kind: "file",
+    file_count: 1,
+    symbol_count: 1,
+    loc: 1,
+    scc_id: null,
+    topo_layer: index,
+    is_cycle: false,
+  });
+  /** 核心给的单向直接格：web/src/api.ts → crates/core/src/store.rs。 */
+  const directCell: DsmCell = {
+    row: 0,
+    column: 1,
+    count: 2,
+    is_cycle: false,
+    in_upper_triangle: true,
+    sample_callsites: [],
+    uses_direction: "row_uses_col",
+    mfas_recommended: false,
+    unique_file_pairs: 2,
+    max_provenance: "static_normalized",
+    evidence_ids: [41, 42],
+  };
+
+  it("绿格与蓝色镜像格都解析成 contributing(api, store)，并复用同一批证据 ID", () => {
+    const items = [item("web/src/api.ts", 0), item("crates/core/src/store.rs", 1)];
+    const cells = mirrorDsmCells([directCell], items.length);
+    const mirror = cells.find((cell) => cell.row === 1 && cell.column === 0)!;
+    expect(mirror.uses_direction).toBe("col_uses_row");
+
+    const green = dsmCellEndpoints({ row: 0, col: 1 }, directCell);
+    const blue = dsmCellEndpoints({ row: 1, col: 0 }, mirror);
+    expect(blue).toEqual(green);
+    // 端点 → 项 ID：使用方在前、被使用方在后，正是 `client.contributing(id, id)` 的入参顺序。
+    expect([items[blue.src]!.id, items[blue.dst]!.id]).toEqual([items[0]!.id, items[1]!.id]);
+    expect([items[blue.src]!.path, items[blue.dst]!.path]).toEqual([
+      "web/src/api.ts",
+      "crates/core/src/store.rs",
+    ]);
+    // 镜像格的证据直接复用原格，不会为空也不会翻成另一批。
+    expect(mirror.evidence_ids).toEqual(directCell.evidence_ids);
+    expect(mirror.count).toBe(directCell.count);
   });
 });

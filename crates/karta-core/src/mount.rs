@@ -583,6 +583,8 @@ mod tests {
                 endpoint(endpoint_id, path, line),
             ],
             edges: vec![crate::graph::Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: endpoint_id.to_string(),
                 dst: owner.clone(),
                 relation: crate::graph::Relation::HandledBy,

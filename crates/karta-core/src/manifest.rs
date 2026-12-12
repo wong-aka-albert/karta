@@ -13,7 +13,7 @@ use crate::graph::Graph;
 use crate::store::{display_path, now_ms};
 
 /// 解析器语义版本；抽取规则变化时递增。
-pub const EXTRACTOR_VERSION: u32 = 10;
+pub const EXTRACTOR_VERSION: u32 = 12;
 
 /// 单文件戳：增量判断与真实 LOC 的最小持久化单元。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +104,11 @@ pub struct IndexManifest {
     pub generated_at_ms: u64,
     /// 文件戳。
     pub files: BTreeMap<String, FileStamp>,
+    /// 工程清单文件戳（Cargo.toml / package.json / tsconfig.json / go.mod / compile_commands.json 等）。
+    ///
+    /// 用于 `detect_stale` 感知清单变更，并在增量构建时决定是否必须失效缓存重算跨文件模块解析与包层级。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manifests: BTreeMap<String, FileStamp>,
     /// 链接摘要。
     #[serde(default)]
     pub link: LinkSummary,
@@ -153,6 +158,7 @@ impl IndexManifest {
             root: display_path(root),
             generated_at_ms: 0,
             files: BTreeMap::new(),
+            manifests: BTreeMap::new(),
             link: LinkSummary::default(),
             stats: IndexStats::default(),
             coverage: BTreeMap::new(),

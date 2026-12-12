@@ -1,14 +1,16 @@
 /**
- * 大类锚定浮层：列出该组 3 个子视图，绝不占用文档流高度。
+ * 工作台锚定浮层：列出该工作台下的形态，绝不占用文档流高度。
  *
  * 本文件包含:
- * - [`CategoryMenu`] —`role="menu"` 的浮动面板，挂在 44px 顶栏某个大类下方;
+ * - [`CategoryMenu`] —`role="menu"` 的浮动面板，挂在 44px 顶栏某个工作台下方;
  * - [`NAV_MENU_WIDTH`] —浮层宽度常量，与 `TopBar` 的视口裁剪计算共用同一数值。
  *
  * 约束:
+ * - 形态数量由 [`viewsOfCategory`] 决定（依赖全景 7 个、业务领域 3 个、流程 1 个），
+ *   浮层不假设固定条数，后续新增形态不需要改这里;
  * - 定位由 `TopBar` 用 `position: fixed` 的 `top/left` 传入，因此浮层不会撑开布局;
  * - 键盘语义全部来自 [`menuKeyCommand`] 纯函数：Escape/Tab 关闭，↑↓←→/Home/End 组内循环;
- * - 打开时焦点落在当前子视图上，关闭后焦点由 `TopBar` 还给 chevron 触发按钮。
+ * - 打开时焦点落在当前形态上，关闭后焦点由 `TopBar` 还给 chevron 触发按钮。
  */
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -72,7 +74,7 @@ export function CategoryMenu({
       className="nav-menu"
       id={navMenuId(category)}
       role="menu"
-      aria-label={`${categoryLabel(category)}子视图`}
+      aria-label={`${categoryLabel(category)}形态`}
       style={style}
       onKeyDown={(event) => {
         const command = menuKeyCommand(event.key, focusIndex, views.length);

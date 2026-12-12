@@ -1,7 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientFromLocation } from "./api/client";
 import { archParams } from "./api/params";
-import type { ArchNode, DataClient, SymbolHit, ViewFilters, ViewKind } from "./api/types";
+import type {
+  ArchEdge,
+  ArchNode,
+  ContributingView,
+  DataClient,
+  SymbolHit,
+  ViewFilters,
+  ViewKind,
+} from "./api/types";
 import { AuditPanel } from "./components/AuditPanel";
 import { BlastPanel } from "./components/BlastPanel";
 import { LeftSidebar } from "./components/LeftSidebar";
@@ -18,7 +26,7 @@ import {
   targetViewForCategory,
   type ViewCategory,
 } from "./state/navCategories";
-import { defaultRecipe, migrateLegacyRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
+import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
 import { ArchView, inspectorFromArch, type PendingExpansion } from "./views/ArchView";
 import { pickAutoExpandGroup } from "./views/archAutoExpand";
@@ -30,13 +38,8 @@ import { assessExpansion, collapseWithDescendants } from "./views/expansion";
 import { commonDirectory } from "./views/dsmDrill";
 import { initialImpactTargets } from "./views/overlayStyle";
 
-const RECIPE_STORAGE_KEY = "karta.view-recipe.v2";
-/**
- * 改名前的旧键只用于一次性迁移：读出来升级后写回 v2 并删掉。
- * 这里刻意保留改名前的前缀字面量，否则老浏览器里的配方再也读不到。
- */
-const LEGACY_RECIPE_STORAGE_KEY = "codegraph.view-recipe.v1";
-const THEME_STORAGE_KEY = "karta.theme.v2";
+const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
+const THEME_STORAGE_KEY = "karta.theme.v1";
 
 const FlowView = lazy(() => import("./views/FlowView").then((module) => ({ default: module.FlowView })));
 const DomainView = lazy(() => import("./views/DomainView").then((module) => ({ default: module.DomainView })));
@@ -54,15 +57,6 @@ function loadInitialRecipe(): ViewRecipe {
   try {
     const stored = window.localStorage.getItem(RECIPE_STORAGE_KEY);
     if (stored) return parseRecipe(stored);
-    // v1 → v2 一次性迁移：旧配方若仍是「7 条源码关系」的默认集，补上跨边界关系，
-    // 否则老用户刷新后看不到 HTTP/表连线（P1-4 闭环的最后一段）。
-    const legacy = window.localStorage.getItem(LEGACY_RECIPE_STORAGE_KEY);
-    if (legacy) {
-      const migrated = migrateLegacyRecipe(parseRecipe(legacy));
-      window.localStorage.setItem(RECIPE_STORAGE_KEY, serializeRecipe(migrated));
-      window.localStorage.removeItem(LEGACY_RECIPE_STORAGE_KEY);
-      return migrated;
-    }
   } catch {
     // 隐私模式禁用存储时，URL 仍提供完整恢复能力。
   }
@@ -79,6 +73,11 @@ function loadInitialTheme(): "dark" | "light" {
     // ignore
   }
   return "light";
+}
+
+/** 证据请求失败时的空证据树：右栏仍给出明确的失败文案，而不是假装没有依赖。 */
+function emptyContributing(src: string, dst: string): ContributingView {
+  return { src, dst, total: 0, truncated: false, links: [], packages: [] };
 }
 
 export default function App() {
@@ -126,7 +125,7 @@ function Workbench({ client }: { client: DataClient }) {
   useEffect(() => {
     setBusinessEmpty(false);
   }, [recipe.view]);
-  /** 大类最近访问视图；localStorage 不可用时仅内存记忆。 */
+  /** 工作台最近访问形态；localStorage 不可用时仅内存记忆。 */
   const [categoryMemory] = useState(() => createCategoryMemory(browserCategoryStorage()));
 
   useEffect(() => {
@@ -137,7 +136,7 @@ function Workbench({ client }: { client: DataClient }) {
     }
   }, [theme]);
 
-  // 大类「最近访问视图」记忆：只观察扁平 v= 值，不改 URL 语义。
+  // 工作台「最近访问形态」记忆：只观察扁平 v= 值，不改 URL 语义。
   useEffect(() => {
     categoryMemory.remember(recipe.view);
   }, [categoryMemory, recipe.view]);
@@ -234,6 +233,7 @@ function Workbench({ client }: { client: DataClient }) {
     }
     commit({ ...recipe, view });
   };
+  /** 顶栏工作台只切换「形态」：`v=` 保存的始终是子形态 ID，不写工作台 ID。 */
   const chooseCategory = (category: ViewCategory) => {
     chooseView(targetViewForCategory(category, recipe.view, categoryMemory));
   };
@@ -254,22 +254,35 @@ function Workbench({ client }: { client: DataClient }) {
       : null);
     openInspector();
   };
-  const chooseArchEdge = (
-    src: string,
-    dst: string,
-    title: string,
-    samples: import("./api/types").PathEdge[],
-  ) => {
-    chooseEdge(title, samples);
-    void client.contributing(src, dst, 500).then((result) => {
-      setInspector({ type: "edge", title, links: result.links });
-      const evidence = result.links.find((link) => link.file);
-      if (evidence?.file) {
-        setSourceRequest({ file: evidence.file, line: evidence.line });
-      }
+  /**
+   * v1 证据树落点：右栏展示 Package → FilePair → file:line。
+   *
+   * 源码预览取第一条可定位调用点，点击树里任意一行仍会走 `onSource` 重新打开。
+   */
+  const chooseEvidence = (title: string, view: ContributingView) => {
+    setInspector({ type: "evidence", title, view });
+    const first = view.packages
+      .flatMap((pkg) => pkg.file_pairs)
+      .flatMap((pair) => pair.callsites)
+      .find((site) => typeof site.file === "string" && site.file !== "");
+    setSourceRequest(first?.file ? { file: first.file, line: first.line } : null);
+    openInspector();
+  };
+  const chooseArchEdge = (edge: ArchEdge) => {
+    const title = `聚合依赖 · ${edge.src} → ${edge.dst}`;
+    const scope = recipe.archScope;
+    void client.contributing(edge.src, edge.dst, {
+      limit: 300,
+      scope,
+      tree_mode: recipe.archTreeMode,
+      edge_ids: edge.evidence_ids ?? [],
+      filters: recipe.filters,
+    }).then((view) => {
+      chooseEvidence(title, view);
     }).catch((reason: unknown) => {
       const detail = reason instanceof Error ? reason.message : String(reason);
-      setInspector({ type: "edge", title: `${title} · 明细加载失败: ${detail}`, links: samples });
+      setInspector({ type: "evidence", title: `${title} · 证据加载失败: ${detail}`, view: emptyContributing(edge.src, edge.dst) });
+      openInspector();
     });
   };
   /**
@@ -367,7 +380,7 @@ function Workbench({ client }: { client: DataClient }) {
       && recipe.view !== "reflexion"
       && recipe.view !== "events"
     ) {
-      // 旧 7 视图语义保持不变：非 flow/domain 的搜索命中仍进入蝴蝶流。
+      // 依赖全景里的搜索命中进入蝴蝶流；领域/契约/数据/聚类/事件各有自己的落点。
       commit({ ...recipe, view: "butterfly", focus: hit.id });
     }
   };
@@ -555,6 +568,8 @@ function Workbench({ client }: { client: DataClient }) {
                 data={architecture.data}
                 loading={architecture.loading}
                 error={architecture.error}
+                recipe={recipe}
+                onRecipe={commit}
                 scope={recipe.archScope}
                 pendingExpansion={pendingExpansion}
                 audit={audit.data}
@@ -673,7 +688,11 @@ function Workbench({ client }: { client: DataClient }) {
                 onRecipe={commit}
                 audit={audit.data}
                 impact={impact.data}
-                onEdge={chooseEdge}
+                onEvidence={chooseEvidence}
+                onSource={(file, line) => {
+                  setSourceRequest({ file, line });
+                  openInspector();
+                }}
                 onOpenInArch={(paths) => {
                   // 直接切到两条耦合路径的最深共同目录：逐级展开下，
                   // 「展开若干祖先」既啰嗦又可能被预算拦住，聚焦目录一定找得到节点。

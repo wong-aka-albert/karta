@@ -14,6 +14,18 @@ export function scopeSegments(scope: string | null): string[] {
   return scope.split("/").filter(Boolean);
 }
 
+/**
+ * 活跃节点软预算：超过后在画布内提示并给一键 DSM，绝不偷偷裁节点。
+ *
+ * 500 是「ELK 分层 + 标签仍可读」的经验上限；展开动作的预算另见 `SOFT_NODE_BUDGET`，
+ * 这里管的是单次渲染规模。
+ */
+export const ARCH_ACTIVE_NODE_BUDGET = 500;
+
+export function overActiveNodeBudget(activeNodes: number): boolean {
+  return activeNodes > ARCH_ACTIVE_NODE_BUDGET;
+}
+
 interface BreadcrumbProps {
   scope: string | null;
   onEnterScope(path: string | null): void;

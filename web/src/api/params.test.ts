@@ -30,10 +30,12 @@ describe("DataClient 参数投影", () => {
       reduce: true,
       expand_cross: true,
       scope: "src",
+      tree_mode: "physical",
+      inline_samples: false,
     });
   });
 
-  it("DSM 参数透传粒度、作用域与「全部不截断」的 limit=0", () => {
+  it("DSM 参数透传粒度、作用域、排序与「全部不截断」的 limit=0", () => {
     const recipe = defaultRecipe();
     expect(dsmParams(recipe)).toEqual({
       hide_tests: false,
@@ -42,12 +44,14 @@ describe("DataClient 参数投影", () => {
       granularity: "group",
       scope: null,
       limit: 0,
+      sequencing: "component_partition",
+      indirect: false,
     });
-    recipe.dsmGranularity = "directory";
+    recipe.dsmGranularity = "package";
     recipe.dsmScope = "src/api";
     recipe.dsmLimit = 500;
     expect(dsmParams(recipe)).toMatchObject({
-      granularity: "directory",
+      granularity: "package",
       scope: "src/api",
       limit: 500,
     });

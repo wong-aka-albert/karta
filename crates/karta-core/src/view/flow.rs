@@ -727,6 +727,8 @@ mod tests {
             .map(|node| node.file.clone())
             .unwrap_or_default();
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             dst: dst.to_string(),
             relation: Relation::Calls,

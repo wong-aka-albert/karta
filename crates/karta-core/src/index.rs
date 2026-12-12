@@ -36,16 +36,37 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::error::{KartaError, Result};
 use crate::extract::{
     ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ExtractorRegistry, FileFragment,
-    Language, Mount, SourceFile, UnresolvedRef, merge_fragment,
+    Language, ManifestFileKind, ModuleResolution, Mount, SourceFile, UNRESOLVED_ENDPOINT_SIGNATURE,
+    UnresolvedRef, merge_fragment,
 };
-use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
+use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Provenance, Relation};
+use crate::hierarchy::{HierarchyModel, ManifestModel};
 use crate::link::link_into_detailed;
-use crate::store::{GraphFile, display_path};
+use crate::store::{GraphFile, SCHEMA_VERSION, display_path};
 
 pub use crate::manifest::{
     EXTRACTOR_VERSION, FileStamp, IndexManifest, IndexState, IndexStats, IndexStatus,
     LanguageCoverage, LinkSummary, StaleReport,
 };
+
+/// 宿主提供的静态清单解析器；核心只消费其纯数据输出，不反向依赖制品 crate。
+pub trait ManifestProvider: Send + Sync {
+    /// 稳定名称，参与增量缓存口径。
+    fn name(&self) -> &'static str;
+    /// 读取本轮扫描出的白名单清单并返回内部包与依赖。
+    fn load(&self, root: &Path, manifests: &[PathBuf]) -> Result<ManifestModel>;
+
+    /// 在索引期解析 TS/Go/C++ 等原始模块说明符；默认不处理。
+    fn resolve_modules(
+        &self,
+        _root: &Path,
+        _manifests: &[PathBuf],
+        _source_files: &[PathBuf],
+        _imports: &[UnresolvedRef],
+    ) -> Result<Vec<ModuleResolution>> {
+        Ok(Vec::new())
+    }
+}
 
 /// 索引选项。
 #[derive(Debug, Clone)]
@@ -212,6 +233,8 @@ pub struct IndexResult {
 pub struct ScanOutcome {
     /// 命中的代码文件(排序稳定)。
     pub files: Vec<PathBuf>,
+    /// 单独发现的工程清单，不进入通用代码/JSON 制品解析管线。
+    pub manifests: Vec<PathBuf>,
     /// 被跳过的文件/目录及原因。
     pub skipped: Vec<String>,
     /// 按排除规则整目录剪掉的目录(排序稳定,以 `/` 结尾)。
@@ -349,9 +372,11 @@ pub fn scan_files(root: &Path, options: &IndexOptions) -> Result<ScanOutcome> {
             outcome.excluded_files += 1;
             continue;
         }
+        // 清单与代码/制品是三条独立发现通道，通用 JSON 白名单绝不互相放开。
+        let is_manifest = ManifestFileKind::from_path(&relative).is_some();
         // 制品文件(.sql/.proto/.prisma/OpenAPI JSON)是独立发现类,由
         // `ArtifactExtractor` 处理;普通代码仍按语言过滤。
-        if !is_indexable(&relative, &options.languages) {
+        if !is_manifest && !is_indexable(&relative, &options.languages) {
             continue;
         }
         let metadata = match entry.metadata() {
@@ -370,11 +395,15 @@ pub fn scan_files(root: &Path, options: &IndexOptions) -> Result<ScanOutcome> {
             ));
             continue;
         }
-        if outcome.files.len() >= options.max_files {
+        if !is_manifest && outcome.files.len() >= options.max_files {
             outcome.truncated = true;
             break;
         }
-        outcome.files.push(path.to_path_buf());
+        if is_manifest {
+            outcome.manifests.push(path.to_path_buf());
+        } else {
+            outcome.files.push(path.to_path_buf());
+        }
     }
     let mut pruned: Vec<String> = pruned_dirs
         .lock()
@@ -444,6 +473,11 @@ pub fn scan_files(root: &Path, options: &IndexOptions) -> Result<ScanOutcome> {
         let right = relative_path(&root, right).unwrap_or_default();
         left.cmp(&right)
     });
+    outcome.manifests.sort_by(|left, right| {
+        let left = relative_path(&root, left).unwrap_or_default();
+        let right = relative_path(&root, right).unwrap_or_default();
+        left.cmp(&right)
+    });
     Ok(outcome)
 }
 
@@ -491,6 +525,8 @@ pub fn build_index_with_artifacts(
 /// 复用条件(任一不满足就全量重建,不做半信半疑的增量):
 /// - 清单的 `extractor`(语言集)、`extractor_version`、`root` 与本次一致;
 /// - 图文件 `root` 与本次一致;
+/// - 工程清单(`Cargo.toml`/`package.json`/`tsconfig.json`/`go.mod`/`compile_commands.json` 等)
+///   没有新增、删除或内容变更(允许仅 `mtime` 抖动);
 /// - 单文件 `size`+`mtime` 未变,或 `size` 未变且内容戳一致(mtime 抖动)。
 ///
 /// 未变文件的节点/边/未解析引用直接复用;变了或新出现的文件重新解析。**链接阶段
@@ -519,11 +555,28 @@ pub fn build_index_cached_with_artifacts(
     artifacts: &ArtifactRegistry,
     cache: &IndexCache,
 ) -> Result<IndexResult> {
+    build_index_cached_with_artifacts_and_manifests(root, options, registry, artifacts, None, cache)
+}
+
+/// 构建索引，并通过宿主注入的静态清单提供器装配包层级与 `ManifestDep`。
+pub fn build_index_cached_with_artifacts_and_manifests(
+    root: &Path,
+    options: &IndexOptions,
+    registry: &ExtractorRegistry,
+    artifacts: &ArtifactRegistry,
+    manifest_provider: Option<&dyn ManifestProvider>,
+    cache: &IndexCache,
+) -> Result<IndexResult> {
     let root = fs::canonicalize(root).map_err(|error| KartaError::Index {
         path: root.to_path_buf(),
         message: format!("无法解析工作区根: {error}"),
     })?;
     let scan = scan_files(&root, options)?;
+    let mut manifest_model = match manifest_provider {
+        Some(provider) => provider.load(&root, &scan.manifests)?,
+        None => ManifestModel::default(),
+    };
+    manifest_model.normalize();
     // 增量口径:语言解析器 + 制品解析器名字一起进清单,任一变化都强制全量重建。
     // 没有制品解析器时字符串与旧版本完全一致,旧缓存仍可复用。
     let mut extractor_names: Vec<String> = registry
@@ -537,12 +590,25 @@ pub fn build_index_cached_with_artifacts(
             .iter()
             .map(|name| format!("artifact:{name}")),
     );
+    if let Some(provider) = manifest_provider {
+        extractor_names.push(format!("manifest:{}", provider.name()));
+    }
     let extractor_names = if extractor_names.is_empty() {
         "none".to_string()
     } else {
         extractor_names.join(",")
     };
     let mut manifest = IndexManifest::new(&root, extractor_names.clone());
+    let (manifest_stamps, manifests_unchanged, manifest_stamp_warnings) = collect_manifest_stamps(
+        &root,
+        &scan.manifests,
+        cache.manifest.as_ref().map(|old| &old.manifests),
+    )?;
+    manifest.manifests = manifest_stamps;
+    manifest.warnings.extend(manifest_stamp_warnings);
+    manifest
+        .warnings
+        .extend(manifest_model.warnings.iter().cloned());
     manifest.warnings.extend(cache.warnings.iter().cloned());
     manifest.warnings.extend(scan.skipped.iter().cloned());
     manifest.pruned_dirs = scan.pruned_dirs.clone();
@@ -578,16 +644,16 @@ pub fn build_index_cached_with_artifacts(
             .push(format!("文件数超过上限 {},索引已截断", options.max_files));
     }
 
-    // 旧状态只有在口径完全一致时才可复用。
-    let reuse = cache.manifest.as_ref().is_some_and(|old| {
-        old.extractor == extractor_names
-            && old.extractor_version == EXTRACTOR_VERSION
-            && old.root == manifest.root
-            && cache
-                .graph
-                .as_ref()
-                .is_some_and(|graph| graph.root == manifest.root)
-    });
+    // 旧状态只有在口径、schema 与工程清单内容均完全一致时才可复用。
+    let reuse = manifests_unchanged
+        && cache.manifest.as_ref().is_some_and(|old| {
+            old.extractor == extractor_names
+                && old.extractor_version == EXTRACTOR_VERSION
+                && old.root == manifest.root
+                && cache.graph.as_ref().is_some_and(|graph| {
+                    graph.root == manifest.root && graph.schema == SCHEMA_VERSION
+                })
+        });
     let old_graph = cache.graph.as_ref().filter(|_| reuse);
     let old_stamps = cache
         .manifest
@@ -599,6 +665,10 @@ pub fn build_index_cached_with_artifacts(
     let mut files: Vec<String> = Vec::new();
     for path in &scan.files {
         files.push(relative_path(&root, path)?);
+    }
+    let mut manifest_files = Vec::new();
+    for path in &scan.manifests {
+        manifest_files.push(relative_path(&root, path)?);
     }
     let processed = process_files(
         &scan.files,
@@ -703,6 +773,11 @@ pub fn build_index_cached_with_artifacts(
             .or_else(|| Language::code_tag(relative));
         graph.add_node(Node::file_with_meta(relative, lines, language));
     }
+    if manifest_provider.is_some() {
+        for relative in &manifest_files {
+            graph.add_node(Node::file(relative));
+        }
+    }
     // 路由挂载 → 端点前缀。必须在**合并之前**逐文件重写分片:
     // 两个 router 各自注册 `/posts` 时 ID 相同,合并后就只剩一个节点,
     // `/api/posts` 与 `/apis/console/posts` 再也分不开。
@@ -741,9 +816,19 @@ pub fn build_index_cached_with_artifacts(
 
     if let Some(old_graph) = old_graph {
         for node in &old_graph.nodes {
-            if node.kind != NodeKind::File && reused.contains(&node.file) {
-                graph.add_node(node.clone());
+            if node.kind == NodeKind::File || !reused.contains(&node.file) {
+                continue;
             }
+            // HTTP 占位是上一轮链接的派生物,不是文件抽取事实。路由定义可能已在别的
+            // 文件里出现,必须让本轮全仓 Trie 重新判断;直接复用会让旧字面量占位永久
+            // 抢占新参数路由,并留下一个假的契约漂移节点。
+            if node.kind == NodeKind::ApiEndpoint
+                && node.id.starts_with("endpoint:http:")
+                && node.signature.as_deref() == Some(UNRESOLVED_ENDPOINT_SIGNATURE)
+            {
+                continue;
+            }
+            graph.add_node(node.clone());
         }
     }
     for (relative, fragment) in &fragments {
@@ -757,18 +842,22 @@ pub fn build_index_cached_with_artifacts(
     }
 
     // 包导入要按目录找文件:预建一次索引,否则每条导入都扫全图节点(大仓上是平方级)。
+    // 工作区根目录用空串作键(包节点 `dir:.`),只有直接放在根下的文件属于它。
     let mut directory_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for relative in &files {
-        let mut current = relative.rsplit_once('/').map(|(dir, _)| dir.to_string());
-        while let Some(directory) = current {
-            if directory.is_empty() {
-                break;
-            }
+        let mut directory = relative.rsplit_once('/').map(|(dir, _)| dir);
+        while let Some(current) = directory {
             directory_files
-                .entry(directory.clone())
+                .entry(current.to_string())
                 .or_default()
                 .push(format!("file:{relative}"));
-            current = directory.rsplit_once('/').map(|(dir, _)| dir.to_string());
+            directory = current.rsplit_once('/').map(|(dir, _)| dir);
+        }
+        if !relative.contains('/') {
+            directory_files
+                .entry(String::new())
+                .or_default()
+                .push(format!("file:{relative}"));
         }
     }
     for candidates in directory_files.values_mut() {
@@ -779,6 +868,13 @@ pub fn build_index_cached_with_artifacts(
     let mut pruned_edges = 0usize;
     if let Some(old_graph) = old_graph {
         for edge in &old_graph.edges {
+            // 清单依赖与索引期编译数据库解析出的 Imports 边每次按当前清单重建，避免修改/删除清单后留下陈旧边。
+            if edge.relation == Relation::ManifestDep
+                || (edge.relation == Relation::Imports
+                    && edge.provenance == Provenance::ExactCompiler)
+            {
+                continue;
+            }
             // 只复用解析器产出的确定事实;`INFERRED` 边每次都由链接阶段重算,
             // 否则新增同名符号后旧边会赖在图里。
             if edge.confidence != Confidence::Extracted {
@@ -825,8 +921,37 @@ pub fn build_index_cached_with_artifacts(
     for (_, fragment) in &fragments {
         references.extend(fragment.unresolved.iter().cloned());
     }
-    let outcome = link_into_detailed(&mut graph, &references);
+    if let Some(provider) = manifest_provider {
+        pruned_edges += resolve_module_imports(
+            ModuleResolveContext {
+                provider,
+                root: &root,
+                manifests: &scan.manifests,
+                source_files: &scan.files,
+            },
+            &references,
+            &mut graph,
+            &directory_files,
+            &mut manifest.warnings,
+        );
+    }
+    // Imports 引用承载原始模块说明符，只走索引期解析器，不能按符号名猜。
+    let link_references: Vec<UnresolvedRef> = references
+        .iter()
+        .filter(|reference| reference.relation != Relation::Imports)
+        .cloned()
+        .collect();
+    let outcome = link_into_detailed(&mut graph, &link_references);
     let link_stats = outcome.stats;
+    if manifest_provider.is_some() {
+        apply_manifest_model(
+            &mut graph,
+            &manifest_model,
+            &manifest_files,
+            &mut manifest.warnings,
+        );
+    }
+    graph.set_hierarchy(HierarchyModel::assemble(&graph, &manifest_model).units);
     if mount_stats.rewritten > 0 || mount_stats.unknown > 0 {
         manifest.warnings.push(format!(
             "路由前缀:{} 个端点按挂载前缀重写(新增 {} 个、前缀不明 {} 个、目标未解析 {} 个)",
@@ -882,6 +1007,227 @@ pub fn build_index_cached_with_artifacts(
         unresolved: references,
         dropped: outcome.dropped,
     })
+}
+
+/// 模块解析所需的只读索引上下文。
+struct ModuleResolveContext<'a> {
+    provider: &'a dyn ManifestProvider,
+    root: &'a Path,
+    manifests: &'a [PathBuf],
+    source_files: &'a [PathBuf],
+}
+
+/// 解析原始模块说明符并在符号链接前补上直接文件导入，供后续候选收窄复用。
+fn resolve_module_imports(
+    context: ModuleResolveContext<'_>,
+    references: &[UnresolvedRef],
+    graph: &mut Graph,
+    directory_files: &BTreeMap<String, Vec<String>>,
+    warnings: &mut Vec<String>,
+) -> usize {
+    let imports: Vec<UnresolvedRef> = references
+        .iter()
+        .filter(|reference| reference.relation == Relation::Imports)
+        .cloned()
+        .collect();
+    if imports.is_empty() {
+        return 0;
+    }
+    let resolutions = match context.provider.resolve_modules(
+        context.root,
+        context.manifests,
+        context.source_files,
+        &imports,
+    ) {
+        Ok(resolutions) => resolutions,
+        Err(error) => {
+            warnings.push(format!("模块说明符索引期解析失败: {error}"));
+            return 0;
+        }
+    };
+    let mut pruned = 0usize;
+    let mut emitted = BTreeSet::new();
+    // 编译器已经给出精确 include 目标的源码位置:相对候选只作兜底,不能再平行计一条边。
+    let mut compiler_sites: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    for ModuleResolution {
+        importer,
+        specifier,
+        target,
+        provenance,
+    } in resolutions
+    {
+        if !safe_module_target(&target)
+            || !emitted.insert((importer.clone(), specifier.clone(), target.clone()))
+        {
+            continue;
+        }
+        for request in imports
+            .iter()
+            .filter(|request| request.src == importer && request.name == specifier)
+        {
+            let pruned_edge = add_edge_or_prune(
+                graph,
+                Edge {
+                    src: importer.clone(),
+                    dst: format!("file:{target}"),
+                    relation: Relation::Imports,
+                    confidence: Confidence::Extracted,
+                    file: Some(request.file.clone()),
+                    line: request.line,
+                    scope: request.scope,
+                    provenance,
+                },
+                directory_files,
+            );
+            pruned += pruned_edge;
+            if pruned_edge == 0 && provenance == Provenance::ExactCompiler {
+                compiler_sites
+                    .entry(request.src.clone())
+                    .or_default()
+                    .insert(request.line);
+            }
+        }
+    }
+    if !compiler_sites.is_empty() {
+        graph.retain_edges(|edge| {
+            edge.relation != Relation::Imports
+                || edge.provenance == Provenance::ExactCompiler
+                || !compiler_sites
+                    .get(&edge.src)
+                    .is_some_and(|lines| edge.file.is_some() && lines.contains(&edge.line))
+        });
+    }
+    pruned
+}
+
+/// 工作区根目录的规范目标 token(`karta_artifacts::module_resolver` 的目录型根形态)。
+///
+/// 目录型目标一律带尾 `/`,根目录没有前缀可写,所以单列 `./`:落到图上归一成稳定包节点
+/// `dir:.`,也只接受这**一个**精确形态(其它 `.`/`..` 路径一律拒绝)。
+const ROOT_DIRECTORY_TARGET: &str = "./";
+
+/// 目录型目标在 `directory_files` 里的键:工作区根目录(`./` 去掉尾 `/` 的 `.`)对应空串。
+fn directory_files_key(directory: &str) -> &str {
+    if matches!(directory, "." | ROOT_DIRECTORY_TARGET) {
+        ""
+    } else {
+        directory
+    }
+}
+
+fn safe_module_target(target: &str) -> bool {
+    // 工作区根目录:唯一的合法 `.` 形态,其余 `.`/`..` 段仍然一律拒绝。
+    if target == ROOT_DIRECTORY_TARGET {
+        return true;
+    }
+    !target.is_empty()
+        && !target.starts_with('/')
+        && !target.contains('\\')
+        && target
+            .split('/')
+            .all(|segment| segment.is_empty() || (segment != "." && segment != ".."))
+}
+
+/// 将内部包依赖落到可核实的入口文件，并把缺失入口作为非致命警告报告。
+fn apply_manifest_model(
+    graph: &mut Graph,
+    model: &ManifestModel,
+    manifest_files: &[String],
+    warnings: &mut Vec<String>,
+) {
+    let packages: BTreeMap<&str, &crate::hierarchy::PackageDescriptor> = model
+        .packages
+        .iter()
+        .map(|package| (package.id.as_str(), package))
+        .collect();
+    for dependency in &model.dependencies {
+        if dependency.src_package == dependency.dst_package {
+            continue;
+        }
+        let (Some(src_package), Some(dst_package)) = (
+            packages.get(dependency.src_package.as_str()),
+            packages.get(dependency.dst_package.as_str()),
+        ) else {
+            warnings.push(format!(
+                "清单依赖 {} → {} 的目标包不在当前工作区，已跳过",
+                dependency.src_package, dependency.dst_package
+            ));
+            continue;
+        };
+        let src = package_anchor(graph, src_package, manifest_files);
+        let dst = package_anchor(graph, dst_package, manifest_files);
+        let (Some(src), Some(dst)) = (src, dst) else {
+            warnings.push(format!(
+                "清单依赖 {} → {} 缺少可定位的包入口，已跳过",
+                dependency.src_package, dependency.dst_package
+            ));
+            continue;
+        };
+        graph.add_edge(Edge {
+            src: format!("file:{src}"),
+            dst: format!("file:{dst}"),
+            relation: Relation::ManifestDep,
+            confidence: Confidence::Extracted,
+            file: Some(src),
+            line: 1,
+            scope: dependency.scope,
+            provenance: Provenance::ExactCompiler,
+        });
+    }
+}
+
+/// 包入口优先级：清单指定入口 → 常见源码入口 → 包清单自身。
+fn package_anchor(
+    graph: &Graph,
+    package: &crate::hierarchy::PackageDescriptor,
+    manifest_files: &[String],
+) -> Option<String> {
+    if let Some(entry) = &package.entry_file {
+        for candidate in [entry.clone(), join_package_path(&package.root_path, entry)] {
+            if graph.node(&format!("file:{candidate}")).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+    for entry in [
+        "src/lib.rs",
+        "src/main.rs",
+        "lib.rs",
+        "main.rs",
+        "index.ts",
+        "index.tsx",
+        "index.js",
+        "src/index.ts",
+        "src/index.tsx",
+        "src/index.js",
+        "src/main.tsx",
+        "src/main.ts",
+        "__init__.py",
+        "mod.go",
+    ] {
+        let candidate = join_package_path(&package.root_path, entry);
+        if graph.node(&format!("file:{candidate}")).is_some() {
+            return Some(candidate);
+        }
+    }
+    manifest_files
+        .iter()
+        .find(|path| {
+            let parent = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            parent == package.root_path
+        })
+        .cloned()
+}
+
+fn join_package_path(root: &str, entry: &str) -> String {
+    let entry = entry.trim_start_matches(['.', '/']);
+    if root.is_empty() || root == "." {
+        entry.to_string()
+    } else if entry.is_empty() {
+        root.to_string()
+    } else {
+        format!("{root}/{entry}")
+    }
 }
 
 /// 单文件的处理结果。
@@ -1228,6 +1574,9 @@ fn reuse_failed(
 /// 为什么不展开成"每个文件一条导入边":一个 3 千文件的仓库会产生几十万条边、上百 MB
 /// 的图,而信息量只是"这个文件依赖那个包"。包节点把边数从 O(文件 × 包内文件) 降到
 /// O(导入数),需要文件级信息时(链接收窄、循环导入)再按 `contains` 展开。
+///
+/// 工作区根包没有前缀可写,解析器用规范 token `./`([`ROOT_DIRECTORY_TARGET`])表示,这里
+/// 归一成稳定包节点 `dir:.`(label `.`、file `./`),目录键是空串。
 fn add_edge_or_prune(
     graph: &mut Graph,
     edge: Edge,
@@ -1253,7 +1602,8 @@ fn add_edge_or_prune(
         graph.add_edge(edge);
         return 0;
     };
-    let Some(files) = directory_files.get(directory) else {
+    // 工作区根目录(解析器写 `./`,归一后是 `.`)在 `directory_files` 里的键是空串。
+    let Some(files) = directory_files.get(directory_files_key(directory)) else {
         return 1;
     };
     if files.is_empty() {
@@ -1270,6 +1620,7 @@ fn add_edge_or_prune(
                 .unwrap_or(directory)
                 .to_string(),
             kind: NodeKind::Module,
+            // 工作区根目录是 `./`(不是 `/`,那会和绝对路径撞车)。
             file: format!("{directory}/"),
             line: 0,
             end_line: 0,
@@ -1278,6 +1629,8 @@ fn add_edge_or_prune(
         });
         for file in files {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: directory_id.clone(),
                 dst: file.clone(),
                 relation: Relation::Contains,
@@ -1318,7 +1671,82 @@ fn content_hash(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-/// 对比清单与磁盘:索引之后哪些代码文件变了。
+/// 采集工程清单文件戳并判断清单集合相对上一次缓存是否内容未变。
+///
+/// 清单（`Cargo.toml`/`package.json`/`tsconfig.json`/`go.mod`/`compile_commands.json` 等）
+/// 会影响包层级、`ManifestDep` 以及索引期跨文件模块解析结果（含 C++ `ExactCompiler` 对相对候选
+/// 边的去重）。只有当清单集合与各自内容均未改变时（允许仅 `mtime` 抖动），增量构建才允许复用旧分片。
+fn collect_manifest_stamps(
+    root: &Path,
+    manifest_paths: &[PathBuf],
+    old_manifests: Option<&BTreeMap<String, FileStamp>>,
+) -> Result<(BTreeMap<String, FileStamp>, bool, Vec<String>)> {
+    let mut current: BTreeMap<String, FileStamp> = BTreeMap::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut unchanged = old_manifests.is_some();
+
+    for path in manifest_paths {
+        let relative = relative_path(root, path)?;
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                warnings.push(format!("{relative}: 无法读取清单元数据: {error}"));
+                unchanged = false;
+                continue;
+            }
+        };
+        let size = metadata.len();
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let previous = old_manifests.and_then(|manifests| manifests.get(&relative));
+
+        if let Some(previous) = previous
+            && previous.size == size
+            && previous.mtime_ms == mtime_ms
+            && !previous.hash.is_empty()
+        {
+            current.insert(relative, previous.clone());
+            continue;
+        }
+
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                warnings.push(format!("{relative}: 读取清单失败: {error}"));
+                unchanged = false;
+                continue;
+            }
+        };
+        let hash = content_hash(&bytes);
+        let same_content = previous.is_some_and(|previous| {
+            !previous.hash.is_empty() && previous.size == size && previous.hash == hash
+        });
+        if !same_content {
+            unchanged = false;
+        }
+        current.insert(
+            relative,
+            FileStamp {
+                size,
+                mtime_ms,
+                hash,
+                lines: 0,
+            },
+        );
+    }
+
+    if old_manifests.is_none_or(|old| old.len() != current.len()) {
+        unchanged = false;
+    }
+
+    Ok((current, unchanged, warnings))
+}
+
+/// 对比清单与磁盘:索引之后哪些代码文件或工程清单变了。
 ///
 /// 只比 `size` + `mtime`(不读内容),用于回答"这张图还能不能信"。
 pub fn detect_stale(
@@ -1334,9 +1762,21 @@ pub fn detect_stale(
     })?;
     let scan = scan_files(&root, options)?;
     let mut report = StaleReport::default();
+    check_stale_entries(&root, &scan.files, &manifest.files, &mut report)?;
+    check_stale_entries(&root, &scan.manifests, &manifest.manifests, &mut report)?;
+    Ok(report)
+}
+
+/// 逐项检查一批已扫描文件相对于持久化戳的修改/新增/删除数。
+fn check_stale_entries(
+    root: &Path,
+    paths: &[PathBuf],
+    stamps: &BTreeMap<String, FileStamp>,
+    report: &mut StaleReport,
+) -> Result<()> {
     let mut seen: HashSet<String> = HashSet::new();
-    for path in &scan.files {
-        let relative = relative_path(&root, path)?;
+    for path in paths {
+        let relative = relative_path(root, path)?;
         seen.insert(relative.clone());
         let Ok(metadata) = fs::metadata(path) else {
             continue;
@@ -1347,8 +1787,7 @@ pub fn detect_stale(
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let changed = manifest
-            .files
+        let changed = stamps
             .get(&relative)
             .is_none_or(|stamp| stamp.size != metadata.len() || stamp.mtime_ms != mtime_ms);
         if changed {
@@ -1358,12 +1797,11 @@ pub fn detect_stale(
             }
         }
     }
-    report.removed = manifest
-        .files
+    report.removed += stamps
         .keys()
         .filter(|file| !seen.contains(file.as_str()))
         .count();
-    Ok(report)
+    Ok(())
 }
 
 /// 合成排除匹配器:`--exclude` 模式 + `<root>/.kartaignore`。
@@ -1603,6 +2041,8 @@ mod tests {
                 }],
                 mounts: Vec::new(),
                 edges: vec![Edge {
+                    scope: Default::default(),
+                    provenance: Default::default(),
                     src: format!("file:{}", file.path),
                     dst: id,
                     relation: Relation::Contains,
@@ -1917,6 +2357,299 @@ mod tests {
     }
 
     #[test]
+    fn manifest_provider_builds_hierarchy_and_exact_dependencies() {
+        struct Provider;
+        impl ManifestProvider for Provider {
+            fn name(&self) -> &'static str {
+                "test"
+            }
+
+            fn load(&self, _root: &Path, _paths: &[PathBuf]) -> Result<ManifestModel> {
+                Ok(ManifestModel {
+                    packages: vec![
+                        crate::hierarchy::PackageDescriptor {
+                            id: "pkg:crates/a".into(),
+                            label: "a".into(),
+                            root_path: "crates/a".into(),
+                            language: Some("rust".into()),
+                            entry_file: Some("crates/a/src/lib.rs".into()),
+                        },
+                        crate::hierarchy::PackageDescriptor {
+                            id: "pkg:crates/b".into(),
+                            label: "b".into(),
+                            root_path: "crates/b".into(),
+                            language: Some("rust".into()),
+                            entry_file: Some("crates/b/src/main.rs".into()),
+                        },
+                    ],
+                    dependencies: vec![crate::hierarchy::ManifestDependency {
+                        src_package: "pkg:crates/a".into(),
+                        dst_package: "pkg:crates/b".into(),
+                        scope: crate::graph::EdgeScope::Production,
+                    }],
+                    warnings: Vec::new(),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for (path, source) in [
+            ("crates/a/src/lib.rs", "pub fn a() {}\n"),
+            ("crates/b/src/main.rs", "fn main() {}\n"),
+            ("crates/a/Cargo.toml", "[package]\nname='a'\n"),
+            ("crates/b/Cargo.toml", "[package]\nname='b'\n"),
+        ] {
+            let full = dir.path().join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, source).unwrap();
+        }
+        let result = build_index_cached_with_artifacts_and_manifests(
+            dir.path(),
+            &IndexOptions::default(),
+            &ExtractorRegistry::new(),
+            &ArtifactRegistry::new(),
+            Some(&Provider),
+            &IndexCache::default(),
+        )
+        .unwrap();
+        let dependency = result
+            .graph
+            .edges()
+            .iter()
+            .find(|edge| edge.relation == Relation::ManifestDep)
+            .expect("清单依赖边");
+        assert_eq!(dependency.src, "file:crates/a/src/lib.rs");
+        assert_eq!(dependency.dst, "file:crates/b/src/main.rs");
+        assert_eq!(dependency.provenance, Provenance::ExactCompiler);
+        assert!(result.graph.hierarchy().iter().any(|unit| {
+            unit.id == "pkg:crates/a" && unit.kind == crate::hierarchy::PhysicalUnitKind::Package
+        }));
+        let file = GraphFile::from_graph(&result.graph, "/repo");
+        let restored = file.to_graph().unwrap();
+        assert_eq!(restored.hierarchy(), result.graph.hierarchy());
+    }
+
+    #[test]
+    fn module_resolutions_survive_incremental_reuse() {
+        struct ImportExtractor;
+        impl Extractor for ImportExtractor {
+            fn language(&self) -> Language {
+                Language::Rust
+            }
+
+            fn extract(&self, file: &SourceFile<'_>) -> Result<FileFragment> {
+                let unresolved = if file.path == "src/app.rs" {
+                    vec![UnresolvedRef {
+                        src: "file:src/app.rs".into(),
+                        relation: Relation::Imports,
+                        name: "@app/util".into(),
+                        qualifier: String::new(),
+                        file: file.path.into(),
+                        line: 1,
+                        scope: crate::graph::EdgeScope::Production,
+                        provenance: Provenance::HeuristicAst,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(FileFragment {
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                    unresolved,
+                    mounts: Vec::new(),
+                })
+            }
+        }
+        struct Provider;
+        impl ManifestProvider for Provider {
+            fn name(&self) -> &'static str {
+                "resolver-test"
+            }
+
+            fn load(&self, _root: &Path, _paths: &[PathBuf]) -> Result<ManifestModel> {
+                Ok(ManifestModel::default())
+            }
+
+            fn resolve_modules(
+                &self,
+                _root: &Path,
+                _manifests: &[PathBuf],
+                _source_files: &[PathBuf],
+                imports: &[UnresolvedRef],
+            ) -> Result<Vec<ModuleResolution>> {
+                Ok(imports
+                    .iter()
+                    .map(|import| ModuleResolution {
+                        importer: import.src.clone(),
+                        specifier: import.name.clone(),
+                        target: "src/util.rs".into(),
+                        provenance: Provenance::StaticNormalized,
+                    })
+                    .collect())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/app.rs"), "use app::util;\n").unwrap();
+        fs::write(dir.path().join("src/util.rs"), "pub fn util() {}\n").unwrap();
+        let mut registry = ExtractorRegistry::new();
+        registry.register(Box::new(ImportExtractor));
+        let build = |cache: &IndexCache| {
+            build_index_cached_with_artifacts_and_manifests(
+                dir.path(),
+                &IndexOptions::default(),
+                &registry,
+                &ArtifactRegistry::new(),
+                Some(&Provider),
+                cache,
+            )
+            .unwrap()
+        };
+        let first = build(&IndexCache::default());
+        let edge = first
+            .graph
+            .edges()
+            .iter()
+            .find(|edge| edge.relation == Relation::Imports && edge.src == "file:src/app.rs")
+            .expect("索引期解析的直接导入边");
+        assert_eq!(edge.dst, "file:src/util.rs");
+        assert_eq!(edge.provenance, Provenance::StaticNormalized);
+        assert!(first.dropped.is_empty());
+        assert!(first.unresolved.iter().any(|reference| {
+            reference.relation == Relation::Imports && reference.name == "@app/util"
+        }));
+
+        let cache = IndexCache {
+            graph: Some(GraphFile::from_parts(
+                &first.graph,
+                &first.manifest.root,
+                first.unresolved.clone(),
+            )),
+            manifest: Some(first.manifest.clone()),
+            warnings: Vec::new(),
+        };
+        let second = build(&cache);
+        assert_eq!(second.manifest.stats.parsed, 0);
+        assert_eq!(second.manifest.stats.reused, 2);
+        assert!(second.graph.edges().iter().any(|edge| {
+            edge.relation == Relation::Imports
+                && edge.src == "file:src/app.rs"
+                && edge.dst == "file:src/util.rs"
+        }));
+    }
+
+    #[test]
+    fn module_targets_accept_the_root_token_only() {
+        assert!(safe_module_target("./"), "工作区根包用 `./` 表示");
+        for rejected in ["", ".", "..", "/", "./a", "../a", "a/./b", "a/../b", "\\a"] {
+            assert!(!safe_module_target(rejected), "`{rejected}` 不是合法目标");
+        }
+        assert!(safe_module_target("pkg/util/"));
+        assert!(safe_module_target("src/pkg.rs"));
+    }
+
+    /// Go 工作区根包:解析器给 `./`,主线落稳定包节点 `dir:.` 并 `contains` 根目录文件。
+    #[test]
+    fn workspace_root_package_maps_to_stable_dir_node() {
+        struct GoImports;
+        impl Extractor for GoImports {
+            fn language(&self) -> Language {
+                Language::Go
+            }
+
+            fn extract(&self, file: &SourceFile<'_>) -> Result<FileFragment> {
+                let unresolved = if file.path == "cmd/main.go" {
+                    vec![UnresolvedRef {
+                        src: "file:cmd/main.go".into(),
+                        relation: Relation::Imports,
+                        name: "example.com/app".into(),
+                        qualifier: String::new(),
+                        file: file.path.into(),
+                        line: 3,
+                        scope: crate::graph::EdgeScope::Production,
+                        provenance: Provenance::HeuristicAst,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(FileFragment {
+                    unresolved,
+                    ..FileFragment::default()
+                })
+            }
+        }
+        struct RootProvider;
+        impl ManifestProvider for RootProvider {
+            fn name(&self) -> &'static str {
+                "root-package-test"
+            }
+
+            fn load(&self, _root: &Path, _paths: &[PathBuf]) -> Result<ManifestModel> {
+                Ok(ManifestModel::default())
+            }
+
+            fn resolve_modules(
+                &self,
+                _root: &Path,
+                _manifests: &[PathBuf],
+                _source_files: &[PathBuf],
+                imports: &[UnresolvedRef],
+            ) -> Result<Vec<ModuleResolution>> {
+                Ok(imports
+                    .iter()
+                    .map(|import| ModuleResolution {
+                        importer: import.src.clone(),
+                        specifier: import.name.clone(),
+                        target: ROOT_DIRECTORY_TARGET.into(),
+                        provenance: Provenance::StaticNormalized,
+                    })
+                    .collect())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("cmd")).unwrap();
+        fs::write(dir.path().join("app.go"), "package app\n").unwrap();
+        fs::write(dir.path().join("cmd/main.go"), "package main\n").unwrap();
+        let mut registry = ExtractorRegistry::new();
+        registry.register(Box::new(GoImports));
+        let result = build_index_cached_with_artifacts_and_manifests(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &ArtifactRegistry::new(),
+            Some(&RootProvider),
+            &IndexCache::default(),
+        )
+        .unwrap();
+        let graph = &result.graph;
+        let edge = graph
+            .edges()
+            .iter()
+            .find(|edge| edge.relation == Relation::Imports && edge.src == "file:cmd/main.go")
+            .expect("根包导入边");
+        assert_eq!(edge.dst, "dir:.", "根包落稳定目录节点");
+        assert_eq!(edge.provenance, Provenance::StaticNormalized);
+        assert_eq!(edge.line, 3);
+        let node = graph.node("dir:.").expect("根包节点");
+        assert_eq!(node.kind, NodeKind::Module);
+        assert_eq!(node.label, ".");
+        assert_eq!(node.file, "./", "根目录形态用 `./`,不是 `/`");
+        let contains: Vec<&str> = graph
+            .out_edges("dir:.")
+            .filter(|edge| edge.relation == Relation::Contains)
+            .map(|edge| edge.dst.as_str())
+            .collect();
+        assert_eq!(
+            contains,
+            ["file:app.go"],
+            "只有根目录下的文件属于根包(空根键)"
+        );
+        assert!(graph.validate().is_empty(), "图必须自洽");
+    }
+
+    #[test]
     fn manifest_roundtrip() {
         let dir = fixture();
         let manifest = IndexManifest::new(dir.path(), "none");
@@ -1996,6 +2729,8 @@ mod tests {
                         .map(|node| node.id.clone())
                         .unwrap_or_else(|| format!("file:{}", file.path));
                     fragment.unresolved.push(UnresolvedRef {
+                        scope: Default::default(),
+                        provenance: Default::default(),
                         src,
                         relation: Relation::Calls,
                         name: name.trim().into(),
@@ -2597,6 +3332,8 @@ fn c() {}
                     language: None,
                 });
                 fragment.edges.push(Edge {
+                    scope: Default::default(),
+                    provenance: Default::default(),
                     src: format!("file:{path}"),
                     dst: id,
                     relation: Relation::Contains,
@@ -2624,6 +3361,8 @@ fn c() {}
                 let line_no = index as u32 + 1;
                 if let Some(name) = line.strip_prefix("use_endpoint ") {
                     fragment.unresolved.push(UnresolvedRef {
+                        scope: Default::default(),
+                        provenance: Default::default(),
                         src: owner.clone(),
                         relation: Relation::CallsEndpoint,
                         name: name.trim().into(),
@@ -2633,6 +3372,8 @@ fn c() {}
                     });
                 } else if let Some(name) = line.strip_prefix("read_table ") {
                     fragment.unresolved.push(UnresolvedRef {
+                        scope: Default::default(),
+                        provenance: Default::default(),
                         src: owner.clone(),
                         relation: Relation::ReadsTable,
                         name: format!("table:{}", name.trim()),
@@ -2653,6 +3394,8 @@ fn c() {}
                         language: None,
                     });
                     fragment.edges.push(Edge {
+                        scope: Default::default(),
+                        provenance: Default::default(),
                         src: format!("file:{}", file.path),
                         dst: id,
                         relation: Relation::Contains,
@@ -2948,6 +3691,74 @@ fn c() {}
     }
 
     #[test]
+    fn incremental_rebuild_does_not_reuse_stale_http_literal_placeholders() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(
+            dir.path().join("src/app.rs"),
+            "fn app\nuse_endpoint endpoint:http:GET:/users/42\n",
+        )
+        .unwrap();
+        let registry = registry_of(Scripted);
+        let artifacts = artifacts_of(vec![Box::new(ProtoArtifact)]);
+        let first = build_index_cached_with_artifacts(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &artifacts,
+            &IndexCache::default(),
+        )
+        .unwrap();
+        assert_eq!(first.manifest.link.materialized, 1);
+        assert!(
+            first
+                .graph
+                .node("endpoint:http:GET:/users/42")
+                .is_some_and(|node| {
+                    node.signature.as_deref() == Some(UNRESOLVED_ENDPOINT_SIGNATURE)
+                })
+        );
+
+        let mut cache = cache_of(&first, dir.path());
+        // 模拟另一份分片在新一轮带进了参数路由;调用文件本身未变,旧占位仍在缓存里。
+        cache.graph.as_mut().expect("缓存图").nodes.push(
+            crate::extract::canonical_node(
+                NodeKind::ApiEndpoint,
+                "endpoint:http:GET:/users/{param}",
+                "src/app.rs",
+                1,
+                None,
+            )
+            .expect("真实参数端点"),
+        );
+        let second = build_index_cached_with_artifacts(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &artifacts,
+            &cache,
+        )
+        .unwrap();
+
+        assert_eq!(second.manifest.stats.reused, 1, "必须真的走增量复用");
+        assert!(
+            has_edge(
+                &second.graph,
+                "src/app.rs::app",
+                Relation::CallsEndpoint,
+                "endpoint:http:GET:/users/{param}"
+            ),
+            "旧字面量占位不能抢占新参数路由"
+        );
+        assert!(
+            second.graph.node("endpoint:http:GET:/users/42").is_none(),
+            "已有真实路由命中后不能留下假的字面量契约漂移"
+        );
+        assert_eq!(second.manifest.link.materialized, 0);
+        assert!(second.graph.validate().is_empty());
+    }
+
+    #[test]
     fn enrich_failure_keeps_ast_fragment_and_warns() {
         let dir = scripted_workspace();
         let result = build_index_with_artifacts(
@@ -2969,6 +3780,92 @@ fn c() {}
                 .any(|warning| warning.contains("制品补充扫描失败")),
             "warnings={:?}",
             manifest.warnings
+        );
+    }
+
+    #[test]
+    fn detect_stale_tracks_manifest_changes_and_removals() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        fs::create_dir_all(dir.path().join("src")).expect("建目录");
+        fs::write(dir.path().join("src/a.rs"), "fn a() {}\n").expect("写源码");
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("写清单");
+        let registry = ExtractorRegistry::new();
+        let (_, manifest) =
+            build_index(dir.path(), &IndexOptions::default(), &registry).expect("索引");
+        assert!(manifest.manifests.contains_key("Cargo.toml"));
+
+        let fresh = detect_stale(dir.path(), &IndexOptions::default(), &manifest).expect("检测");
+        assert!(!fresh.is_stale(), "刚索引完不该过期: {fresh:?}");
+
+        // 修改清单 + 新增清单（长度变化确保跨文件时间戳粒度下必触发 stale）。
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.2.0\"\nedition = \"2024\"\n",
+        )
+        .expect("改清单");
+        fs::write(
+            dir.path().join("tsconfig.json"),
+            "{\"compilerOptions\": {}}\n",
+        )
+        .expect("新增清单");
+        let modified = detect_stale(dir.path(), &IndexOptions::default(), &manifest).expect("检测");
+        assert_eq!(modified.changed, 2, "修改 + 新增清单都应检出: {modified:?}");
+        assert_eq!(modified.removed, 0);
+        assert!(
+            modified.sample.contains(&"Cargo.toml".to_string())
+                && modified.sample.contains(&"tsconfig.json".to_string()),
+            "{modified:?}"
+        );
+
+        // 重建后删除一个清单，应通过 `removed` 检出。
+        let (_, rebuilt) =
+            build_index(dir.path(), &IndexOptions::default(), &registry).expect("重建");
+        fs::remove_file(dir.path().join("tsconfig.json")).expect("删除清单");
+        let removed = detect_stale(dir.path(), &IndexOptions::default(), &rebuilt).expect("检测");
+        assert_eq!(removed.changed, 0);
+        assert_eq!(removed.removed, 1, "删除清单必须触发 stale: {removed:?}");
+    }
+
+    #[test]
+    fn manifest_mtime_jitter_keeps_incremental_reuse() {
+        let dir = scripted_workspace();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("写清单");
+        let registry = registry_of(Scripted);
+        let first = build_index_cached(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &IndexCache::default(),
+        )
+        .expect("首次索引");
+        assert_eq!(first.manifest.stats.parsed, 3);
+
+        // 模拟清单仅 mtime 抖动但内容完全未变：应仍复用未变代码文件并刷新清单 mtime。
+        let mut cache = cache_of(&first, dir.path());
+        let stamp = cache
+            .manifest
+            .as_mut()
+            .expect("缓存清单")
+            .manifests
+            .get_mut("Cargo.toml")
+            .expect("Cargo.toml 戳");
+        stamp.mtime_ms = stamp.mtime_ms.saturating_add(10_000);
+
+        let second = build_index_cached(dir.path(), &IndexOptions::default(), &registry, &cache)
+            .expect("增量重建");
+        assert_eq!(second.manifest.stats.parsed, 0, "内容未变不该重解析");
+        assert_eq!(second.manifest.stats.reused, 3, "未变代码文件应保留复用");
+        assert_eq!(
+            second.manifest.manifests.get("Cargo.toml"),
+            first.manifest.manifests.get("Cargo.toml")
         );
     }
 }

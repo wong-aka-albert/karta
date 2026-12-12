@@ -297,3 +297,95 @@
   padding: 4px 9px; font-size: 11.5px; cursor: pointer;
 }
 .dsm-drill-row:hover { border-color: var(--border-hi); }
+
+/* 活跃节点软预算：>500 时提示并一键切 DSM，不偷偷裁节点。 */
+.arch-budget-banner {
+  position: absolute; z-index: 7; left: 50%; top: 46px; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 6px;
+  max-width: min(620px, calc(100% - 24px));
+  padding: 9px 12px; border: 1px solid var(--sem-fn); border-radius: 8px;
+  background: var(--bg-card); box-shadow: var(--card-shadow);
+  color: var(--text-primary); font-size: 12px;
+}
+.arch-budget-banner span { color: var(--text-secondary); line-height: 1.5; }
+.arch-budget-banner button {
+  align-self: flex-start; border: 1px solid var(--accent); border-radius: 5px;
+  background: var(--accent-bg); color: var(--accent);
+  padding: 4px 9px; font-size: 11.5px; cursor: pointer;
+}
+.arch-budget-banner button:hover { background: var(--accent); color: var(--accent-contrast); }
+
+/* 包含树口径与样本内联开关（架构工具栏）。 */
+.view-status .arch-tree-mode select {
+  border: 1px solid var(--border-subtle); border-radius: 5px;
+  background: var(--bg-card); color: var(--text-primary);
+  padding: 3px 5px; font-size: 11.5px; pointer-events: auto;
+}
+.view-status .inline-samples-toggle,
+.view-status .arch-metrics {
+  flex: none; border: 1px solid var(--border-subtle); border-radius: 5px;
+  background: var(--bg-shell); color: var(--text-secondary);
+  padding: 3px 7px; font-size: 11.5px; pointer-events: auto;
+}
+.view-status .inline-samples-toggle { cursor: pointer; }
+.view-status .inline-samples-toggle.active {
+  border-color: var(--accent); background: var(--accent-bg); color: var(--accent);
+}
+.view-status .arch-metrics { font-family: var(--mono); }
+
+/* MFAS 拆环建议边的标签：标签层不带祖先选择器，语义色只能随标签自己带。 */
+.react-flow__edge-textwrapper .edge-mfas { color: var(--mfas-break); }
+.react-flow__edge.mfas-edge path { filter: drop-shadow(0 0 1.5px var(--mfas-break)); }
+
+/* DSM 局部拓扑微画布：贴右下角浮层，不挤压矩阵本身。 */
+.dsm-view { position: relative; }
+.dsm-local-graph {
+  position: absolute; z-index: 9; right: 14px; bottom: 14px;
+  display: flex; flex-direction: column;
+  width: min(560px, calc(100% - 28px)); height: min(380px, calc(100% - 120px));
+  border: 1px solid var(--border-hi); border-radius: 9px; overflow: hidden;
+  background: var(--bg-card); box-shadow: var(--card-shadow);
+}
+.dsm-local-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 9px; border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-shell); font-size: 11.5px; color: var(--text-secondary);
+}
+.dsm-local-head strong { color: var(--text-primary); font-size: 12px; }
+.dsm-local-title {
+  margin-left: 8px; font-family: var(--mono); font-size: 11px; color: var(--text-secondary);
+  display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  vertical-align: bottom;
+}
+.dsm-local-meta { display: flex; align-items: center; gap: 8px; }
+.dsm-local-graph .react-flow { flex: 1; }
+.local-file-card {
+  width: 196px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 7px;
+  background: var(--bg-card); box-shadow: var(--card-shadow); font-size: 11px;
+}
+.local-file-card.reciprocal { border-color: var(--sem-risk); }
+.local-file-open {
+  display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left;
+  border: 0; background: none; color: var(--text-primary); cursor: pointer;
+  font-family: var(--mono); font-size: 11px;
+}
+.local-file-open:disabled { cursor: default; color: var(--text-secondary); }
+.local-file-open:not(:disabled):hover .local-file-label { color: var(--accent); }
+.local-file-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-file-meta { color: var(--text-muted); font-size: 10px; }
+.local-cycle path { stroke-dasharray: 6 4; }
+
+/* DSM 工具栏的排序 / Direct-Indirect / 局部拓扑入口。 */
+.dsm-toolbar .dsm-indirect-toggle,
+.dsm-toolbar .dsm-local-topology {
+  border: 1px solid var(--border-subtle); border-radius: 5px;
+  background: var(--bg-card); color: var(--text-primary);
+  padding: 3px 8px; font-size: 11.5px; cursor: pointer;
+}
+.dsm-toolbar .dsm-indirect-toggle.active {
+  border-color: var(--dsm-mutual); background: var(--bg-hover); font-weight: 600;
+}
+.dsm-toolbar .dsm-local-topology { border-color: var(--accent); color: var(--accent); }
+.dsm-toolbar .dsm-local-topology:hover { background: var(--accent-bg); }
+.dsm-toolbar .dsm-evidence-loading { color: var(--text-secondary); }
+.dsm-toolbar .dsm-evidence-error { color: var(--sem-risk); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

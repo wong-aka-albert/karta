@@ -26,9 +26,10 @@ use serde_json::Value;
 use crate::error::{KartaError, Result};
 use crate::extract::UnresolvedRef;
 use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
+use crate::hierarchy::PhysicalUnit;
 
 /// 本仓图文件 schema 版本。
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// 当前毫秒时间戳。
 pub fn now_ms() -> u64 {
@@ -63,6 +64,9 @@ pub struct GraphFile {
     /// 边表。
     #[serde(default)]
     pub edges: Vec<Edge>,
+    /// 单仓包/目录/文件物理层级；空数组由视图按图回退构建。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hierarchy: Vec<PhysicalUnit>,
     /// 解析器留下的**全部**引用(链接阶段的输入,增量重建要用)。
     ///
     /// 它**不是**盲区报告:里面的绝大部分已经被链接成边了。要表示"没连上的引用"
@@ -91,12 +95,15 @@ impl GraphFile {
         nodes.sort_by(|left, right| left.id.cmp(&right.id));
         let mut edges: Vec<Edge> = graph.edges().to_vec();
         sort_edges(&mut edges);
+        let mut unresolved = unresolved;
+        sort_refs(&mut unresolved);
         Self {
             schema: SCHEMA_VERSION,
             root: root.to_string(),
             generated_at_ms: now_ms(),
             nodes,
             edges,
+            hierarchy: graph.hierarchy().to_vec(),
             unresolved,
             dropped: Vec::new(),
             warnings: Vec::new(),
@@ -136,6 +143,7 @@ impl GraphFile {
                 "{dropped} 条边的端点不存在(节点表与边表不一致)"
             )));
         }
+        graph.set_hierarchy(self.hierarchy.clone());
         Ok(graph)
     }
 
@@ -150,9 +158,9 @@ impl GraphFile {
             }
         })?;
         let file: Self = serde_json::from_str(&text)?;
-        if file.schema > SCHEMA_VERSION {
+        if file.schema != SCHEMA_VERSION {
             return Err(KartaError::Unsupported(format!(
-                "图 schema {} 高于本版本 {}",
+                "图 schema {} 与本版本 {} 不一致",
                 file.schema, SCHEMA_VERSION
             )));
         }
@@ -246,6 +254,8 @@ impl GraphFile {
                 dst,
                 relation,
                 confidence,
+                scope: Default::default(),
+                provenance: Default::default(),
                 file: value_str(raw, &["source_file", "file"]),
                 line: value_u32(raw, &["line", "source_location", "location"]).unwrap_or(0),
             });
@@ -273,6 +283,7 @@ impl GraphFile {
             generated_at_ms,
             nodes,
             edges,
+            hierarchy: Vec::new(),
             unresolved: Vec::new(),
             dropped: Vec::new(),
             warnings,
@@ -290,6 +301,8 @@ fn sort_refs(refs: &mut [UnresolvedRef]) {
             .then_with(|| left.relation.as_str().cmp(right.relation.as_str()))
             .then_with(|| left.name.cmp(&right.name))
             .then_with(|| left.qualifier.cmp(&right.qualifier))
+            .then_with(|| left.scope.cmp(&right.scope))
+            .then_with(|| left.provenance.cmp(&right.provenance))
     });
 }
 
@@ -301,6 +314,8 @@ fn sort_edges(edges: &mut [Edge]) {
             .then_with(|| left.relation.as_str().cmp(right.relation.as_str()))
             .then_with(|| left.file.cmp(&right.file))
             .then_with(|| left.line.cmp(&right.line))
+            .then_with(|| left.scope.cmp(&right.scope))
+            .then_with(|| left.provenance.cmp(&right.provenance))
     });
 }
 
@@ -385,6 +400,8 @@ mod tests {
             language: Some("rust".into()),
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "file:src/lib.rs".into(),
             dst: "src/lib.rs::run".into(),
             relation: Relation::Contains,
@@ -408,6 +425,27 @@ mod tests {
         let second_value: Value = serde_json::from_str(&second).unwrap();
         assert_eq!(first_value["nodes"], second_value["nodes"]);
         assert_eq!(first_value["edges"], second_value["edges"]);
+    }
+
+    #[test]
+    fn from_parts_sorts_unresolved_references() {
+        let reference = |file: &str, line: u32| UnresolvedRef {
+            src: format!("file:{file}"),
+            relation: Relation::Calls,
+            name: "run".into(),
+            qualifier: String::new(),
+            file: file.into(),
+            line,
+            scope: Default::default(),
+            provenance: Default::default(),
+        };
+        let a = reference("src/a.rs", 1);
+        let b = reference("src/b.rs", 2);
+        let forward = GraphFile::from_parts(&sample_graph(), "/repo", vec![a.clone(), b.clone()]);
+        let reverse = GraphFile::from_parts(&sample_graph(), "/repo", vec![b, a]);
+        assert_eq!(forward.unresolved, reverse.unresolved);
+        assert_eq!(forward.unresolved[0].file, "src/a.rs");
+        assert_eq!(forward.unresolved[1].file, "src/b.rs");
     }
 
     #[test]
@@ -440,6 +478,14 @@ mod tests {
         let loaded = GraphFile::load(&path).unwrap();
         assert_eq!(loaded.nodes.len(), 2);
         assert_eq!(loaded.root, "/repo");
+    }
+
+    #[test]
+    fn rejects_mismatched_schema_before_query() {
+        let mut file = GraphFile::from_graph(&sample_graph(), "/repo");
+        file.schema = 2;
+        let error = file.to_graph().expect_err("不同 schema 必须拒绝查询");
+        assert!(matches!(error, KartaError::Unsupported(_)));
     }
 
     #[test]

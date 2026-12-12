@@ -151,8 +151,59 @@ impl NodeKind {
     }
 }
 
+/// 依赖边所属的使用场景；默认只看生产代码依赖。
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeScope {
+    /// 生产代码。
+    #[default]
+    Production,
+    /// 测试代码。
+    Test,
+    /// 仅在类型检查期存在的依赖。
+    TypeOnly,
+    /// 构建脚本、开发依赖或对等依赖声明。
+    BuildDev,
+    /// 生成代码。
+    Generated,
+}
+
+/// 边的解析来源与静态可信度；数值越高表示证据越精确。
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    /// 编译数据库或包清单给出的精确事实。
+    ExactCompiler,
+    /// OpenAPI、Proto 等跨端契约锚定。
+    ContractAnchored,
+    /// 经静态导入、导出或规范化规则解析。
+    StaticNormalized,
+    /// 基于单文件 AST 与保守名称解析。
+    #[default]
+    HeuristicAst,
+    /// 低置信推测，仅供显式审计时纳入。
+    Speculative,
+}
+
+impl Provenance {
+    /// 精度过滤与聚合时使用的统一分数。
+    pub fn cap_score(self) -> f64 {
+        match self {
+            Self::ExactCompiler => 1.00,
+            Self::ContractAnchored => 0.95,
+            Self::StaticNormalized => 0.85,
+            Self::HeuristicAst => 0.60,
+            Self::Speculative => 0.30,
+        }
+    }
+}
+
 /// 边的关系种类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Relation {
     /// 包含:文件→符号、impl→方法。
@@ -165,6 +216,8 @@ pub enum Relation {
     HasField,
     /// 导入:文件→被导入文件。
     Imports,
+    /// 包清单声明的内部包依赖。
+    ManifestDep,
     /// 实现:trait 实现。
     Implements,
     /// 继承/扩展。
@@ -204,6 +257,7 @@ impl Relation {
             Self::References => "references",
             Self::HasField => "has_field",
             Self::Imports => "imports",
+            Self::ManifestDep => "manifest_dep",
             Self::Implements => "implements",
             Self::Inherits => "inherits",
             Self::Uses => "uses",
@@ -226,6 +280,7 @@ impl Relation {
             "references" | "reference" | "ref" => Self::References,
             "has_field" | "field" | "aggregates" => Self::HasField,
             "imports" | "import" | "imports_from" | "import_from" => Self::Imports,
+            "manifest_dep" | "manifest" => Self::ManifestDep,
             "implements" | "impl" => Self::Implements,
             "inherits" | "inherit" | "extends" => Self::Inherits,
             "uses" | "used_by" => Self::Uses,
@@ -428,6 +483,12 @@ pub struct Edge {
     /// 这条边在源码中的行号;未知为 0。
     #[serde(default)]
     pub line: u32,
+    /// 生产、测试、类型或构建期使用场景。
+    #[serde(default)]
+    pub scope: EdgeScope,
+    /// 静态解析来源与精度。
+    #[serde(default)]
+    pub provenance: Provenance,
 }
 
 /// 带邻接索引的内存图。
@@ -438,6 +499,7 @@ pub struct Graph {
     edge_keys: HashSet<Edge>,
     out: HashMap<NodeId, Vec<usize>>,
     inn: HashMap<NodeId, Vec<usize>>,
+    hierarchy: Vec<crate::hierarchy::PhysicalUnit>,
 }
 
 impl Graph {
@@ -474,6 +536,21 @@ impl Graph {
         self.edges.push(edge);
     }
 
+    /// 批量保留满足条件的边，并重建去重键与正反邻接索引。
+    ///
+    /// 只给索引装配阶段的确定性合并使用；调用方不能持有边的借用，否则重建索引会失效。
+    #[cfg(feature = "fs")]
+    pub(crate) fn retain_edges(&mut self, mut keep: impl FnMut(&Edge) -> bool) {
+        self.edges.retain(|edge| keep(edge));
+        self.edge_keys = self.edges.iter().cloned().collect();
+        self.out.clear();
+        self.inn.clear();
+        for (index, edge) in self.edges.iter().enumerate() {
+            self.out.entry(edge.src.clone()).or_default().push(index);
+            self.inn.entry(edge.dst.clone()).or_default().push(index);
+        }
+    }
+
     /// 按 ID 取节点。
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.get(id)
@@ -487,6 +564,16 @@ impl Graph {
     /// 边集合(按加入顺序)。
     pub fn edges(&self) -> &[Edge] {
         &self.edges
+    }
+
+    /// 可选的清单/目录物理层级；外部图可由 [`crate::hierarchy::HierarchyModel`] 回退构建。
+    pub fn hierarchy(&self) -> &[crate::hierarchy::PhysicalUnit] {
+        &self.hierarchy
+    }
+
+    /// 写入完整物理层级。
+    pub fn set_hierarchy(&mut self, hierarchy: Vec<crate::hierarchy::PhysicalUnit>) {
+        self.hierarchy = hierarchy;
     }
 
     /// 节点数。
@@ -625,6 +712,8 @@ mod tests {
         graph.add_node(node("a", NodeKind::Function));
         graph.add_node(node("b", NodeKind::Function));
         let edge = Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "a".into(),
             dst: "b".into(),
             relation: Relation::Calls,
@@ -645,6 +734,8 @@ mod tests {
         let mut graph = Graph::new();
         graph.add_node(node("a", NodeKind::Function));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "a".into(),
             dst: "missing".into(),
             relation: Relation::Calls,
@@ -663,6 +754,8 @@ mod tests {
         graph.add_node(node("b", NodeKind::Struct));
         graph.add_node(node("file:a.rs", NodeKind::File));
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "a".into(),
             dst: "b".into(),
             relation: Relation::References,

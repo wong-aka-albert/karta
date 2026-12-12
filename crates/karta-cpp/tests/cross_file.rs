@@ -106,3 +106,51 @@ fn ambiguous_helper_is_dropped_not_guessed() {
     assert!(manifest.link.ambiguous >= 1);
     assert!(graph.validate().is_empty(), "图必须自洽");
 }
+
+/// 头文件在别处(`src/core/util.h`)、引用方在 `src/app/main.cpp`:
+/// `#include "core/util.h"` 要靠「逐级祖先(同源根)」候选才落得到。
+#[test]
+fn quoted_include_resolves_through_ancestor_source_roots() {
+    let (graph, _manifest) = index(&[
+        (
+            "src/app/main.cpp",
+            "#include \"core/util.h\"\n\nint main() {\n  return helper(2);\n}\n",
+        ),
+        ("src/core/util.h", "int helper(int value);\n"),
+        (
+            "src/core/util.cpp",
+            "int helper(int value) {\n  return value * 2;\n}\n",
+        ),
+    ]);
+    let imports = targets(&graph, "file:src/app/main.cpp", Relation::Imports);
+    assert!(
+        imports.contains(&"file:src/core/util.h".into()),
+        "`core/util.h` 要按祖先目录找到 `src/core/util.h`: {imports:?}"
+    );
+    assert!(
+        imports.contains(&"file:src/core/util.cpp".into()),
+        "头文件 → 实现文件的候选也要跟着同源根走: {imports:?}"
+    );
+    assert_eq!(
+        targets(&graph, "src/app/main.cpp::main", Relation::Calls),
+        ["src/core/util.cpp::helper"],
+        "调用要收窄到实现文件"
+    );
+}
+
+/// 尖括号 include 只留原始说明符:不按源码根猜,所以不会连到 `src/internal/core.h`。
+#[test]
+fn system_include_does_not_guess_source_roots() {
+    let (graph, _manifest) = index(&[
+        (
+            "src/app/main.cpp",
+            "#include <internal/core.h>\n\nint main() { return 0; }\n",
+        ),
+        ("src/internal/core.h", "int helper(int value);\n"),
+    ]);
+    let imports = targets(&graph, "file:src/app/main.cpp", Relation::Imports);
+    assert!(
+        imports.is_empty(),
+        "尖括号说明符找不到同名文件时不成边,也不许按 `src/` 猜: {imports:?}"
+    );
+}

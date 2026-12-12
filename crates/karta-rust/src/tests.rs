@@ -4,7 +4,7 @@
 
 use karta_core::UnresolvedRef;
 use karta_core::{
-    Confidence, Extractor, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
+    Confidence, EdgeScope, Extractor, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
 };
 
 use crate::RustExtractor;
@@ -58,6 +58,43 @@ fn unresolved<'a>(fragment: &'a FileFragment, name: &str) -> Vec<&'a UnresolvedR
         .iter()
         .filter(|reference| reference.name == name)
         .collect()
+}
+
+/// 指定边的作用域(找不到边时直接失败,便于定位)。
+fn edge_scope(fragment: &FileFragment, src: &str, relation: Relation, dst: &str) -> EdgeScope {
+    fragment
+        .edges
+        .iter()
+        .find(|edge| edge.src == src && edge.relation == relation && edge.dst == dst)
+        .unwrap_or_else(|| {
+            panic!(
+                "缺少边 {src} -[{relation:?}]-> {dst};实际有 {:?}",
+                fragment.edges
+            )
+        })
+        .scope
+}
+
+/// 指定未解析引用的作用域。
+fn unresolved_scope(fragment: &FileFragment, src: &str, name: &str) -> EdgeScope {
+    fragment
+        .unresolved
+        .iter()
+        .find(|reference| reference.src == src && reference.name == name)
+        .unwrap_or_else(|| panic!("缺少未解析引用 {src} -> {name}"))
+        .scope
+}
+
+/// 导入边的目标集(已排序)。
+fn import_targets(fragment: &FileFragment) -> Vec<String> {
+    let mut imports: Vec<String> = fragment
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == Relation::Imports)
+        .map(|edge| edge.dst.clone())
+        .collect();
+    imports.sort();
+    imports
 }
 
 #[test]
@@ -694,4 +731,283 @@ impl App {
         .map(|reference| (reference.name.as_str(), reference.qualifier.as_str()))
         .collect();
     assert_eq!(unresolved, vec![("new", "TextSystem")]);
+}
+
+// ---- 测试作用域(`#[cfg(test)]` / `#[test]`) ----------------------------------
+
+#[test]
+fn cfg_test_scope_marks_references_as_test() {
+    let source = r#"
+fn helper() {}
+
+fn live() {
+    helper();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_helper() {
+        helper();
+    }
+
+    mod deeper {
+        fn also() {
+            helper();
+        }
+    }
+}
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "src/lib.rs::live",
+            Relation::Calls,
+            "src/lib.rs::helper"
+        ),
+        EdgeScope::Production,
+        "生产函数的调用是 Production"
+    );
+    for src in [
+        "src/lib.rs::tests::calls_helper",
+        "src/lib.rs::tests::deeper::also",
+    ] {
+        assert_eq!(
+            edge_scope(&fragment, src, Relation::Calls, "src/lib.rs::helper"),
+            EdgeScope::Test,
+            "{src} 处在 `#[cfg(test)]` 作用域里,发出的边必须标 Test"
+        );
+    }
+}
+
+#[test]
+fn cfg_attributes_are_evaluated_not_matched_by_name() {
+    let source = r#"
+fn helper() {}
+
+#[cfg(all(test, unix))]
+fn all_with_test() { helper(); }
+
+#[cfg(any(test, feature = "extra"))]
+fn any_with_test() { helper(); }
+
+#[cfg(not(test))]
+fn not_test() { helper(); }
+
+#[cfg_attr(test, allow(dead_code))]
+fn cfg_attr_is_not_test() { helper(); }
+
+#[cfg(test)]
+fn root_test_helper() { helper(); }
+
+#[test]
+fn bare_test_attribute() { helper(); }
+
+#[tokio::test]
+async fn namespaced_test_attribute() { helper(); }
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    for src in [
+        "src/lib.rs::all_with_test",
+        "src/lib.rs::root_test_helper",
+        "src/lib.rs::bare_test_attribute",
+        "src/lib.rs::namespaced_test_attribute",
+    ] {
+        assert_eq!(
+            edge_scope(&fragment, src, Relation::Calls, "src/lib.rs::helper"),
+            EdgeScope::Test,
+            "{src} 只在测试构建里存在"
+        );
+    }
+    // `any(test, …)` 在生产构建里也存在;`not(test)` 恰好相反;
+    // `cfg_attr` 只是给测试构建加属性,不改作用域。
+    for src in [
+        "src/lib.rs::any_with_test",
+        "src/lib.rs::not_test",
+        "src/lib.rs::cfg_attr_is_not_test",
+    ] {
+        assert_eq!(
+            edge_scope(&fragment, src, Relation::Calls, "src/lib.rs::helper"),
+            EdgeScope::Production,
+            "{src} 不是测试专属条目"
+        );
+    }
+}
+
+#[test]
+fn cfg_test_scope_covers_unresolved_refs_and_imports() {
+    let source = r#"
+use crate::store::Store;
+
+#[cfg(test)]
+use crate::fixture::Thing;
+
+fn live() { external_helper(); }
+
+#[cfg(test)]
+mod tests {
+    fn t() { external_helper(); }
+}
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        unresolved_scope(&fragment, "src/lib.rs::live", "external_helper"),
+        EdgeScope::Production
+    );
+    assert_eq!(
+        unresolved_scope(&fragment, "src/lib.rs::tests::t", "external_helper"),
+        EdgeScope::Test,
+        "测试作用域里的未解析引用也要标 Test,否则链接阶段会当生产依赖连"
+    );
+    let test_import = fragment
+        .edges
+        .iter()
+        .find(|edge| edge.relation == Relation::Imports && edge.dst == "file:src/fixture.rs")
+        .expect("缺少 `#[cfg(test)] use` 的导入边");
+    assert_eq!(test_import.scope, EdgeScope::Test);
+    let live_import = fragment
+        .edges
+        .iter()
+        .find(|edge| edge.relation == Relation::Imports && edge.dst == "file:src/store.rs")
+        .expect("缺少生产 `use` 的导入边");
+    assert_eq!(live_import.scope, EdgeScope::Production);
+}
+
+#[test]
+fn inner_cfg_test_attribute_marks_the_whole_file() {
+    let source = "#![cfg(test)]\nfn helper() {}\nfn t() { helper(); }\n";
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "src/lib.rs::t",
+            Relation::Calls,
+            "src/lib.rs::helper"
+        ),
+        EdgeScope::Test
+    );
+}
+
+#[test]
+fn cfg_test_scope_covers_type_relations() {
+    let source = r#"
+struct Config;
+
+#[cfg(test)]
+mod support {
+    struct Harness {
+        config: Config,
+    }
+
+    impl Config for Harness {}
+
+    fn build(config: Config) -> Config { config }
+}
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "src/lib.rs::support::Harness",
+            Relation::HasField,
+            "src/lib.rs::Config"
+        ),
+        EdgeScope::Test
+    );
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "src/lib.rs::support::build",
+            Relation::References,
+            "src/lib.rs::Config"
+        ),
+        EdgeScope::Test
+    );
+}
+
+#[test]
+fn plain_mod_tests_without_attribute_keeps_production_scope() {
+    // 名字叫 `tests` 但没写 `#[cfg(test)]`:作用域仍是 Production,
+    // 由核心 `hide_tests` 的路径/ID 启发式(`::tests::`)兜住。
+    let source = "fn helper() {}\nmod tests {\n    fn t() { helper(); }\n}\n";
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        edge_scope(
+            &fragment,
+            "src/lib.rs::tests::t",
+            Relation::Calls,
+            "src/lib.rs::helper"
+        ),
+        EdgeScope::Production
+    );
+    assert!(node(&fragment, "src/lib.rs::tests::t").is_test_heuristic());
+}
+
+// ---- `pub use` / glob 重导出事实 -------------------------------------------------
+
+#[test]
+fn glob_reexports_keep_import_facts_for_cycles() {
+    // `pub mod a; pub use a::*;` 是 crate 拆分后最常见的转发写法。
+    let root = fragment("src/lib.rs", "pub mod a;\npub mod b;\npub use a::*;\n");
+    let imports = import_targets(&root);
+    for expected in ["file:src/a.rs", "file:src/a/mod.rs"] {
+        assert!(
+            imports.iter().any(|import| import == expected),
+            "根模块的 glob 重导出要指向 `a` 的挂载文件:缺少 {expected}:{imports:?}"
+        );
+    }
+    // 循环 glob:`a` 转发 `b`、`b` 转发 `a`。解析器只记事实,不动点由链接阶段跑。
+    let a = fragment("src/a/mod.rs", "pub use crate::b::*;\n");
+    let b = fragment("src/b/mod.rs", "pub use crate::a::*;\n");
+    for expected in ["file:src/b.rs", "file:src/b/mod.rs"] {
+        assert!(
+            import_targets(&a).iter().any(|import| import == expected),
+            "`a` 的 glob 重导出缺少 {expected}:{:?}",
+            import_targets(&a)
+        );
+    }
+    for expected in ["file:src/a.rs", "file:src/a/mod.rs"] {
+        assert!(
+            import_targets(&b).iter().any(|import| import == expected),
+            "`b` 的 glob 重导出缺少 {expected}:{:?}",
+            import_targets(&b)
+        );
+    }
+}
+
+#[test]
+fn multi_level_mod_reexports_point_at_module_mount_files() {
+    // lib.rs -> prelude (mod.rs) -> model (mod.rs) -> model/item.rs
+    let prelude = fragment("src/prelude/mod.rs", "pub use crate::model::*;\n");
+    for expected in ["file:src/model.rs", "file:src/model/mod.rs"] {
+        assert!(
+            import_targets(&prelude)
+                .iter()
+                .any(|import| import == expected),
+            "多级重导出第一跳缺少 {expected}:{:?}",
+            import_targets(&prelude)
+        );
+    }
+    let model = fragment("src/model/mod.rs", "pub use self::item::*;\n");
+    for expected in ["file:src/model/item.rs", "file:src/model/item/mod.rs"] {
+        assert!(
+            import_targets(&model)
+                .iter()
+                .any(|import| import == expected),
+            "多级重导出第二跳缺少 {expected}:{:?}",
+            import_targets(&model)
+        );
+    }
+    // 具名重导出 + 别名(`pub use x as y`)仍要保留导入事实。
+    let aliased = fragment("src/lib.rs", "pub use crate::model::Item as PublicItem;\n");
+    assert!(
+        import_targets(&aliased)
+            .iter()
+            .any(|import| import == "file:src/model.rs"),
+        "别名重导出不能被丢掉:{:?}",
+        import_targets(&aliased)
+    );
 }

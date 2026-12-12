@@ -488,6 +488,26 @@ export async function dynamic(url: string): Promise<void> {
 }
 
 #[test]
+fn client_folds_same_file_string_constant_in_template() {
+    let source = r#"
+const BASE = "/api";
+export async function users(): Promise<void> {
+  await fetch(`${BASE}/users`);
+}
+"#;
+    let nodes = vec![function("c::users", "users", "src/client.ts", 3, 5)];
+    let fragment = enrich(Language::TypeScript, "src/client.ts", source, nodes);
+    assert_eq!(
+        call_refs(&fragment),
+        vec![(
+            "c::users".to_string(),
+            "endpoint:http:GET:/api/users".to_string(),
+            4,
+        )]
+    );
+}
+
+#[test]
 fn wrapped_request_client_requires_api_or_version_prefix() {
     let source = r#"
 class Api {

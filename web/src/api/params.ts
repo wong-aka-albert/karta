@@ -30,6 +30,8 @@ export function archParams(recipe: ViewRecipe): ArchParams {
     reduce: recipe.reduce,
     expand_cross: recipe.expandCross,
     scope: recipe.archScope,
+    tree_mode: recipe.archTreeMode,
+    inline_samples: recipe.archInlineSamples,
   };
 }
 
@@ -46,6 +48,8 @@ export function dsmParams(recipe: ViewRecipe): DsmParams {
     granularity: recipe.dsmGranularity,
     scope: recipe.dsmScope,
     limit: recipe.dsmLimit,
+    sequencing: recipe.dsmSequencing,
+    indirect: recipe.dsmIndirect,
   };
 }
 

@@ -7,7 +7,11 @@
 //! - 条目处理:`class`/`abstract class`/`interface`/`type`/`enum`/`namespace`、
 //!   函数与方法、`const f = () => {}`、导入;
 //! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记
-//!   [`karta_core::UnresolvedRef`] 交给链接阶段。
+//!   [`karta_core::UnresolvedRef`] 交给链接阶段;
+//! - 作用域标注:纯类型位置(`import type`、`import { type Foo }`、类型注解、
+//!   `implements`/接口 `extends`)标 [`EdgeScope::TypeOnly`];`*.test.*` /
+//!   `*.spec.*` / `__tests__` 文件里发出的引用一律标 [`EdgeScope::Test`]
+//!   (测试文件优先于纯类型)。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、内建过滤、统一产出)全部交给
 //! [`karta_core::FragmentBuilder`];本文件只负责 JS/TS 的语法判断与路径策略。
@@ -20,8 +24,8 @@
 //! - **不展开** `enum` 成员、装饰器与表达式体。
 
 use karta_core::{
-    FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
-    make_symbol_id,
+    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
+    Relation, make_symbol_id,
 };
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
@@ -173,6 +177,9 @@ struct Walker<'a, 'tree> {
     bodies: Vec<Body<'tree>>,
     /// 是否处在类型作用域内(类/接口/命名空间体内)。
     in_type_scope: bool,
+    /// 本文件是否是被测试运行器直接加载的测试文件(`*.test.*` 等):
+    /// 为真时所有引用都标 [`EdgeScope::Test`],优先级高于 `TypeOnly`。
+    test_file: bool,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -184,6 +191,18 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             builder: FragmentBuilder::new(file, mode.tag()),
             bodies: Vec::new(),
             in_type_scope: false,
+            test_file: is_test_file(file),
+        }
+    }
+
+    /// 当前发出的引用属于哪个作用域:测试文件优先,其次纯类型位置。
+    fn edge_scope(&self, type_only: bool) -> EdgeScope {
+        if self.test_file {
+            EdgeScope::Test
+        } else if type_only {
+            EdgeScope::TypeOnly
+        } else {
+            EdgeScope::Production
         }
     }
 
@@ -430,24 +449,58 @@ impl<'a, 'tree> Walker<'a, 'tree> {
 
     fn visit_import(&mut self, node: TsNode<'tree>) {
         let line = line_of(node);
+        // `import type …` / `import { type Foo }` / `export type { … } from`:纯类型导入。
+        let edge_scope = self.edge_scope(statement_is_type_only(node));
         for target in self.relative_targets(node) {
-            self.builder.push_file_import(&target, line);
+            self.builder
+                .push_file_import_scoped(&target, line, edge_scope);
         }
     }
 
-    /// `import ... from "x"` / `export ... from "x"` 的候选文件。
-    fn relative_targets(&self, node: TsNode<'tree>) -> Vec<String> {
+    /// `import ... from "x"` / `export ... from "x"` / `import A = require("x")` 的候选文件。
+    ///
+    /// 候选一律由**原始模块说明符**展开(`./a.js` 与 `./a.ts` 都给),不读 tsconfig、
+    /// 不做路径别名归一——别名解析属于索引期上下文,单文件抽取不碰磁盘。
+    fn relative_targets(&mut self, node: TsNode<'tree>) -> Vec<String> {
         let mut targets = Vec::new();
+        let mut requests = std::collections::BTreeSet::new();
+        let mut sources: Vec<TsNode<'tree>> = Vec::new();
         for field in ["source", "source_module"] {
             if let Some(source) = node.child_by_field_name(field) {
-                let text = text_of(source, self.source);
-                targets.extend(relative_candidates(
-                    self.file,
-                    &text,
-                    MODULE_EXTENSIONS,
-                    INDEXES,
-                ));
+                sources.push(source);
             }
+        }
+        // `import A = require("./a")`:说明符挂在 import_require_clause 上。
+        for child in named_children(node) {
+            if child.kind() == "import_require_clause"
+                && let Some(source) = child.child_by_field_name("source")
+            {
+                sources.push(source);
+            }
+        }
+        for source in sources {
+            let text = text_of(source, self.source);
+            requests.insert(
+                text.trim()
+                    .trim_matches(|ch| matches!(ch, '"' | '\'' | '`'))
+                    .to_string(),
+            );
+            targets.extend(relative_candidates(
+                self.file,
+                &text,
+                MODULE_EXTENSIONS,
+                INDEXES,
+            ));
+        }
+        for specifier in requests.into_iter().filter(|value| !value.is_empty()) {
+            self.builder.push_unresolved_scoped(
+                &format!("file:{}", self.file),
+                Relation::Imports,
+                &specifier,
+                "",
+                line_of(node),
+                self.edge_scope(statement_is_type_only(node)),
+            );
         }
         targets
     }
@@ -640,23 +693,21 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             }
             Receiver::Qualified(qualifier) => qualifier,
         };
-        // 局部检查在调用处已完成,这里不再交给 builder 重复过滤。
-        if relation == Relation::Calls {
-            self.builder
-                .emit_call(owner, scope, locals, false, &name, &qualifier, line, POLICY);
-            return;
-        }
-        // `new Foo()`:目标是类型节点,不是函数,`emit_call` 只认函数/方法。
-        if let Some(target) = self
+        // 局部检查在调用处已完成;消歧交给 `resolve_in_file`,这里只补作用域标注。
+        let edge_scope = self.edge_scope(false);
+        let target = self
             .builder
-            .resolve_in_file(&name, &qualifier, scope, relation, POLICY)
-        {
-            self.builder
-                .push_edge(owner.clone(), target, relation, line);
-            return;
+            .resolve_in_file(&name, &qualifier, scope, relation, POLICY);
+        match target {
+            Some(target) => {
+                self.builder
+                    .push_scoped_edge(owner.clone(), target, relation, line, edge_scope);
+            }
+            None => {
+                self.builder
+                    .push_unresolved_scoped(owner, relation, &name, &qualifier, line, edge_scope);
+            }
         }
-        self.builder
-            .push_unresolved(owner, relation, &name, &qualifier, line);
     }
 
     // ---- 引用与边 -------------------------------------------------------------
@@ -692,7 +743,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 let Some((qualifier, name)) = self.name_parts(node) else {
                     return;
                 };
-                self.push_type_relation(owner, &name, &qualifier, relation, line_of(node));
+                self.push_type_relation(owner, &name, &qualifier, relation, line_of(node), true);
             }
             "predefined_type" | "primitive_type" | "string" | "comment" | "number" => {}
             _ => {
@@ -712,22 +763,29 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     }
 
     /// `extends` / `implements` 子句。
+    ///
+    /// 类的 `extends` 是运行期原型链(`Production`);`implements` 与接口的
+    /// `extends` 只存在于编译期,标 `TypeOnly`。
     fn record_heritage(&mut self, owner: &NodeId, node: TsNode<'tree>) {
-        let mut clauses: Vec<(TsNode<'tree>, Relation)> = Vec::new();
+        let mut clauses: Vec<(TsNode<'tree>, Relation, bool)> = Vec::new();
         for child in named_children(node) {
             match child.kind() {
                 "implements_clause" | "super_interfaces" => {
-                    clauses.push((child, Relation::Implements));
+                    clauses.push((child, Relation::Implements, true));
                 }
-                "extends_clause" | "extends_type_clause" | "superclasses" | "superclass" => {
-                    clauses.push((child, Relation::Inherits));
+                "extends_type_clause" => clauses.push((child, Relation::Inherits, true)),
+                "extends_clause" | "superclasses" | "superclass" => {
+                    clauses.push((child, Relation::Inherits, false));
                 }
                 "class_heritage" => {
                     for sub in named_children(child) {
                         match sub.kind() {
-                            "implements_clause" => clauses.push((sub, Relation::Implements)),
-                            "extends_clause" | "extends_type_clause" => {
-                                clauses.push((sub, Relation::Inherits));
+                            "implements_clause" => clauses.push((sub, Relation::Implements, true)),
+                            "extends_type_clause" => {
+                                clauses.push((sub, Relation::Inherits, true));
+                            }
+                            "extends_clause" => {
+                                clauses.push((sub, Relation::Inherits, false));
                             }
                             _ => {}
                         }
@@ -736,12 +794,18 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 _ => {}
             }
         }
-        for (clause, relation) in clauses {
-            self.add_relation_refs(owner, clause, relation);
+        for (clause, relation, type_only) in clauses {
+            self.add_relation_refs(owner, clause, relation, type_only);
         }
     }
 
-    fn add_relation_refs(&mut self, owner: &NodeId, node: TsNode<'tree>, relation: Relation) {
+    fn add_relation_refs(
+        &mut self,
+        owner: &NodeId,
+        node: TsNode<'tree>,
+        relation: Relation,
+        type_only: bool,
+    ) {
         match node.kind() {
             "type_identifier"
             | "identifier"
@@ -750,18 +814,28 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 let Some((qualifier, name)) = self.name_parts(node) else {
                     return;
                 };
-                self.push_type_relation(owner, &name, &qualifier, relation, line_of(node));
+                self.push_type_relation(
+                    owner,
+                    &name,
+                    &qualifier,
+                    relation,
+                    line_of(node),
+                    type_only,
+                );
             }
             "predefined_type" | "primitive_type" | "string" | "comment" | "number" => {}
             _ => {
                 for child in named_children(node) {
-                    self.add_relation_refs(owner, child, relation);
+                    self.add_relation_refs(owner, child, relation, type_only);
                 }
             }
         }
     }
 
     /// 一条类型引用:同文件唯一就落 `EXTRACTED` 边,内建名只在本地定义时才算。
+    ///
+    /// 内建过滤与名字/种类消歧全部由 [`FragmentBuilder`] 决定;这里只把作用域
+    /// (测试文件 / 纯类型位置)带进边与未解析引用。
     fn push_type_relation(
         &mut self,
         owner: &NodeId,
@@ -769,10 +843,30 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         qualifier: &str,
         relation: Relation,
         line: u32,
+        type_only: bool,
     ) {
-        let is_builtin = self.mode.is_builtin(name.trim());
-        self.builder
-            .emit_type_relation(owner, name, qualifier, relation, line, is_builtin, POLICY);
+        let name = name.trim();
+        if name.is_empty() || matches!(name, "Self" | "self" | "cls" | "this") {
+            return;
+        }
+        if self.mode.is_builtin(name) && !self.builder.has_local_type(name) {
+            return;
+        }
+        let edge_scope = self.edge_scope(type_only);
+        let scope = self.builder.scope().to_vec();
+        match self
+            .builder
+            .resolve_in_file(name, qualifier, &scope, relation, POLICY)
+        {
+            Some(target) if target != *owner => {
+                self.builder
+                    .push_scoped_edge(owner.clone(), target, relation, line, edge_scope);
+            }
+            Some(_) => {}
+            None => self
+                .builder
+                .push_unresolved_scoped(owner, relation, name, qualifier, line, edge_scope),
+        }
     }
 
     // ---- 小工具 ---------------------------------------------------------------
@@ -812,6 +906,73 @@ fn starts_uppercase(name: &str) -> bool {
     name.bytes()
         .next()
         .is_some_and(|byte| byte.is_ascii_uppercase())
+}
+
+// ---- 作用域标注:测试文件 / 纯类型导入 -----------------------------------------
+
+/// 路径是否是被测试运行器直接加载的测试文件。
+///
+/// 与核心 `hide_tests` 的口径一致:`*.test.*`、`*.spec.*` 与 `__tests__/` 三类;
+/// `tests/`、`*_test.*` 之类路径约定仍由核心的路径启发式兜底。
+fn is_test_file(path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    let file_name = path.rsplit('/').next().unwrap_or(path.as_str());
+    path.split('/').any(|component| component == "__tests__")
+        || file_name.contains(".test.")
+        || file_name.contains(".spec.")
+}
+
+/// `import` / `export` 语句是否整体只涉及类型。
+///
+/// - `import type { … }` / `export type { … }`:语句级 `type` 关键字;
+/// - `import { type Foo }` / `export { type X }`:所有具名说明符都带 `type`,
+///   且没有默认导入/命名空间导入这类值位置;
+/// - `export * from "…"`:值重导出,不是纯类型。
+fn statement_is_type_only(node: TsNode<'_>) -> bool {
+    if has_type_keyword(node) {
+        return true;
+    }
+    if let Some(clause) = named_children(node)
+        .into_iter()
+        .find(|child| child.kind() == "export_clause")
+    {
+        let specifiers = named_children(clause);
+        return !specifiers.is_empty()
+            && specifiers
+                .iter()
+                .all(|specifier| has_type_keyword(*specifier));
+    }
+    let Some(clause) = named_children(node)
+        .into_iter()
+        .find(|child| child.kind() == "import_clause")
+    else {
+        return false;
+    };
+    let parts = named_children(clause);
+    let has_value_part = parts.iter().any(|part| part.kind() != "named_imports");
+    let mut specifiers = Vec::new();
+    for part in parts {
+        if part.kind() == "named_imports" {
+            specifiers.extend(named_children(part));
+        }
+    }
+    !has_value_part
+        && !specifiers.is_empty()
+        && specifiers
+            .iter()
+            .all(|specifier| has_type_keyword(*specifier))
+}
+
+/// 语句/说明符上是否带 `type` 关键字。
+///
+/// tree-sitter 里 `type` 是匿名 token;`export type * from "…"` 现有 grammar 会把它
+/// 包进 `ERROR`,关键字本身仍在里面,不能因此漏标。
+fn has_type_keyword(node: TsNode<'_>) -> bool {
+    (0..node.child_count()).any(|index| {
+        node.child(index).is_some_and(|child| {
+            child.kind() == "type" || (child.kind() == "ERROR" && has_type_keyword(child))
+        })
+    })
 }
 
 /// 收集参数、局部变量与字段里的名字与类型标注。

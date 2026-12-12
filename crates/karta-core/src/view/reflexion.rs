@@ -1301,6 +1301,8 @@ mod tests {
 
     fn link(src: &str, dst: &str, relation: Relation, line: u32) -> Edge {
         Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: format!("file:{src}"),
             dst: format!("file:{dst}"),
             relation,
@@ -1692,6 +1694,8 @@ mod tests {
         }
         // 现状:b 依赖 a。于是"拟议 a → b"会闭合一条 a → b → a 的回路。
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "b/src/y.rs::from_b".into(),
             dst: "a/src/x.rs::from_a".into(),
             relation: Relation::Calls,
@@ -1889,6 +1893,8 @@ mod tests {
             });
         }
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "core/tests/back_test.rs::back".into(),
             dst: "web/src/app.ts::caller".into(),
             relation: Relation::Calls,

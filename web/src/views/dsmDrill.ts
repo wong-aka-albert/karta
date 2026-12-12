@@ -4,8 +4,8 @@
  * 视图组件只负责画布与事件，这些判断全放在这里，方便单测锁死口径。
  */
 
-import type { DsmItem } from "../api/types";
-import { normalizeRecipe, type ViewRecipe } from "../state/recipe";
+import type { DsmItem, DsmSequencing } from "../api/types";
+import { normalizeDsmSequencing, normalizeRecipe, type ViewRecipe } from "../state/recipe";
 
 /** 行列上限档位：`0` 是「全部（不截断）」，与核心 `DSM_MAX_LIMIT` 封顶配合。 */
 export const DSM_LIMITS = [0, 50, 100, 200, 500, 1_000, 2_000, 5_000] as const;
@@ -60,8 +60,19 @@ export function withDsmLimit(recipe: ViewRecipe, raw: string): ViewRecipe {
 
 /** 工具栏「粒度」下拉：非法值回落到分组。 */
 export function withDsmGranularity(recipe: ViewRecipe, raw: string): ViewRecipe {
-  const granularity = raw === "directory" || raw === "file" ? raw : "group";
+  const granularity =
+    raw === "package" || raw === "directory" || raw === "file" ? raw : "group";
   return normalizeRecipe({ ...recipe, dsmGranularity: granularity });
+}
+
+/** 工具栏「排序」下拉：Lattix 分区 / AEAP / ALAP。 */
+export function withDsmSequencing(recipe: ViewRecipe, raw: DsmSequencing): ViewRecipe {
+  return normalizeRecipe({ ...recipe, dsmSequencing: normalizeDsmSequencing(raw) });
+}
+
+/** Direct / Indirect 传递闭包开关。 */
+export function withDsmIndirect(recipe: ViewRecipe, indirect: boolean): ViewRecipe {
+  return normalizeRecipe({ ...recipe, dsmIndirect: indirect });
 }
 
 /** 面包屑跳转到某一级作用域（`null` 即「全部」）。 */

@@ -3,7 +3,8 @@
 //!
 //! 本文件包含:
 //! - [`scan`] —按 [`Language`] 分派;
-//! - [`emit`]/[`emit_with_expr`] —端点 + `handled_by` 的统一落点;
+//! - [`emit`]/[`emit_with_expr`] —端点 + `handled_by` 的统一落点(经
+//!   [`Builder::route`] 走段前缀 Trie,重复 pattern 去重);
 //! - `scan_rust`/`scan_js`/`scan_python`/`scan_go`/`scan_java` —各语言的保守扫描;
 //! - 前缀模型 [`crate::prefix`] 的接线(`.nest`/`.use`/`Group`/`include_router`)。
 //!
@@ -11,10 +12,15 @@
 //! - 只有"方法 + 路径"都能静态确认才建 `ApiEndpoint`;
 //! - 路由挂在动态前缀(`nest(prefix, …)`、`Group(prefix)`、`include_router(prefix=…)`)下时,
 //!   整组路由丢弃,不退回局部路径(错误端点比漏端点更有害);
+//! - 同一归一 pattern(`/users/:id` 与 `/users/{userId}`)只登记一次,不会产出第二个端点;
 //! - handler 只认同文件唯一同名函数/方法;内联闭包/分发分支落到注册处所属函数或文件;
 //! - YAML、OpenAPI、`$ref`、运行时注册表、宏生成的路由一律不看。
+//!
+//! 精度:路由注册表 + 处理函数是源码静态归一化事实,`handled_by` 标
+//! [`karta_core::Provenance::StaticNormalized`];只能靠跨文件同名解析的具名 handler
+//! 保持默认的启发式档位,不抬精度。
 
-use karta_core::{Language, SourceFile, http_endpoint_id};
+use karta_core::{Language, SourceFile};
 
 use crate::builder::{Builder, Handler};
 use crate::methods::{join_path, standard_method};
@@ -43,10 +49,10 @@ fn emit(
     handler: Handler<'_>,
 ) {
     let full = join_path(prefix, raw_path);
-    let Some(id) = http_endpoint_id(method, &full) else {
+    let Some((id, first)) = builder.route(method, &full, line) else {
         return;
     };
-    if builder.endpoint(&id, line, None) {
+    if first {
         builder.handled_by(&id, line, handler);
     }
 }
@@ -61,10 +67,10 @@ fn emit_with_expr(
     expression: &str,
 ) {
     let full = join_path(prefix, raw_path);
-    let Some(id) = http_endpoint_id(method, &full) else {
+    let Some((id, first)) = builder.route(method, &full, line) else {
         return;
     };
-    if !builder.endpoint(&id, line, None) {
+    if !first {
         return;
     }
     match text::ident_chain(expression) {

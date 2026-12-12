@@ -9,6 +9,23 @@ use crate::manifest::{IndexManifest, LanguageCoverage};
 use crate::query::{ContextSide, QueryOptions, trace_paths};
 use crate::store::GraphFile;
 
+fn evidence(graph: &Graph, src: &str, dst: &str, limit: usize) -> Vec<ContributingCallSite> {
+    contributing_view(
+        graph,
+        src,
+        dst,
+        &ContributingOptions {
+            limit,
+            ..ContributingOptions::default()
+        },
+    )
+    .packages
+    .into_iter()
+    .flat_map(|package| package.file_pairs)
+    .flat_map(|pair| pair.callsites)
+    .collect()
+}
+
 fn add_file(graph: &mut Graph, path: &str, lines: u32) {
     let language = Language::from_path(path)
         .map(|language| language.as_str())
@@ -29,6 +46,8 @@ fn add_symbol(graph: &mut Graph, file: &str, scope: &str, kind: NodeKind, line: 
         language: Language::from_path(file).map(|language| language.as_str().to_string()),
     });
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: format!("file:{file}"),
         dst: id.clone(),
         relation: Relation::Contains,
@@ -41,6 +60,8 @@ fn add_symbol(graph: &mut Graph, file: &str, scope: &str, kind: NodeKind, line: 
 
 fn add_edge(graph: &mut Graph, src: &str, dst: &str, relation: Relation, file: &str, line: u32) {
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: src.to_string(),
         dst: dst.to_string(),
         relation,
@@ -259,6 +280,8 @@ fn fixture() -> (Graph, GraphFile, IndexManifest) {
     );
 
     let unresolved = UnresolvedRef {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: dag_a,
         relation: Relation::Calls,
         name: "missing".into(),
@@ -332,7 +355,16 @@ fn closure(view: &ArchitectureView, reduce: bool) -> BTreeSet<(String, String)> 
 #[test]
 fn architecture_marks_cycles_reduction_packages_and_isolated_groups() {
     let (graph, _, _) = fixture();
-    let view = architecture_view(&graph, &ArchOptions::default());
+    let view = architecture_view(
+        &graph,
+        &ArchOptions {
+            filters: FilterOptions {
+                hide_tests: false,
+                ..FilterOptions::default()
+            },
+            ..ArchOptions::default()
+        },
+    );
     assert!(edge(&view, "group:crates/cycle_a", "group:crates/cycle_b").is_feedback_cycle);
     assert!(edge(&view, "group:crates/cycle_b", "group:crates/cycle_a").is_feedback_cycle);
     assert!(edge(&view, "group:crates/dag_a", "group:crates/dag_c").is_transitive_redundant);
@@ -348,7 +380,7 @@ fn architecture_marks_cycles_reduction_packages_and_isolated_groups() {
     assert!(view.nodes.iter().all(|node| node.path != "web"));
 
     let package = edge(&view, "group:plugins/go_main", "group:plugins/go_lib");
-    assert_eq!(package.ref_count, 1);
+    assert_eq!(package.raw_ref_count, 1);
     assert_eq!(package.sample_callsites[0].line, 1);
     assert_eq!(
         package.sample_callsites[0].file.as_deref(),
@@ -363,7 +395,7 @@ fn architecture_marks_cycles_reduction_packages_and_isolated_groups() {
         dag_group.directory_count, 1,
         "省略 src 源码根，仅保留 tests 目录"
     );
-    let contributing = contributing_links(&graph, "crates/dag_a", "crates/dag_c", 10);
+    let contributing = evidence(&graph, "group:crates/dag_a", "group:crates/dag_c", 10);
     assert_eq!(contributing.len(), 1);
     assert_eq!(contributing[0].line, 12);
 
@@ -438,7 +470,7 @@ fn architecture_marks_cycles_reduction_packages_and_isolated_groups() {
             .any(|node| node.id == "dir:crates/dag_b/src")
     );
 
-    let precise = contributing_links_for_endpoints(
+    let precise = evidence(
         &graph,
         "file:crates/dag_a/src/lib.rs",
         "file:crates/dag_c/src/lib.rs",
@@ -446,7 +478,7 @@ fn architecture_marks_cycles_reduction_packages_and_isolated_groups() {
     );
     assert_eq!(precise.len(), 1);
     assert!(
-        contributing_links_for_endpoints(
+        evidence(
             &graph,
             "file:crates/dag_a/tests/a_test.rs",
             "file:crates/dag_c/src/lib.rs",
@@ -633,6 +665,10 @@ fn butterfly_dsm_treemap_and_overlays_are_complete() {
     let file_dsm = dsm_view(
         &graph,
         &DsmOptions {
+            filters: FilterOptions {
+                hide_tests: false,
+                ..FilterOptions::default()
+            },
             granularity: DsmGranularity::File,
             ..DsmOptions::default()
         },
@@ -864,6 +900,8 @@ fn entry_discovery_balances_across_kinds_without_main_helpers_crowding() {
             10 + index,
         );
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: main_fn.clone(),
             dst: helper.clone(),
             relation: Relation::Calls,
@@ -872,6 +910,8 @@ fn entry_discovery_balances_across_kinds_without_main_helpers_crowding() {
             line: 2,
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: helper,
             dst: leaf_a.clone(),
             relation: Relation::Calls,
@@ -896,6 +936,8 @@ fn entry_discovery_balances_across_kinds_without_main_helpers_crowding() {
     );
     for root in [&handler, &api] {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: root.clone(),
             dst: leaf_a.clone(),
             relation: Relation::Calls,
@@ -904,6 +946,8 @@ fn entry_discovery_balances_across_kinds_without_main_helpers_crowding() {
             line: 2,
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: root.clone(),
             dst: leaf_b.clone(),
             relation: Relation::Calls,
@@ -1125,15 +1169,15 @@ fn arch_expands_one_level_and_drills_progressively() {
         "a 展开后跨目录边收敛到未展开的 dir:src/b: {:?}",
         second.edges
     );
-    let evidence = contributing_links_for_endpoints(&graph, "dir:src/a", "dir:src/b", 50);
-    assert_eq!(evidence.len(), 2);
-    assert!(evidence.iter().all(|edge| {
+    let callsites = evidence(&graph, "dir:src/a", "dir:src/b", 50);
+    assert_eq!(callsites.len(), 2);
+    assert!(callsites.iter().all(|edge| {
         edge.file
             .as_deref()
             .is_some_and(|file| file.starts_with("src/a/"))
     }));
     assert!(
-        contributing_links_for_endpoints(&graph, "dir:src/a", "dir:src/c", 50).is_empty(),
+        evidence(&graph, "dir:src/a", "dir:src/c", 50).is_empty(),
         "dir 端点不能跨目录串味"
     );
 }
@@ -1634,6 +1678,7 @@ fn arch_module_declaration_covers_rust_2018_and_root_entries() {
         DependencyLink {
             src_file: src.to_string(),
             dst_file: dst.to_string(),
+            edge_id: 0,
             evidence: PathEdge {
                 src: format!("{src}::a"),
                 dst: format!("{dst}::b"),

@@ -14,11 +14,11 @@
 use std::path::Path;
 
 use karta_core::{
-    ArchSpec, ClusterOptions, ContractOptions, DataModelOptions, DomainOptions, EventsOptions,
-    ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowOptions, Graph, GraphFile,
-    IndexManifest, IndexStatus, NodeKind, QueryOptions, ReflexionOptions, Relation, SymbolQuery,
-    architecture_view, audit_overlay, butterfly_view, cluster_view, contracts_view,
-    contributing_links_for_endpoints, data_model_view, domain_model_view, dsm_view,
+    ArchSpec, ClusterOptions, ContractOptions, ContributingOptions, DataModelOptions,
+    DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
+    FlowOptions, Graph, GraphFile, IndexManifest, IndexStatus, NodeKind, QueryOptions,
+    ReflexionOptions, Relation, SymbolQuery, architecture_view, audit_overlay, butterfly_view,
+    cluster_view, contracts_view, contributing_view, data_model_view, domain_model_view, dsm_view,
     entry_flow_view, events_view, export_view, impact_overlay, reflexion_view, resolve_target,
     search, symbol_context, trace_paths, treemap_view,
 };
@@ -128,13 +128,15 @@ impl VizEngine {
         to_json(data_model_view(&self.graph, &options))
     }
 
-    /// 跨分组 Contributing Links。
-    pub fn contributing(&self, src: &str, dst: &str, limit: usize) -> Result<String, JsValue> {
-        to_json(serde_json::json!({
-            "src": src,
-            "dst": dst,
-            "links": contributing_links_for_endpoints(&self.graph, src, dst, limit.clamp(1, 500)),
-        }))
+    /// 按过滤器、树模式与原始边 ID 展开无损证据树。
+    pub fn contributing(
+        &self,
+        src: &str,
+        dst: &str,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        let options: ContributingOptions = parse_or_default(options_json)?;
+        to_json(contributing_view(&self.graph, src, dst, &options))
     }
 
     /// 焦点蝴蝶流。
@@ -433,6 +435,8 @@ mod tests {
             ("src/lib.rs::Order", "src/lib.rs::Item", Relation::HasField),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,
@@ -482,6 +486,8 @@ mod tests {
             });
         }
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "src/a/one.rs::one".into(),
             dst: "src/b/two.rs::two".into(),
             relation: Relation::Calls,
@@ -602,6 +608,8 @@ mod tests {
             ),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,
@@ -759,6 +767,8 @@ mod tests {
             ),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,
@@ -833,6 +843,8 @@ mod tests {
             });
         }
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: "a/src/lib.rs::run".into(),
             dst: "b/src/lib.rs::call".into(),
             relation: Relation::Calls,
@@ -921,6 +933,8 @@ mod tests {
             ),
         ] {
             graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
                 src: src.into(),
                 dst: dst.into(),
                 relation,

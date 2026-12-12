@@ -723,6 +723,8 @@ mod tests {
 
     fn edge(src: &str, dst: &str, relation: Relation) -> Edge {
         Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.to_string(),
             dst: dst.to_string(),
             relation,

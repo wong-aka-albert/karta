@@ -10,10 +10,15 @@
 //!
 //! 客户端**不建节点**:只产出 `calls_endpoint` 未解析引用,由链接阶段按规范 ID 汇合;
 //! 纯动态 URL(`fetch(url)`、`` `${base}${path}` ``)一律跳过。
+//!
+//! 匹配口径:目标 ID 由 [`Builder::calls_target`] 给出。同文件里已登记的服务端路由
+//! 先做**逐段**匹配(`/users/42` 落到 `/users/{param}`),命中就指向真实端点;没有命中
+//! 就保留调用处自己的规范路径,不做跨段 substring 猜测。整条引用的精度是
+//! [`karta_core::Provenance::StaticNormalized`](路径由字面量静态归一化得到)。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use karta_core::{Language, SourceFile, canonical_http_path, http_endpoint_id};
+use karta_core::{Language, SourceFile, canonical_http_path};
 
 use crate::builder::Builder;
 use crate::methods::standard_method;
@@ -36,6 +41,7 @@ pub(crate) fn scan(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
 
 /// JS/TS:`fetch` / `axios.*` / `this.request(...)` 等封装调用。
 fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let constants = string_constants(file.source);
     for (base, line_text) in text::logical_lines(file.source) {
         for call in text::calls(&line_text) {
             let Some(args) = text::split_args(&line_text, call.open) else {
@@ -72,7 +78,8 @@ fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
             let Some(method) = method else {
                 continue;
             };
-            let Some(canonical) = canonical_http_path(&literal.value) else {
+            let folded = fold_template_constants(&literal.value, &constants);
+            let Some(canonical) = canonical_http_path(&folded) else {
                 continue;
             };
             if static_asset(&canonical) {
@@ -81,7 +88,7 @@ fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
             if wrapped && !wrapped_path(&canonical) {
                 continue;
             }
-            let Some(id) = http_endpoint_id(method, &canonical) else {
+            let Some(id) = builder.calls_target(method, &canonical) else {
                 continue;
             };
             let line = text::line_of_offset(&line_text, base, literal.start);
@@ -92,6 +99,7 @@ fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
 
 /// Rust:`reqwest::get`、`reqwest::Client` 变量与 `.send()` 链。
 fn scan_rust(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let constants = string_constants(file.source);
     let mut clients: BTreeSet<String> = BTreeSet::new();
     for (base, line_text) in text::logical_lines(file.source) {
         if line_text.contains("reqwest::Client")
@@ -127,13 +135,14 @@ fn scan_rust(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
             if literal.end != path_span.1 {
                 continue;
             }
-            let Some(canonical) = canonical_http_path(&literal.value) else {
+            let folded = fold_template_constants(&literal.value, &constants);
+            let Some(canonical) = canonical_http_path(&folded) else {
                 continue;
             };
             if static_asset(&canonical) {
                 continue;
             }
-            let Some(id) = http_endpoint_id(method, &canonical) else {
+            let Some(id) = builder.calls_target(method, &canonical) else {
                 continue;
             };
             let line = text::line_of_offset(&line_text, base, literal.start);
@@ -223,6 +232,72 @@ fn static_asset(canonical: &str) -> bool {
     })
 }
 
+/// 收集同文件可证明的字符串常量；动态初始化与表达式不求值。
+fn string_constants(source: &str) -> BTreeMap<String, String> {
+    let mut constants = BTreeMap::new();
+    for (_, line) in text::logical_lines(source) {
+        if let Some((name, value)) = string_constant(&line, &constants) {
+            constants.insert(name, value);
+        }
+    }
+    constants
+}
+
+fn string_constant(line: &str, constants: &BTreeMap<String, String>) -> Option<(String, String)> {
+    let line = line.trim_start();
+    let rest = ["pub(crate) const ", "export const ", "pub const ", "const "]
+        .into_iter()
+        .find_map(|prefix| line.strip_prefix(prefix))?;
+    let (name, end) = text::read_ident(rest, 0)?;
+    let rest = rest.get(end..)?;
+    let equal = rest.find('=')?;
+    let annotation = rest.get(..equal)?.trim();
+    if !annotation.is_empty()
+        && (!annotation.starts_with(':') || annotation.contains(';') || annotation.contains('('))
+    {
+        return None;
+    }
+    let start = text::skip_trivia(rest, equal + 1);
+    let literal = text::read_string_literal(rest, start)?;
+    let trailing = rest.get(literal.end..)?.trim();
+    if !matches!(trailing, "" | ";" | "as const;") {
+        return None;
+    }
+    let value = fold_template_constants(&literal.value, constants);
+    if value.contains("${") {
+        return None;
+    }
+    Some((name.to_string(), value))
+}
+
+/// 仅替换 `${IDENT}` 形式的已知常量，其它动态段原样交给路径归一化。
+fn fold_template_constants(value: &str, constants: &BTreeMap<String, String>) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        output.push_str(rest.get(..start).unwrap_or(""));
+        let expression = rest.get(start + 2..).unwrap_or("");
+        let Some(close) = expression.find('}') else {
+            output.push_str(rest);
+            return output;
+        };
+        let name = expression.get(..close).unwrap_or("");
+        if let Some(value) = constants.get(name)
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        {
+            output.push_str(value);
+        } else {
+            output.push_str(rest.get(start..start + close + 3).unwrap_or(""));
+        }
+        rest = expression.get(close + 1..).unwrap_or("");
+    }
+    output.push_str(rest);
+    output
+}
+
 /// Rust `let <var> = …` 的变量名。
 fn rust_let_var(line_text: &str) -> Option<String> {
     let at = line_text.find("let ")?;
@@ -243,4 +318,35 @@ fn rust_let_var(line_text: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+#[cfg(test)]
+mod constant_tests {
+    use super::*;
+
+    #[test]
+    fn folds_only_same_file_string_constants() {
+        let constants = string_constants(
+            r#"
+const BASE = "/api";
+const USERS: string = `${BASE}/users`;
+const DYNAMIC = `${host}/api`;
+pub const RUST_BASE: &str = "/rust";
+"#,
+        );
+        assert_eq!(constants.get("BASE").map(String::as_str), Some("/api"));
+        assert_eq!(
+            constants.get("USERS").map(String::as_str),
+            Some("/api/users")
+        );
+        assert_eq!(
+            constants.get("RUST_BASE").map(String::as_str),
+            Some("/rust")
+        );
+        assert!(!constants.contains_key("DYNAMIC"));
+        assert_eq!(
+            fold_template_constants("${BASE}/users/${id}", &constants),
+            "/api/users/${id}"
+        );
+    }
 }

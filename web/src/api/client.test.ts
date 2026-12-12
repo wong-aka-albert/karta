@@ -4,21 +4,16 @@ import type {
   ContractsView,
   DataModelParams,
   DataModelView,
-  ReflexionParams,
 } from "./types";
 import {
   HttpBridgeClient,
   archOptions,
   contractOptions,
   contractQuery,
-  dataModelFromWasm,
   dataModelOptions,
   dataModelQuery,
   dsmOptions,
-  exportFromWasm,
   exportQuery,
-  reflexionFromWasm,
-  reflexionOptions,
 } from "./client";
 
 const view: ContractsView = {
@@ -330,32 +325,8 @@ describe("WASM DataModelOptions 口径", () => {
   });
 
   it("WASM 侧调用真实的 data_model 导出，参数结构与 core DataModelOptions 一致", () => {
-    const payload: DataModelView = {
-      mode: "erd",
-      erd_hops: 2,
-      summary: {
-        total_tables: 0,
-        shared_write_count: 0,
-        implicit_count: 0,
-        single_owner_count: 0,
-        read_only_count: 0,
-        foreign_key_count: 0,
-      },
-      containers: [],
-      tables: [],
-      parties: [],
-      edges: [],
-      truncated: false,
-      total_count: 0,
-      hints: ["焦点表 table:ghosts 不在索引里;当前图共有 0 张表。"],
-    };
-    const calls: string[] = [];
-    const engine = {
-      data_model: (options: string) => {
-        calls.push(options);
-        return JSON.stringify(payload);
-      },
-    };
+    // 引擎调用搬到 `workers/wasmProjection.ts`（见 `workers/wasmProjection.test.ts`）；
+    // 这里只锁定主线程组装出的 options 结构与字段顺序。
     const source: DataModelParams = {
       hide_tests: true,
       extracted_only: false,
@@ -367,11 +338,7 @@ describe("WASM DataModelOptions 口径", () => {
       erd_hops: 2,
       limit: 40,
     };
-    expect(dataModelFromWasm(engine, source)).toEqual(payload);
-    expect(calls).toHaveLength(1);
-    expect(JSON.parse(calls[0]!)).toEqual(dataModelOptions(source));
-    // 参数结构逐字段对齐 core：不夹带 Bridge 的扁平字段。
-    expect(Object.keys(JSON.parse(calls[0]!) as object).sort()).toEqual([
+    expect(Object.keys(dataModelOptions(source)).sort()).toEqual([
       "erd_hops",
       "filters",
       "focus_table",
@@ -380,9 +347,10 @@ describe("WASM DataModelOptions 口径", () => {
       "scope",
       "shared_writes_only",
     ]);
+    expect(JSON.parse(JSON.stringify(dataModelOptions(source)))).toEqual(dataModelOptions(source));
   });
 });
-describe("导出参数与离线导出", () => {
+describe("导出查询串", () => {
   it("Bridge 查询串只带非空参数，视图/格式始终显式", () => {
     const query = exportQuery({
       view: "events",
@@ -402,77 +370,6 @@ describe("导出参数与离线导出", () => {
     expect(query.topic_prefix).toBe("order.");
     expect(query.focus).toBeNull();
     expect(query.depth).toBe(4);
-  });
-
-  it("WASM 导出把参数原样交给引擎并解析文档", () => {
-    const calls: string[] = [];
-    const document = {
-      content: [
-        "// karta export · view=events format=mermaid",
-        "flowchart LR",
-        "",
-      ].join("\n"),
-      format: "mermaid",
-      view: "events",
-      truncated: false,
-      node_count: 2,
-      edge_count: 1,
-      hints: [],
-    };
-    const engine = {
-      export_diagram(request: string) {
-        calls.push(request);
-        return JSON.stringify(document);
-      },
-    } as unknown as Parameters<typeof exportFromWasm>[0];
-    const params = { view: "events", format: "mermaid", focus: "src/a.rs::send" } as const;
-    expect(exportFromWasm(engine, params)).toEqual(document);
-    expect(calls).toHaveLength(1);
-    expect(JSON.parse(calls[0]!)).toEqual(params);
-  });
-
-  it("引擎抛错时原样冒泡（反射缺 TOML 不吞成空文档）", () => {
-    const engine = {
-      export_diagram() {
-        throw new Error("逻辑反射导出需要 karta.arch.toml");
-      },
-    } as unknown as Parameters<typeof exportFromWasm>[0];
-    expect(() => exportFromWasm(engine, { view: "reflexion", format: "mermaid" }))
-      .toThrow(/arch\.toml/);
-  });
-});
-
-describe("离线逻辑反射", () => {
-  const params: ReflexionParams = {
-    hide_tests: true,
-    extracted_only: false,
-    relations: ["imports", "calls"],
-    scope: "core",
-    violations_only: true,
-    limit: 120,
-  };
-
-  it("ArchSpec JSON 与选项原样交给引擎", () => {
-    const calls: Array<{ spec: string; options: string }> = [];
-    const engine = {
-      reflexion(spec: string, options: string) {
-        calls.push({ spec, options });
-        return JSON.stringify({ modules: [], edges: [], absent_rules: [], unmapped_files: [], summary: {}, warnings: [], truncated: false });
-      },
-    } as unknown as Parameters<typeof reflexionFromWasm>[0];
-    const spec = JSON.stringify({ version: 1, mode: "allowlist", modules: [], allow: [], forbid: [] });
-    const view = reflexionFromWasm(engine, spec, params);
-    expect(view.modules).toEqual([]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.spec).toBe(spec);
-    expect(JSON.parse(calls[0]!.options)).toEqual(reflexionOptions(params));
-    // 选项结构逐字段对齐 core ReflexionOptions。
-    expect(Object.keys(JSON.parse(calls[0]!.options) as object).sort()).toEqual([
-      "filters",
-      "limit",
-      "scope",
-      "violations_only",
-    ]);
   });
 });
 
@@ -522,15 +419,93 @@ describe("架构/DSM 的新参数贯通", () => {
       "expand_cross_edges",
       "expanded_containers",
       "filters",
+      "inline_samples",
       "reduce",
       "scope",
+      "tree_mode",
     ]);
     expect(arch.scope).toBeNull();
+    expect(arch.tree_mode).toBe("physical");
+    expect(arch.inline_samples).toBe(false);
 
     const dsm = dsmOptions({ ...filters, granularity: "file", scope: "src/api", limit: 0 });
-    expect(Object.keys(dsm).sort()).toEqual(["filters", "granularity", "limit", "scope"]);
+    expect(Object.keys(dsm).sort()).toEqual([
+      "filters",
+      "granularity",
+      "indirect",
+      "limit",
+      "scope",
+      "sequencing",
+    ]);
     expect(dsm.limit).toBe(0);
     expect(dsm.granularity).toBe("file");
     expect(dsm.scope).toBe("src/api");
+    expect(dsm.sequencing).toBe("component_partition");
+    expect(dsm.indirect).toBe(false);
+  });
+});
+
+describe("HttpBridgeClient.contributing：v1 证据树查询串", () => {
+  it("src/dst/limit/scope/tree_mode/edge_ids 与可选过滤位一起发出", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({
+        src: "group:core",
+        dst: "group:web",
+        total: 0,
+        truncated: false,
+        links: [],
+        packages: [],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+
+    const client = new HttpBridgeClient();
+    await client.contributing("group:core", "group:web", {
+      limit: 300,
+      scope: "crates",
+      tree_mode: "logical_domain",
+      edge_ids: [7, 8],
+      filters: {
+        hide_tests: true,
+        extracted_only: true,
+        relations: ["calls"],
+        include_type_only: true,
+        include_build_dev: false,
+        min_provenance: "contract_anchored",
+      },
+    });
+
+    const url = new URL(urls[0]!, "http://localhost");
+    expect(url.pathname).toBe("/api/view/contributing");
+    expect(url.searchParams.get("src")).toBe("group:core");
+    expect(url.searchParams.get("dst")).toBe("group:web");
+    expect(url.searchParams.get("limit")).toBe("300");
+    expect(url.searchParams.get("scope")).toBe("crates");
+    expect(url.searchParams.get("tree_mode")).toBe("logical_domain");
+    expect(url.searchParams.get("edge_ids")).toBe("7,8");
+    expect(url.searchParams.get("include_type_only")).toBe("true");
+    expect(url.searchParams.get("include_build_dev")).toBe("false");
+    expect(url.searchParams.get("min_provenance")).toBe("contract_anchored");
+    expect(url.searchParams.get("extracted_only")).toBe("true");
+    vi.unstubAllGlobals();
+  });
+
+  it("缺省参数：limit=100、physical、不带 scope/edge_ids", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({
+        src: "a", dst: "b", total: 0, truncated: false, links: [], packages: [],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const client = new HttpBridgeClient();
+    await client.contributing("a", "b");
+    const url = new URL(urls[0]!, "http://localhost");
+    expect(url.searchParams.get("limit")).toBe("100");
+    expect(url.searchParams.get("tree_mode")).toBe("physical");
+    expect(url.searchParams.has("scope")).toBe(false);
+    expect(url.searchParams.has("edge_ids")).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

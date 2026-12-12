@@ -1,4 +1,4 @@
-import type { Confidence, PathEdge, Relation } from "../api/types";
+import type { Confidence, ContributingView, EdgeScope, PathEdge, Provenance, Relation } from "../api/types";
 
 /** 检视器里一条可点明细（目前用于业务域卡片的错位文件）。 */
 export interface InspectorDetailItem {
@@ -36,7 +36,9 @@ export interface InspectorNode {
 
 export type InspectorValue =
   | { type: "node"; node: InspectorNode }
-  | { type: "edge"; title: string; links: PathEdge[] };
+  | { type: "edge"; title: string; links: PathEdge[] }
+  /** v1 证据树：Package → FilePair → file:line（DSM 单元格 / 架构聚合边共用）。 */
+  | { type: "evidence"; title: string; view: ContributingView };
 
 export interface SourceRequest {
   file: string;
@@ -210,6 +212,7 @@ export function relationPresentation(relation: PathEdge["relation"]): {
     case "contains": return { action: "包含", sourceRole: "容器", targetRole: "包含项" };
     case "defines": return { action: "定义", sourceRole: "定义方", targetRole: "定义项" };
     case "uses": return { action: "使用", sourceRole: "使用方", targetRole: "被使用符号" };
+    case "manifest_dep": return { action: "清单依赖", sourceRole: "依赖方包", targetRole: "被依赖包" };
     case "calls_endpoint": return { action: "跨端调用", sourceRole: "调用方", targetRole: "接口端点" };
     case "handled_by": return { action: "路由绑定", sourceRole: "接口端点", targetRole: "处理方" };
     case "reads_table": return { action: "读取", sourceRole: "读取方", targetRole: "数据表" };
@@ -233,6 +236,7 @@ export function relationShortLabel(relation: Relation): string {
     case "implements": return "接口实现";
     case "inherits": return "类型继承";
     case "uses": return "类型使用";
+    case "manifest_dep": return "清单依赖";
     case "contains": return "包含";
     case "defines": return "定义";
     case "calls_endpoint": return "接口调用";
@@ -345,4 +349,38 @@ export function initialSourceWindow(params: {
     start,
     end: start + SOURCE_FULL_WINDOW - 1,
   };
+}
+
+/** 来源精度的短标签与提示（证据树/边标签共用）。 */
+export const PROVENANCE_LABELS: Record<Provenance, string> = {
+  exact_compiler: "编译精确",
+  contract_anchored: "契约锚定",
+  static_normalized: "静态规范化",
+  heuristic_ast: "启发式",
+  speculative: "推测",
+};
+
+export const PROVENANCE_HINTS: Record<Provenance, string> = {
+  exact_compiler: "编译数据库或包清单给出的精确事实",
+  contract_anchored: "OpenAPI / Proto 等跨端契约锚定",
+  static_normalized: "经静态导入、导出或规范化规则解析",
+  heuristic_ast: "单文件 AST + 保守名称解析",
+  speculative: "低置信推测，仅供审计",
+};
+
+export function provenanceLabel(provenance: Provenance): string {
+  return PROVENANCE_LABELS[provenance];
+}
+
+/** `EdgeScope` 的短标签（证据行右侧）。 */
+export const EDGE_SCOPE_LABELS: Record<EdgeScope, string> = {
+  production: "生产",
+  test: "测试",
+  type_only: "仅类型",
+  build_dev: "构建/开发",
+  generated: "生成",
+};
+
+export function edgeScopeLabel(scope: EdgeScope): string {
+  return EDGE_SCOPE_LABELS[scope];
 }

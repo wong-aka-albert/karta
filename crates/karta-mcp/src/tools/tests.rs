@@ -43,6 +43,8 @@ fn service() -> GraphService {
         language: Some("rust".into()),
     });
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "src/lib.rs::main".into(),
         dst: "src/lib.rs::run".into(),
         relation: Relation::Calls,
@@ -162,6 +164,8 @@ fn contracts_service() -> GraphService {
         ),
     ] {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.into(),
             dst: dst.into(),
             relation,
@@ -197,6 +201,8 @@ fn business_service(field_relation: Relation) -> GraphService {
         language: Some("rust".into()),
     });
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "src/model.rs::Order".into(),
         dst: "src/model.rs::Item".into(),
         relation: field_relation,
@@ -484,6 +490,8 @@ fn query_contracts_caps_participants_per_side() {
             language: Some("rust".into()),
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: id,
             dst: "endpoint:http:GET:/api/view/arch".into(),
             relation: Relation::CallsEndpoint,
@@ -706,6 +714,8 @@ fn tables_service() -> GraphService {
         ),
     ] {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.into(),
             dst: dst.into(),
             relation,
@@ -911,6 +921,8 @@ fn query_tables_caps_parties_per_table() {
             language: Some("rust".into()),
         });
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: id,
             dst: "table:orders".into(),
             relation: Relation::WritesTable,
@@ -1064,6 +1076,8 @@ fn events_service() -> GraphService {
         ),
     ] {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.into(),
             dst: dst.into(),
             relation,
@@ -1478,6 +1492,8 @@ fn architecture_returns_topology_and_contributing_links() {
         language: Some("rust".into()),
     });
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "crates/a/src/lib.rs::foo".into(),
         dst: "crates/b/src/lib.rs::bar".into(),
         relation: Relation::Calls,
@@ -1487,9 +1503,12 @@ fn architecture_returns_topology_and_contributing_links() {
     });
     let svc = GraphService::from_graph(graph, "/repo");
 
-    let overview = call(&svc, "architecture", &json!({})).unwrap();
+    let overview = call(&svc, "architecture", &json!({"cycle_report": true})).unwrap();
     let parsed: Value = serde_json::from_str(&text(&overview)).unwrap();
     assert_eq!(parsed["groups"].as_array().unwrap().len(), 2);
+    assert!(parsed["metrics"]["ccd"].as_u64().unwrap() > 0);
+    assert!(parsed["scc_attributions"].is_array());
+    assert!(parsed["mfas_edges"].is_array());
     assert_eq!(parsed["edges"][0]["src"], "group:crates/a");
     assert_eq!(parsed["edges"][0]["dst"], "group:crates/b");
 
@@ -1501,7 +1520,10 @@ fn architecture_returns_topology_and_contributing_links() {
     .unwrap();
     let parsed_links: Value = serde_json::from_str(&text(&links)).unwrap();
     assert_eq!(parsed_links["total"], 1);
-    assert_eq!(parsed_links["links"][0]["line"], 2);
+    assert_eq!(
+        parsed_links["packages"][0]["file_pairs"][0]["callsites"][0]["line"],
+        2
+    );
 }
 
 #[test]
@@ -1618,6 +1640,8 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         language: Some("rust".into()),
     });
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "src/lib.rs::main".into(),
         dst: "src/lib.rs::run".into(),
         relation: Relation::Calls,
@@ -1626,6 +1650,8 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         line: 2,
     });
     let unresolved = vec![karta_core::UnresolvedRef {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "src/lib.rs::run".into(),
         relation: Relation::Calls,
         name: "missing_fn".into(),
@@ -1808,6 +1834,8 @@ fn callers_prioritizes_production_over_tests() {
         ("src/lib.rs::tests::case", "src/lib.rs", 22u32),
     ] {
         graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
             src: src.into(),
             dst: "src/lib.rs::run".into(),
             relation: Relation::Calls,
@@ -1904,6 +1932,8 @@ reason = "前端不得直接调用核心"
         });
     }
     graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
         src: "core/src/lib.rs::run".into(),
         dst: "web/src/app.ts::caller".into(),
         relation: Relation::Calls,

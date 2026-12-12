@@ -11,8 +11,8 @@
 use std::fs;
 
 use karta_core::{
-    Confidence, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions, IndexResult,
-    Relation, build_index_cached, display_path,
+    Confidence, EdgeScope, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions,
+    IndexResult, Relation, build_index_cached, display_path,
 };
 use karta_java::JavaExtractor;
 
@@ -189,4 +189,71 @@ fn incremental_rebuild_matches_full_for_java() {
             Relation::Calls
         )
     );
+}
+
+/// `import static a.b.C.run;` 之后的裸 `run()`:靠「成员名 → 类型短名」事实跨文件收窄。
+#[test]
+fn static_import_resolves_cross_file_call() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let files: &[(&str, &str)] = &[
+        (
+            "src/main/java/com/example/util/Helper.java",
+            "package com.example.util;\n\npublic class Helper {\n    public static void run() {}\n}\n",
+        ),
+        (
+            "src/main/java/com/example/app/Service.java",
+            "package com.example.app;\n\nimport static com.example.util.Helper.run;\n\npublic class Service {\n    public void handle() {\n        run();\n    }\n}\n",
+        ),
+    ];
+    for (path, source) in files {
+        let full = dir.path().join(path);
+        fs::create_dir_all(full.parent().expect("父目录")).expect("建目录");
+        fs::write(&full, source).expect("写文件");
+    }
+    let result = index(dir.path());
+    assert_eq!(
+        targets(
+            &result.graph,
+            "src/main/java/com/example/app/Service.java::Service::handle",
+            Relation::Calls
+        ),
+        ["src/main/java/com/example/util/Helper.java::Helper::run"],
+        "static 导入的裸调用要落到声明类的方法: {:?}",
+        result
+            .graph
+            .out_edges("src/main/java/com/example/app/Service.java::Service::handle")
+            .collect::<Vec<_>>()
+    );
+}
+
+/// `src/test/**` 的调用边在链接之后仍是 `EdgeScope::Test`。
+#[test]
+fn java_test_source_calls_stay_in_test_scope() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let files: &[(&str, &str)] = &[
+        (
+            "src/main/java/com/example/util/Helper.java",
+            "package com.example.util;\n\npublic class Helper {\n    public static void run() {}\n}\n",
+        ),
+        (
+            "src/test/java/com/example/app/ServiceTest.java",
+            "package com.example.app;\n\nimport static com.example.util.Helper.run;\n\npublic class ServiceTest {\n    public void handle() {\n        run();\n    }\n}\n",
+        ),
+    ];
+    for (path, source) in files {
+        let full = dir.path().join(path);
+        fs::create_dir_all(full.parent().expect("父目录")).expect("建目录");
+        fs::write(&full, source).expect("写文件");
+    }
+    let result = index(dir.path());
+    let edge = result
+        .graph
+        .out_edges("src/test/java/com/example/app/ServiceTest.java::ServiceTest::handle")
+        .find(|edge| edge.relation == Relation::Calls)
+        .expect("测试源码对生产方法的调用要落边");
+    assert_eq!(
+        edge.dst,
+        "src/main/java/com/example/util/Helper.java::Helper::run"
+    );
+    assert_eq!(edge.scope, EdgeScope::Test, "链接阶段不得洗掉测试作用域");
 }

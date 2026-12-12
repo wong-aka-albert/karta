@@ -78,6 +78,117 @@ fn targets(graph: &Graph, src: &str, relation: Relation) -> Vec<String> {
     targets
 }
 
+/// 边的目标 → 作用域(同一目标多行时取第一条,测试里都只有一条)。
+fn scopes(graph: &Graph, src: &str, relation: Relation) -> Vec<(String, karta_core::EdgeScope)> {
+    let mut edges: Vec<(String, karta_core::EdgeScope)> = graph
+        .out_edges(src)
+        .filter(|edge| edge.relation == relation)
+        .map(|edge| (edge.dst.clone(), edge.scope))
+        .collect();
+    edges.sort();
+    edges
+}
+
+/// TypeScript barrel / `import type` / 测试文件夹具。
+fn barrel_workspace() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let files: &[(&str, &str)] = &[
+        (
+            "web/lib/index.ts",
+            "export * from \"./core\";\nexport type { Model } from \"./types\";\n",
+        ),
+        (
+            "web/lib/core.ts",
+            "export function compute(): number {\n  return 1;\n}\n",
+        ),
+        (
+            "web/lib/types.ts",
+            "export interface Model {\n  id: string;\n}\n",
+        ),
+        (
+            "web/lib/app.ts",
+            "import type { Model } from \"./types\";\nimport { compute } from \"./core\";\n\nexport function run(model: Model): number {\n  return compute();\n}\n",
+        ),
+        (
+            "web/lib/app.test.ts",
+            "import { compute } from \"./core\";\n\nexport function checks(): boolean {\n  return compute() === 1;\n}\n",
+        ),
+    ];
+    for (path, source) in files {
+        let full = dir.path().join(path);
+        fs::create_dir_all(full.parent().expect("父目录")).expect("建目录");
+        fs::write(&full, source).expect("写文件");
+    }
+    dir
+}
+
+#[test]
+fn barrel_type_only_and_test_scopes_survive_indexing() {
+    let dir = barrel_workspace();
+    let result = index(dir.path());
+    let graph = &result.graph;
+
+    // barrel:`export * from` 是值重导出,`export type { … } from` 是纯类型。
+    let barrel = scopes(graph, "file:web/lib/index.ts", Relation::Imports);
+    assert!(
+        barrel
+            .iter()
+            .any(|(target, scope)| target == "file:web/lib/core.ts"
+                && *scope == karta_core::EdgeScope::Production),
+        "barrel 值重导出应为 Production:{barrel:?}"
+    );
+    assert!(
+        barrel
+            .iter()
+            .any(|(target, scope)| target == "file:web/lib/types.ts"
+                && *scope == karta_core::EdgeScope::TypeOnly),
+        "barrel 类型重导出应为 TypeOnly:{barrel:?}"
+    );
+
+    // `import type { Model }` 是纯类型导入:导入边与跨文件引用都标 TypeOnly。
+    let app_imports = scopes(graph, "file:web/lib/app.ts", Relation::Imports);
+    assert!(
+        app_imports
+            .iter()
+            .any(|(target, scope)| target == "file:web/lib/types.ts"
+                && *scope == karta_core::EdgeScope::TypeOnly),
+        "`import type` 的导入边应为 TypeOnly:{app_imports:?}"
+    );
+    assert!(
+        app_imports
+            .iter()
+            .any(|(target, scope)| target == "file:web/lib/core.ts"
+                && *scope == karta_core::EdgeScope::Production),
+        "普通导入应为 Production:{app_imports:?}"
+    );
+    assert_eq!(
+        scopes(graph, "web/lib/app.ts::run", Relation::References),
+        vec![(
+            "web/lib/types.ts::Model".to_string(),
+            karta_core::EdgeScope::TypeOnly
+        )],
+        "类型注解位置的跨文件引用要标 TypeOnly"
+    );
+    assert_eq!(
+        scopes(graph, "web/lib/app.ts::run", Relation::Calls),
+        vec![(
+            "web/lib/core.ts::compute".to_string(),
+            karta_core::EdgeScope::Production
+        )]
+    );
+
+    // 测试文件:所有引用(含跨文件调用)标 Test。
+    assert_eq!(
+        scopes(graph, "web/lib/app.test.ts::checks", Relation::Calls),
+        vec![(
+            "web/lib/core.ts::compute".to_string(),
+            karta_core::EdgeScope::Test
+        )],
+        "`*.test.ts` 里的跨文件调用要标 Test"
+    );
+    assert!(graph.validate().is_empty(), "图必须自洽");
+}
+
 #[test]
 fn cross_file_calls_resolve_in_js_and_ts() {
     let dir = workspace();
