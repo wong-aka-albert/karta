@@ -7,6 +7,11 @@
 //! 都是纯内存计算,离线可用。反射的规则文件由宿主解析成 `ArchSpec` JSON 传进来(或前端粘贴
 //! `karta.arch.toml` 文本用 TypeScript 子集解析器解析):WASM 依赖树里没有 `toml`,
 //! 这里的 `export_diagram` 的 `reflexion` 视图因此仍返回明确错误(它没有 spec 入参)。
+//!
+//! 业务流(`flow`)与 Bridge 共用 `karta_core::BusinessFlowView`:宿主可把 CLI 预构的
+//! `flow-snapshots.json` 原文交给 [`VizEngine::load_flow_snapshot`],命中入口返回
+//! `cached_snapshot`;没有快照时透明降级为 `degraded_summary_only`。快照只是 JSON 数据,
+//! WASM 端仍然零文件系统、零解析器依赖。
 //! 包体大小只作为观测指标打印,不再是硬门禁(见 `web/scripts/build-wasm.mjs`)。
 
 #![forbid(unsafe_code)]
@@ -15,15 +20,15 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use karta_core::{
-    ArchDomain, ArchDomainKind, ArchSpec, ClusterOptions, ContractOptions, ContributingOptions,
-    DataModelOptions, DomainAssignment, DomainEngineOptions, DomainOptions, EventsOptions,
-    ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowOptions, Graph, GraphFile,
-    IncrementalDomainCache, IndexManifest, IndexStatus, NodeKind, QueryOptions, ReflexionOptions,
-    Relation, SymbolQuery, TreemapOptions, architecture_view, audit_overlay, butterfly_view,
-    cluster_view, contracts_view, contributing_view, data_model_view, domain_alignment_view,
-    domain_model_view, dsm_view, entry_flow_view, events_view, export_view, human_patch,
-    impact_overlay, reflexion_view, resolve_target, search, symbol_context, trace_paths,
-    treemap_view_with_spec,
+    AnalysisMode, ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions,
+    ContractOptions, ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions,
+    DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
+    FlowOptions, FlowSnapshotBundle, Graph, GraphFile, IncrementalDomainCache, IndexManifest,
+    IndexStatus, NodeKind, QueryOptions, ReflexionOptions, Relation, SymbolQuery, TreemapOptions,
+    architecture_view, audit_overlay, business_flow_view, butterfly_view, cluster_view,
+    contracts_view, contributing_view, data_model_view, domain_alignment_view, domain_model_view,
+    dsm_view, events_view, export_view, human_patch, impact_overlay, reflexion_view,
+    resolve_target, search, symbol_context, trace_paths, treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -39,6 +44,10 @@ pub struct VizEngine {
     /// WASM 是单线程，`RefCell` 是这里唯一需要的内部可变性：`domains`/`alignment` 的
     /// 首次全量结果建立缓存，`recomputeDomainIncremental` 只在其上做 ACL 局部更新。
     domain_cache: RefCell<Option<IncrementalDomainCache>>,
+    /// CLI 预构的 ICFG 快照包（可离线注入）；命中入口时 `flow()` 返回 `cached_snapshot`。
+    ///
+    /// 快照是纯 JSON 数据，WASM 端不因此获得任何文件系统能力。
+    flow_snapshots: RefCell<Option<FlowSnapshotBundle>>,
 }
 
 #[wasm_bindgen]
@@ -60,6 +69,7 @@ impl VizEngine {
             graph,
             manifest,
             domain_cache: RefCell::new(None),
+            flow_snapshots: RefCell::new(None),
         })
     }
 
@@ -99,24 +109,69 @@ impl VizEngine {
         ))
     }
 
-    /// 业务入口执行流；入口经统一 resolve 消歧。
+    /// 业务流视图:加载过快照且入口命中时返回 `cached_snapshot`,否则纯内存降级投影。
+    ///
+    /// 入口不再限制为函数/方法:HTTP/RPC/MCP 端点与事件通道同样可以展开;
+    /// 解析不到的类型也返回 `degraded_summary_only` 视图而不是抛错,由前端横幅解释。
     pub fn flow(&self, entry: Option<String>, options_json: &str) -> Result<String, JsValue> {
+        let options: FlowOptions = parse_or_default(options_json)?;
         let entry = entry
             .as_deref()
             .map(str::trim)
             .filter(|entry| !entry.is_empty())
             .map(|entry| resolve_target(&self.graph, entry).map_err(js_error))
             .transpose()?;
-        if let Some(entry) = &entry
-            && self
-                .graph
-                .node(entry)
-                .is_some_and(|node| !matches!(node.kind, NodeKind::Function | NodeKind::Method))
+        if let Some(entry) = entry.as_deref()
+            && let Some(view) = self.snapshot_view(entry)
         {
-            return Err(JsValue::from_str("entry 必须是函数或方法"));
+            return to_json(view);
         }
-        let options: FlowOptions = parse_or_default(options_json)?;
-        to_json(entry_flow_view(&self.graph, entry.as_ref(), &options))
+        let mut view = business_flow_view(&self.graph, entry.as_ref(), &options);
+        let snapshots = self.snapshot_entry_count();
+        if entry.is_none() {
+            if snapshots > 0 {
+                view.upgrade_hint = Some(format!(
+                    "已装载 {snapshots} 个预构 ICFG 快照;选择入口后直接命中 cached_snapshot"
+                ));
+            }
+        } else if view.upgrade_hint.is_none() {
+            view.upgrade_hint = Some(
+                "没有该入口的预构快照;运行 `karta index --flow-snapshots` 并加载产出后可离线查看完整分支"
+                    .into(),
+            );
+        }
+        to_json(view)
+    }
+
+    /// 装载预构 ICFG 快照:快照包与单视图都接受,无法识别时保持无快照(宽容降级)。
+    ///
+    /// 返回 `{"loaded": bool, "views": n, "error"?: 原因}`:`loaded` 只在真的装进了至少一个
+    /// 入口视图时为 `true`,无效 JSON 不会谎报成功;失败时同时清空旧快照,避免 `flow()`
+    /// 继续命中上一份过期数据。WASM 侧不接触磁盘,快照由宿主读成文本传入。
+    pub fn load_flow_snapshot(&self, snapshot: &str) -> Result<String, JsValue> {
+        let parsed = parse_flow_snapshot(snapshot);
+        let status = match &parsed {
+            Ok(bundle) => serde_json::json!({"loaded": true, "views": bundle.views.len()}),
+            Err(reason) => serde_json::json!({"loaded": false, "views": 0, "error": reason}),
+        };
+        *self.flow_snapshots.borrow_mut() = parsed.ok();
+        to_json(status)
+    }
+
+    /// 从已装载快照里取入口视图,并把分析口径改成 `cached_snapshot`。
+    fn snapshot_view(&self, entry: &str) -> Option<BusinessFlowView> {
+        let guard = self.flow_snapshots.borrow();
+        let mut view = guard.as_ref()?.views.get(entry).cloned()?;
+        view.analysis_mode = AnalysisMode::CachedSnapshot;
+        Some(view)
+    }
+
+    /// 已装载快照的入口数量。
+    fn snapshot_entry_count(&self) -> usize {
+        self.flow_snapshots
+            .borrow()
+            .as_ref()
+            .map_or(0, |bundle| bundle.views.len())
     }
 
     /// 全局或指定作用域的领域模型。
@@ -442,6 +497,47 @@ fn parse_or_default<T: DeserializeOwned + Default>(text: &str) -> Result<T, JsVa
     } else {
         serde_json::from_str(text).map_err(js_error)
     }
+}
+
+/// 宽容解析预构 ICFG 快照:先按 `FlowSnapshotBundle`,再按无 schema 的 `{views:{...}}`,
+/// 最后按单个 `BusinessFlowView`(键取其 `entry.id`)。识别不了就返回原因(引擎保持无快照)。
+fn parse_flow_snapshot(text: &str) -> Result<FlowSnapshotBundle, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("快照内容为空");
+    }
+    if let Ok(bundle) = serde_json::from_str::<FlowSnapshotBundle>(trimmed)
+        && !bundle.views.is_empty()
+    {
+        return Ok(bundle);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|_| "快照不是合法 JSON")?;
+    if let Some(views) = value.get("views").and_then(serde_json::Value::as_object) {
+        let mut bundle = FlowSnapshotBundle::default();
+        for (key, raw) in views {
+            let Ok(view) = serde_json::from_value::<BusinessFlowView>(raw.clone()) else {
+                continue;
+            };
+            bundle.views.insert(key.clone(), view);
+        }
+        return if bundle.views.is_empty() {
+            Err("快照包 views 里没有可识别的 BusinessFlowView")
+        } else {
+            Ok(bundle)
+        };
+    }
+    let Ok(view) = serde_json::from_value::<BusinessFlowView>(value) else {
+        return Err("快照既不是 FlowSnapshotBundle 也不是 BusinessFlowView");
+    };
+    let entry = view
+        .entry
+        .as_ref()
+        .map(|entry| entry.id.clone())
+        .ok_or("单视图快照缺少 entry.id,无法确定入口键")?;
+    let mut bundle = FlowSnapshotBundle::default();
+    bundle.views.insert(entry, view);
+    Ok(bundle)
 }
 
 fn parse_domain_options(text: &str) -> Result<DomainEngineOptions, JsValue> {
@@ -777,10 +873,139 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(flow["steps"][0]["dst"], "src/lib.rs::run");
+        // Phase 3:统一 BusinessFlowView;无 CFG/快照时显式降级。
+        assert_eq!(flow["analysis_mode"], "degraded_summary_only");
+        assert_eq!(flow["entry"]["label"], "main");
+        assert!(
+            flow["icfg_nodes"]
+                .as_array()
+                .is_some_and(|nodes| nodes.iter().any(|node| node["label"] == "run")),
+            "降级视图也要投影跨过程调用节点: {flow}"
+        );
+        assert!(
+            flow["outcome_matrix"].is_null(),
+            "统一视图不输出旧 steps: {flow}"
+        );
+        assert_eq!(flow["steps"], serde_json::Value::Null);
         let domain: serde_json::Value = serde_json::from_str(&engine.domain("").unwrap()).unwrap();
         assert_eq!(domain["edges"][0]["kind"], "has_field");
         assert_eq!(domain["fallback_from_references"], false);
+    }
+
+    #[test]
+    fn flow_uses_loaded_snapshot_and_degrades_without_one() {
+        use karta_core::{Confidence, Edge, Node};
+
+        let mut graph = Graph::new();
+        graph.add_node(Node::file("src/main.rs"));
+        for (id, label, line) in [
+            ("src/main.rs::main", "main", 1),
+            ("src/main.rs::run", "run", 5),
+        ] {
+            graph.add_node(Node {
+                id: id.into(),
+                label: label.into(),
+                kind: NodeKind::Function,
+                file: "src/main.rs".into(),
+                line,
+                end_line: line + 1,
+                signature: Some(format!("fn {label}()")),
+                language: Some("rust".into()),
+            });
+        }
+        graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "src/main.rs::main".into(),
+            dst: "src/main.rs::run".into(),
+            relation: Relation::Calls,
+            confidence: Confidence::Extracted,
+            file: Some("src/main.rs".into()),
+            line: 2,
+        });
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+
+        // 单视图 JSON:宽容识别,键取 entry.id。
+        let single = serde_json::json!({
+            "analysis_mode": "full_icfg",
+            "entry": {
+                "id": "src/main.rs::main",
+                "label": "main",
+                "kind": "function",
+                "entry_kind": "binary_main",
+                "file": "src/main.rs",
+                "line": 1,
+                "group": "src",
+                "reachable_groups": 1,
+                "out_degree": 1
+            },
+            "decision_tree": [{"id": "snapshot", "label": "snapshot tree"}]
+        });
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot(&single.to_string()).unwrap()).unwrap();
+        assert_eq!(status["loaded"], true, "{status}");
+        assert_eq!(status["views"], 1, "{status}");
+        let flow: serde_json::Value =
+            serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
+        assert_eq!(flow["analysis_mode"], "cached_snapshot");
+        assert_eq!(flow["decision_tree"][0]["id"], "snapshot");
+
+        // 快照包里没有的入口:回到降级口径,并给出升级提示。
+        let other: serde_json::Value =
+            serde_json::from_str(&engine.flow(Some("run".into()), "").unwrap()).unwrap();
+        assert_eq!(other["analysis_mode"], "degraded_summary_only");
+        assert!(other["upgrade_hint"].is_string());
+
+        // 无法识别的内容:不 panic、不残留旧快照,并且如实报告失败原因(不能谎报 loaded)。
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot("not json").unwrap()).unwrap();
+        assert_eq!(status["loaded"], false);
+        assert_eq!(status["views"], 0);
+        assert!(
+            status["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty()),
+            "{status}"
+        );
+        // 空文本同样如实报错。
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot("   ").unwrap()).unwrap();
+        assert_eq!(status["loaded"], false);
+        assert_eq!(status["views"], 0);
+        assert!(status["error"].is_string(), "{status}");
+        let flow: serde_json::Value =
+            serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
+        assert_eq!(flow["analysis_mode"], "degraded_summary_only");
+
+        // 带 schema 的快照包同样能装载。
+        let bundle = serde_json::json!({
+            "schema": 1,
+            "views": {
+                "src/main.rs::main": {
+                    "analysis_mode": "full_icfg",
+                    "entry": {"id": "src/main.rs::main", "label": "main", "kind": "function", "entry_kind": "binary_main", "file": "src/main.rs", "line": 1, "group": "src", "reachable_groups": 1, "out_degree": 1},
+                    "decision_tree": [{"id": "bundle", "label": "bundle tree"}]
+                }
+            }
+        });
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot(&bundle.to_string()).unwrap()).unwrap();
+        assert_eq!(status["loaded"], true);
+        assert_eq!(status["views"], 1, "{status}");
+        // 成功装载时不带 error 字段(前端据此区分「装载成功」与「识别失败」)。
+        assert!(status.get("error").is_none(), "{status}");
+        let flow: serde_json::Value =
+            serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
+        assert_eq!(flow["decision_tree"][0]["id"], "bundle");
+
+        // views 里全是无法识别的条目:同样是失败,不能因为「有 views 键」就报 success。
+        let broken = serde_json::json!({"schema": 1, "views": {"src/main.rs::main": 3}});
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot(&broken.to_string()).unwrap()).unwrap();
+        assert_eq!(status["loaded"], false, "{status}");
+        assert_eq!(status["views"], 0, "{status}");
+        assert!(status["error"].is_string(), "{status}");
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! `karta-rust`:Rust 语言的 tree-sitter 解析器(provider crate)。
 //!
 //! 本文件包含:
-//! - [`RustExtractor`] —[`Extractor`] 的 Rust 实现;
+//! - [`RustExtractor`] —[`Extractor`] 的 Rust 实现,同时实现 [`CfgExtractor`];
 //! - 解析器生命周期(按文件创建,不持有全局可变状态);
-//! - 测试模块声明。
+//! - 模块声明:`walk`(AST 遍历)、`paths`(模块文件候选)、`cfg`(按需业务 CFG 降级)、`tests`。
 //!
 //! 位置:`karta-core` 只定义 [`Extractor`] 接口,不绑定任何语法;本 crate 是
 //! "parser provider" 层,依赖 core + tree-sitter,由宿主(CLI/MCP)在启动时注册进
@@ -24,13 +24,17 @@
 
 #![forbid(unsafe_code)]
 
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, KartaError, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, KartaError, Language, Result,
+    SourceFile,
+};
 use tree_sitter::Parser;
 
 /// Rust 解析器。
@@ -63,5 +67,19 @@ impl Extractor for RustExtractor {
             )));
         };
         Ok(walk::extract(file.path, file.source, &tree))
+    }
+}
+
+impl CfgExtractor for RustExtractor {
+    fn language(&self) -> Language {
+        Language::Rust
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets)
     }
 }

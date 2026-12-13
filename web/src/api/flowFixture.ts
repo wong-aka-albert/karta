@@ -1,0 +1,1175 @@
+/**
+ * 业务流程视图的黄金夹具（仅供 Vitest 门禁使用，生产入口不 import 本文件）。
+ *
+ * 场景 A 复刻 `docs/phase3-flow-plan.md` §5.2 的 `GET /api/users/{id}`：
+ * TS 前端（axios 实例 + 请求/响应拦截器）→ Axum 管道（Tracing / RateLimit 429 /
+ * AuthJWT 401）→ Handler → Redis 缓存命中（200 纯 `cache_read`）或穿透 DB
+ * （404 / 200 读库 + 暗中回写缓存 + 发布审计事件）→ 未捕获异常 500。
+ *
+ * 场景 B（事务回滚抵消）由 `sampleOrderFlowView()` 提供：事务内写 `orders`/`order_items`，
+ * 库存不足早退触发 `rolled_back`，前面的非 Outbox 事件与缓存写保留 `committed` 并标出风险。
+ *
+ * 每次调用都返回全新对象：门禁测试可以随手改一份而不污染另一份。
+ */
+
+import type {
+  BusinessFlowEdge,
+  BusinessFlowNode,
+  BusinessFlowView,
+  ClientInterceptorFact,
+  DecisionTreeNode,
+  EntryCandidate,
+  ExceptionMapping,
+  FlowEffect,
+  OutcomeRow,
+  PipelineSlot,
+  PipelineStep,
+  SequenceEvent,
+} from "./types";
+
+function effect(overrides: Partial<FlowEffect> & Pick<FlowEffect, "kind" | "resource">): FlowEffect {
+  return {
+    modality: "must",
+    status: "committed",
+    tx_escaped: false,
+    transactional_outbox: false,
+    idempotent: false,
+    consistency_risk: null,
+    ...overrides,
+  };
+}
+
+function pipelineStep(
+  id: string,
+  label: string,
+  order: number,
+  file: string,
+  line: number,
+  overrides: Partial<PipelineStep> = {},
+): PipelineStep {
+  return {
+    id,
+    label,
+    order,
+    file,
+    line,
+    framework: "axum",
+    continuation_line: null,
+    abort_status: null,
+    abort_requires_guard: false,
+    skips_post_on_exception: false,
+    after_response: false,
+    matched_routes_only: false,
+    ...overrides,
+  };
+}
+
+function slotSteps(): Array<{ slot: PipelineSlot; steps: PipelineStep[] }> {
+  const middleware = "backend/src/middleware.rs";
+  const handler = "backend/src/handlers/users.rs";
+  return [
+    {
+      slot: "pre_routing",
+      steps: [pipelineStep("mw:tracing", "TraceLayer", 0, middleware, 12, { continuation_line: 40 })],
+    },
+    {
+      slot: "route_match",
+      steps: [pipelineStep("route:users", "GET /api/users/{id}", 0, "backend/src/routes.rs", 21)],
+    },
+    {
+      slot: "pre_guard",
+      steps: [
+        pipelineStep("mw:rate_limit", "RateLimit", 0, middleware, 58, {
+          abort_status: 429,
+          matched_routes_only: true,
+          continuation_line: 66,
+        }),
+        pipelineStep("mw:auth", "AuthJwt", 1, middleware, 74, {
+          abort_status: 401,
+          matched_routes_only: true,
+          continuation_line: 88,
+        }),
+      ],
+    },
+    {
+      slot: "pre_transform",
+      steps: [pipelineStep("validate:user_id", "Path<UserId>", 0, handler, 18)],
+    },
+    {
+      slot: "handler_core",
+      steps: [pipelineStep("handler:get_user", "get_user", 0, handler, 34)],
+    },
+    {
+      slot: "post_transform",
+      steps: [pipelineStep("serialize:user", "Json<UserDto>", 0, handler, 52, { continuation_line: 61 })],
+    },
+    {
+      slot: "teardown_and_async",
+      steps: [pipelineStep("teardown:audit", "spawn audit publish", 0, handler, 63, { after_response: true })],
+    },
+  ];
+}
+
+function exceptionMappings(): ExceptionMapping[] {
+  return [
+    {
+      endpoint_id: "endpoint:http:GET:/api/users/{param}",
+      handler_id: "backend/src/handlers/users.rs::get_user",
+      error_type: "AppError::NotFound",
+      http_status: 404,
+      handler: "IntoResponse for AppError",
+      priority: 0,
+      global: true,
+      file: "backend/src/error.rs",
+      line: 26,
+    },
+    {
+      endpoint_id: null,
+      handler_id: null,
+      error_type: "sqlx::Error",
+      http_status: 500,
+      handler: "IntoResponse for sqlx::Error",
+      priority: 10,
+      global: true,
+      file: "backend/src/error.rs",
+      line: 41,
+    },
+  ];
+}
+
+function frontendClients(): ClientInterceptorFact[] {
+  return [
+    {
+      client: "apiClient",
+      owner_fn: "web/src/api/apiClient.ts::getUserById",
+      endpoint_id: "endpoint:http:GET:/api/users/{param}",
+      slot: "pre_guard",
+      interceptor: "request: 注入 Authorization",
+      rejected_status: null,
+      file: "web/src/api/apiClient.ts",
+      line: 9,
+      order: 0,
+    },
+    {
+      client: "apiClient",
+      owner_fn: "web/src/api/apiClient.ts::getUserById",
+      endpoint_id: null,
+      slot: "post_transform",
+      interceptor: "response: 401 刷新 Token",
+      rejected_status: 401,
+      file: "web/src/api/apiClient.ts",
+      line: 24,
+      order: 1,
+    },
+  ];
+}
+
+function candidate(
+  overrides: Partial<EntryCandidate> & Pick<EntryCandidate, "id" | "label" | "entry_kind">,
+): EntryCandidate {
+  return {
+    kind: "function",
+    file: "backend/src/main.rs",
+    line: 1,
+    group: "backend",
+    reachable_groups: 3,
+    out_degree: 4,
+    ...overrides,
+  };
+}
+
+function candidates(): EntryCandidate[] {
+  return [
+    candidate({
+      id: "endpoint:http:GET:/api/users/{param}",
+      label: "GET /api/users/{id}",
+      entry_kind: "http_endpoint",
+      kind: "api_endpoint",
+      file: "backend/src/routes.rs",
+      line: 21,
+    }),
+    candidate({
+      id: "endpoint:rpc:users.UserService/GetUser",
+      label: "UserService/GetUser",
+      entry_kind: "rpc_endpoint",
+      kind: "api_endpoint",
+      file: "backend/proto/users.proto",
+      line: 14,
+    }),
+    candidate({
+      id: "endpoint:mcp:query_users",
+      label: "mcp query_users",
+      entry_kind: "mcp_endpoint",
+      kind: "api_endpoint",
+      file: "backend/src/mcp.rs",
+      line: 8,
+    }),
+    candidate({
+      id: "event:kafka:user.updated",
+      label: "kafka:user.updated",
+      entry_kind: "event_channel",
+      kind: "event_channel",
+      file: "backend/src/events.rs",
+      line: 31,
+    }),
+    candidate({
+      id: "backend/src/handlers/users.rs::get_user",
+      label: "get_user",
+      entry_kind: "handler_pattern",
+      file: "backend/src/handlers/users.rs",
+      line: 34,
+    }),
+    candidate({
+      id: "backend/src/main.rs::main",
+      label: "main",
+      entry_kind: "binary_main",
+    }),
+    candidate({
+      id: "backend/src/lib.rs::public_helper",
+      label: "public_helper",
+      entry_kind: "public_api_root",
+      file: "backend/src/lib.rs",
+      line: 12,
+    }),
+  ];
+}
+
+function scenarioANodes(): BusinessFlowNode[] {
+  const client = "web/src/api/apiClient.ts";
+  const middleware = "backend/src/middleware.rs";
+  const handler = "backend/src/handlers/users.rs";
+  const repo = "backend/src/repo/users.rs";
+  return [
+    {
+      id: "c:getUserById",
+      label: "getUserById",
+      kind: "call_site",
+      lane: "client",
+      fn_id: "web/src/api/apiClient.ts::getUserById",
+      file: client,
+      line: 38,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "external_read", resource: "GET /api/users/{id}", idempotent: true })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "local_type_inferred",
+    },
+    {
+      id: "mw:tracing",
+      label: "TraceLayer",
+      kind: "call_site",
+      lane: "middleware",
+      fn_id: "backend/src/middleware.rs::trace_middleware",
+      file: middleware,
+      line: 12,
+      predicate: null,
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "exact_compiler",
+    },
+    {
+      id: "mw:rate_limit",
+      label: "RateLimit",
+      kind: "call_site",
+      lane: "middleware",
+      fn_id: "backend/src/middleware.rs::rate_limit",
+      file: middleware,
+      line: 58,
+      predicate: "rate_limit_ok?",
+      http_status: null,
+      effects: [effect({ kind: "cache_read", resource: "ratelimit:users", modality: "may" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "di_container_bound",
+    },
+    {
+      id: "exit:429",
+      label: "429 Too Many Requests",
+      kind: "early_exit",
+      lane: "middleware",
+      fn_id: null,
+      file: middleware,
+      line: 62,
+      predicate: null,
+      http_status: 429,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "mw:auth",
+      label: "AuthJwt",
+      kind: "call_site",
+      lane: "middleware",
+      fn_id: "backend/src/middleware.rs::auth_jwt",
+      file: middleware,
+      line: 74,
+      predicate: "token_valid?",
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "di_container_bound",
+    },
+    {
+      id: "exit:401",
+      label: "401 Unauthorized",
+      kind: "early_exit",
+      lane: "middleware",
+      fn_id: null,
+      file: middleware,
+      line: 80,
+      predicate: null,
+      http_status: 401,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "d:get_user",
+      label: "get_user",
+      kind: "call_site",
+      lane: "domain",
+      fn_id: "backend/src/handlers/users.rs::get_user",
+      file: handler,
+      line: 34,
+      predicate: "cache_hit?",
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "exact_compiler",
+    },
+    {
+      id: "dc:cache_get",
+      label: "redis GET user:{id}",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: handler,
+      line: 38,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "cache_read", resource: "user:{id}" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "dc:db_find",
+      label: "SELECT users",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: "backend/src/repo/users.rs::find_by_id",
+      file: repo,
+      line: 18,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "db_read", resource: "users" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "exact_compiler",
+    },
+    {
+      id: "dc:cache_set",
+      label: "redis SETEX user:{id}",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: handler,
+      line: 47,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "cache_write", resource: "user:{id}", modality: "may" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "dc:audit_emit",
+      label: "publish user.read",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: handler,
+      line: 54,
+      predicate: null,
+      http_status: null,
+      effects: [
+        effect({
+          kind: "event_emit",
+          resource: "kafka:user.read",
+          modality: "may",
+          consistency_risk: "审计事件可能在响应失败后仍已发出",
+        }),
+      ],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "d:ok_cache",
+      label: "200 Cache Hit",
+      kind: "normal_exit",
+      lane: "domain",
+      fn_id: null,
+      file: handler,
+      line: 41,
+      predicate: null,
+      http_status: 200,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "d:not_found",
+      label: "404 Not Found",
+      kind: "early_exit",
+      lane: "domain",
+      fn_id: null,
+      file: handler,
+      line: 44,
+      predicate: "user_found?",
+      http_status: 404,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "d:ok_db",
+      label: "200 DB Read",
+      kind: "normal_exit",
+      lane: "domain",
+      fn_id: null,
+      file: handler,
+      line: 52,
+      predicate: null,
+      http_status: 200,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "d:error",
+      label: "500 Internal Error",
+      kind: "exception_exit",
+      lane: "domain",
+      fn_id: null,
+      file: handler,
+      line: 58,
+      predicate: null,
+      http_status: 500,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "util:normalize",
+      label: "normalize_id",
+      kind: "call_site",
+      lane: "domain",
+      fn_id: "backend/src/util.rs::normalize_id",
+      file: "backend/src/util.rs",
+      line: 6,
+      predicate: null,
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: true,
+      dispatch_provenance: "exact_compiler",
+    },
+  ];
+}
+
+function scenarioAEdges(): BusinessFlowEdge[] {
+  const link = (
+    src: string,
+    dst: string,
+    kind = "call",
+    overrides: Partial<BusinessFlowEdge> = {},
+  ): BusinessFlowEdge => ({ src, dst, kind, label: null, is_back_edge: false, converges_to: null, ...overrides });
+  return [
+    link("c:getUserById", "mw:tracing", "call"),
+    link("mw:tracing", "mw:rate_limit", "next"),
+    link("mw:rate_limit", "exit:429", "false", { converges_to: "exit:429", label: "rate_limit_ok? = false" }),
+    link("mw:rate_limit", "mw:auth", "true"),
+    link("mw:auth", "exit:401", "false", { converges_to: "exit:401", label: "token_valid? = false" }),
+    link("mw:auth", "d:get_user", "call"),
+    link("d:get_user", "dc:cache_get", "call"),
+    link("d:get_user", "d:ok_cache", "true", { label: "cache_hit? = true" }),
+    link("d:get_user", "dc:db_find", "false", { label: "cache_hit? = false" }),
+    link("dc:db_find", "d:not_found", "false", { label: "user_found? = false" }),
+    link("dc:db_find", "dc:cache_set", "call"),
+    link("dc:cache_set", "dc:audit_emit", "next"),
+    link("dc:audit_emit", "d:ok_db", "return"),
+    link("d:get_user", "util:normalize", "call"),
+    link("util:normalize", "dc:cache_get", "return"),
+    link("d:get_user", "d:error", "exception", { label: "sqlx::Error" }),
+    link("d:error", "d:get_user", "back_edge", { is_back_edge: true }),
+  ];
+}
+
+function outcome(
+  overrides: Partial<OutcomeRow> & Pick<OutcomeRow, "id" | "http_status" | "outcome_label">,
+): OutcomeRow {
+  return {
+    is_early_exit: false,
+    guards: [],
+    effect_signature: "",
+    effects: [],
+    early_exit_anchor: null,
+    path_node_ids: [],
+    reads: [],
+    writes: [],
+    differences: [],
+    ...overrides,
+  };
+}
+
+function scenarioAOutcomes(): OutcomeRow[] {
+  return [
+    outcome({
+      id: "o_429",
+      http_status: 429,
+      outcome_label: "Rate limited",
+      is_early_exit: true,
+      guards: [["rate_limit_ok? = false"]],
+      effect_signature: "cache_read:ratelimit:users",
+      effects: [effect({ kind: "cache_read", resource: "ratelimit:users", modality: "may" })],
+      early_exit_anchor: { node_id: "mw:rate_limit", hops: 1, label: "rate_limit_ok?" },
+      path_node_ids: ["c:getUserById", "mw:tracing", "mw:rate_limit", "exit:429"],
+      reads: ["ratelimit:users"],
+      differences: ["未进入 Handler，无 DB 读取"],
+    }),
+    outcome({
+      id: "o_401",
+      http_status: 401,
+      outcome_label: "Unauthorized",
+      is_early_exit: true,
+      guards: [["rate_limit_ok? = true", "token_valid? = false"]],
+      effect_signature: "",
+      early_exit_anchor: { node_id: "mw:auth", hops: 1, label: "token_valid?" },
+      path_node_ids: ["c:getUserById", "mw:tracing", "mw:rate_limit", "mw:auth", "exit:401"],
+      differences: ["跳过 Handler 与缓存回写"],
+    }),
+    outcome({
+      id: "o_200_cache",
+      http_status: 200,
+      outcome_label: "Cache hit",
+      guards: [["rate_limit_ok? = true", "token_valid? = true", "cache_hit? = true"]],
+      effect_signature: "cache_read:user:{id}",
+      effects: [effect({ kind: "cache_read", resource: "user:{id}" })],
+      path_node_ids: [
+        "c:getUserById",
+        "mw:tracing",
+        "mw:rate_limit",
+        "mw:auth",
+        "d:get_user",
+        "util:normalize",
+        "dc:cache_get",
+        "d:ok_cache",
+      ],
+      reads: ["user:{id}"],
+      differences: ["纯只读路径，无 DB 与事件"],
+    }),
+    outcome({
+      id: "o_404",
+      http_status: 404,
+      outcome_label: "User not found",
+      is_early_exit: true,
+      guards: [["rate_limit_ok? = true", "token_valid? = true", "cache_hit? = false", "user_found? = false"]],
+      effect_signature: "cache_read:user:{id}|db_read:users",
+      effects: [
+        effect({ kind: "cache_read", resource: "user:{id}" }),
+        effect({ kind: "db_read", resource: "users" }),
+      ],
+      early_exit_anchor: { node_id: "dc:db_find", hops: 1, label: "user_found?" },
+      path_node_ids: ["d:get_user", "dc:cache_get", "dc:db_find", "d:not_found"],
+      reads: ["user:{id}", "users"],
+      differences: ["只读，不回写缓存"],
+    }),
+    outcome({
+      id: "o_200_db",
+      http_status: 200,
+      outcome_label: "DB read + write back",
+      guards: [["rate_limit_ok? = true", "token_valid? = true", "cache_hit? = false", "user_found? = true"]],
+      effect_signature:
+        "cache_read:user:{id}|db_read:users|cache_write:user:{id}|event_emit:kafka:user.read",
+      effects: [
+        effect({ kind: "cache_read", resource: "user:{id}" }),
+        effect({ kind: "db_read", resource: "users" }),
+        effect({ kind: "cache_write", resource: "user:{id}", modality: "may" }),
+        effect({ kind: "event_emit", resource: "kafka:user.read", modality: "may" }),
+      ],
+      path_node_ids: ["d:get_user", "dc:cache_get", "dc:db_find", "dc:cache_set", "dc:audit_emit", "d:ok_db"],
+      reads: ["user:{id}", "users"],
+      writes: ["user:{id}", "kafka:user.read"],
+      differences: ["看似只读的 GET 里含缓存回写与审计事件"],
+    }),
+    outcome({
+      id: "o_500",
+      http_status: 500,
+      outcome_label: "Unhandled error",
+      is_early_exit: true,
+      guards: [
+        ["rate_limit_ok? = true", "token_valid? = true", "sqlx::Error"],
+        ["panic!"],
+      ],
+      effect_signature: "db_read:users",
+      effects: [effect({ kind: "db_read", resource: "users" })],
+      early_exit_anchor: { node_id: "d:get_user", hops: 2, label: "sqlx::Error" },
+      path_node_ids: ["d:get_user", "d:error"],
+      reads: ["users"],
+      differences: ["全局异常映射把 sqlx::Error 归入 500"],
+    }),
+  ];
+}
+
+function scenarioADecisionTree(): DecisionTreeNode[] {
+  return [
+    {
+      id: "root",
+      label: "GET /api/users/{id}",
+      kind: "entry",
+      guard: null,
+      effects: [],
+      converges_to: null,
+      http_status: null,
+      children: [
+        {
+          id: "dt:rate_limit",
+          label: "RateLimit",
+          kind: "branch_head",
+          guard: "rate_limit_ok?",
+          effects: [],
+          converges_to: null,
+          http_status: null,
+          children: [
+            {
+              id: "dt:429",
+              label: "429 Too Many Requests",
+              kind: "early_exit",
+              guard: "rate_limit_ok? = false",
+              effects: [],
+              converges_to: "exit:429",
+              http_status: 429,
+              children: [],
+            },
+            {
+              id: "dt:auth",
+              label: "AuthJwt",
+              kind: "branch",
+              guard: "token_valid?",
+              effects: [],
+              converges_to: null,
+              http_status: null,
+              children: [
+                {
+                  id: "dt:401",
+                  label: "401 Unauthorized",
+                  kind: "early_exit",
+                  guard: "token_valid? = false",
+                  effects: [],
+                  converges_to: "exit:401",
+                  http_status: 401,
+                  children: [],
+                },
+                {
+                  id: "dt:handler",
+                  label: "get_user",
+                  kind: "action_block",
+                  guard: "cache_hit?",
+                  effects: [effect({ kind: "cache_read", resource: "user:{id}" })],
+                  converges_to: null,
+                  http_status: null,
+                  children: [
+                    {
+                      id: "dt:404",
+                      label: "404 Not Found",
+                      kind: "early_exit",
+                      guard: "user_found? = false",
+                      effects: [effect({ kind: "db_read", resource: "users" })],
+                      converges_to: "d:not_found",
+                      http_status: 404,
+                      children: [],
+                    },
+                    {
+                      id: "dt:200_db",
+                      label: "200 DB Read",
+                      kind: "normal_exit",
+                      guard: "user_found? = true",
+                      effects: [
+                        effect({ kind: "db_read", resource: "users" }),
+                        effect({ kind: "cache_write", resource: "user:{id}", modality: "may" }),
+                        effect({ kind: "event_emit", resource: "kafka:user.read", modality: "may" }),
+                      ],
+                      converges_to: "d:ok_db",
+                      http_status: 200,
+                      children: [],
+                    },
+                  ],
+                },
+                {
+                  id: "dt:200_cache",
+                  label: "200 Cache Hit",
+                  kind: "normal_exit",
+                  guard: "cache_hit? = true",
+                  effects: [effect({ kind: "cache_read", resource: "user:{id}" })],
+                  converges_to: "d:ok_cache",
+                  http_status: 200,
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "dt:500",
+          label: "500 Internal Error",
+          kind: "early_exit",
+          guard: "sqlx::Error",
+          effects: [],
+          converges_to: "d:error",
+          http_status: 500,
+          children: [],
+        },
+      ],
+    },
+  ];
+}
+
+function scenarioASequence(): SequenceEvent[] {
+  const events: Array<
+    Pick<SequenceEvent, "src" | "dst" | "label" | "lane" | "phase" | "file" | "line"> & Partial<SequenceEvent>
+  > = [
+    {
+      src: "c:getUserById",
+      dst: "mw:tracing",
+      label: "GET /api/users/42",
+      lane: "client",
+      phase: "pre",
+      file: "web/src/api/apiClient.ts",
+      line: 41,
+    },
+    {
+      src: "mw:tracing",
+      dst: "mw:rate_limit",
+      label: "next.run(request)",
+      lane: "middleware",
+      phase: "pre",
+      file: "backend/src/middleware.rs",
+      line: 40,
+    },
+    {
+      src: "mw:rate_limit",
+      dst: "mw:auth",
+      label: "next.run(request)",
+      lane: "middleware",
+      phase: "pre",
+      file: "backend/src/middleware.rs",
+      line: 66,
+    },
+    {
+      src: "mw:auth",
+      dst: "d:get_user",
+      label: "next.run(request)",
+      lane: "middleware",
+      phase: "pre",
+      file: "backend/src/middleware.rs",
+      line: 88,
+    },
+    {
+      src: "d:get_user",
+      dst: "dc:cache_get",
+      label: "redis GET",
+      lane: "domain",
+      phase: "action",
+      file: "backend/src/handlers/users.rs",
+      line: 38,
+    },
+    {
+      src: "d:get_user",
+      dst: "dc:db_find",
+      label: "SELECT users",
+      lane: "domain",
+      phase: "action",
+      file: "backend/src/repo/users.rs",
+      line: 18,
+      tx_begin: true,
+    },
+    {
+      src: "dc:db_find",
+      dst: "dc:cache_set",
+      label: "SETEX user:{id}",
+      lane: "data_cache",
+      phase: "action",
+      file: "backend/src/handlers/users.rs",
+      line: 47,
+      effects: [effect({ kind: "cache_write", resource: "user:{id}", modality: "may" })],
+    },
+    {
+      src: "mw:rate_limit",
+      dst: "c:getUserById",
+      label: "429 Too Many Requests",
+      lane: "middleware",
+      phase: "post",
+      file: "backend/src/middleware.rs",
+      line: 62,
+    },
+    {
+      src: "mw:tracing",
+      dst: "c:getUserById",
+      label: "200 OK（后置段）",
+      lane: "middleware",
+      phase: "post",
+      file: "backend/src/middleware.rs",
+      line: 48,
+      tx_end: true,
+    },
+    {
+      src: "d:get_user",
+      dst: "d:ok_db",
+      label: "spawn audit publish",
+      lane: "domain",
+      phase: "teardown",
+      file: "backend/src/handlers/users.rs",
+      line: 63,
+      effects: [
+        effect({
+          kind: "event_emit",
+          resource: "kafka:user.read",
+          modality: "may",
+          consistency_risk: "响应后清理段失败不会回滚审计事件",
+        }),
+      ],
+
+    },
+  ];
+  return events.map((event, index) => ({
+    index: index + 1,
+    tx_begin: false,
+    tx_end: false,
+    effects: [],
+    ...event,
+  }));
+}
+
+/** 场景 A（`GET /api/users/{id}`）的完整统一载荷。 */
+export function sampleBusinessFlowView(
+  analysisMode: BusinessFlowView["analysis_mode"] = "full_icfg",
+): BusinessFlowView {
+  const nodes = scenarioANodes();
+  const edges = scenarioAEdges();
+  return {
+    analysis_mode: analysisMode,
+    entry: candidates()[0] ?? null,
+    candidates: candidates(),
+    pipeline: {
+      entry_id: "endpoint:http:GET:/api/users/{param}",
+      handler_ids: ["backend/src/handlers/users.rs::get_user"],
+      stages: slotSteps(),
+      exceptions: exceptionMappings(),
+      frontend_clients: frontendClients(),
+    },
+    icfg_nodes: nodes,
+    icfg_edges: edges,
+    sequence_events: scenarioASequence(),
+    decision_tree: scenarioADecisionTree(),
+    side_effect_slice: {
+      nodes: nodes.filter((node) => node.effects.length > 0 || node.predicate !== null),
+      edges: edges.filter((edge) => edge.kind !== "next"),
+    },
+    outcomes: scenarioAOutcomes(),
+    truncated: false,
+    truncate_reason: null,
+    upgrade_hint: analysisMode === "degraded_summary_only"
+      ? "当前只有管道与副作用摘要：用 `karta viz`（Native）或预构 ICFG 快照可解锁完整分支与回滚路径。"
+      : null,
+    source_stale_warning: null,
+  };
+}
+
+/**
+ * 场景 B（`POST /api/orders`）：事务回滚抵消与不可逆一致性风险。
+ *
+ * 只保留门禁真正需要的部分：三个终态（200 提交 / 409 库存不足回滚 / 500），
+ * 以及回滚路径上「缓存写与事件已提交」的红线。
+ */
+export function sampleOrderFlowView(): BusinessFlowView {
+  const cached = effect({ kind: "cache_write", resource: "order:1001", modality: "may" });
+  const event = effect({
+    kind: "event_emit",
+    resource: "kafka:order.created",
+    modality: "must",
+    consistency_risk: "非 Outbox 事件在事务回滚后仍已发出",
+  });
+  const rolledBack = effect({ kind: "db_write", resource: "orders", status: "rolled_back" });
+  const committed = effect({ kind: "db_write", resource: "orders", status: "committed" });
+  const nodes: BusinessFlowNode[] = [
+    {
+      id: "o:create",
+      label: "create_order",
+      kind: "call_site",
+      lane: "domain",
+      fn_id: "backend/src/handlers/orders.rs::create_order",
+      file: "backend/src/handlers/orders.rs",
+      line: 22,
+      predicate: null,
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "di_container_bound",
+    },
+    {
+      id: "o:tx_begin",
+      label: "BEGIN",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 30,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "tx_begin", resource: "orders" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:stock",
+      label: "stock_available?",
+      kind: "branch_head",
+      lane: "domain",
+      fn_id: "backend/src/handlers/orders.rs::check_stock",
+      file: "backend/src/handlers/orders.rs",
+      line: 38,
+      predicate: "stock_available?",
+      http_status: null,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "rta_instantiated",
+    },
+    {
+      id: "o:emit",
+      label: "publish order.created",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 44,
+      predicate: null,
+      http_status: null,
+      effects: [event],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:cache",
+      label: "redis SET order:1001",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 47,
+      predicate: null,
+      http_status: null,
+      effects: [cached],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:write",
+      label: "INSERT orders",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: "backend/src/repo/orders.rs::insert",
+      file: "backend/src/repo/orders.rs",
+      line: 15,
+      predicate: null,
+      http_status: null,
+      effects: [committed],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: "exact_compiler",
+    },
+    {
+      id: "o:commit",
+      label: "COMMIT",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 58,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "tx_commit", resource: "orders" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:201",
+      label: "201 Created",
+      kind: "normal_exit",
+      lane: "domain",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 61,
+      predicate: null,
+      http_status: 201,
+      effects: [],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:rollback",
+      label: "ROLLBACK",
+      kind: "effect_prim",
+      lane: "data_cache",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 67,
+      predicate: null,
+      http_status: null,
+      effects: [effect({ kind: "tx_rollback", resource: "orders" })],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+    {
+      id: "o:409",
+      label: "409 Conflict",
+      kind: "early_exit",
+      lane: "domain",
+      fn_id: null,
+      file: "backend/src/handlers/orders.rs",
+      line: 70,
+      predicate: null,
+      http_status: 409,
+      effects: [rolledBack],
+      is_back_edge: false,
+      folded_pure: false,
+      dispatch_provenance: null,
+    },
+  ];
+  const link = (
+    src: string,
+    dst: string,
+    kind = "call",
+    overrides: Partial<BusinessFlowEdge> = {},
+  ): BusinessFlowEdge => ({ src, dst, kind, label: null, is_back_edge: false, converges_to: null, ...overrides });
+  const edges: BusinessFlowEdge[] = [
+    link("o:create", "o:tx_begin"),
+    link("o:tx_begin", "o:stock"),
+    link("o:stock", "o:write", "true", { label: "stock_available? = true" }),
+    link("o:write", "o:emit"),
+    link("o:emit", "o:cache"),
+    link("o:cache", "o:commit"),
+    link("o:commit", "o:201"),
+    link("o:stock", "o:rollback", "false", { label: "stock_available? = false" }),
+    link("o:rollback", "o:409"),
+  ];
+  return {
+    analysis_mode: "cached_snapshot",
+    entry: candidate({
+      id: "endpoint:http:POST:/api/orders",
+      label: "POST /api/orders",
+      entry_kind: "http_endpoint",
+      kind: "api_endpoint",
+      file: "backend/src/routes.rs",
+      line: 33,
+    }),
+    candidates: candidates(),
+    pipeline: {
+      entry_id: "endpoint:http:POST:/api/orders",
+      handler_ids: ["backend/src/handlers/orders.rs::create_order"],
+      stages: [
+        {
+          slot: "handler_core",
+          steps: [
+            pipelineStep("handler:create_order", "create_order", 0, "backend/src/handlers/orders.rs", 22),
+          ],
+        },
+      ],
+      exceptions: exceptionMappings(),
+      frontend_clients: frontendClients(),
+    },
+    icfg_nodes: nodes,
+    icfg_edges: edges,
+    sequence_events: [],
+    decision_tree: [],
+    side_effect_slice: { nodes: nodes.filter((node) => node.effects.length > 0), edges },
+    outcomes: [
+      outcome({
+        id: "o_201",
+        http_status: 201,
+        outcome_label: "Order created",
+        guards: [["stock_available? = true"]],
+        effect_signature: "db_write:orders:committed|event_emit:kafka:order.created|cache_write:order:1001",
+        effects: [committed, event, cached],
+        path_node_ids: ["o:create", "o:tx_begin", "o:stock", "o:write", "o:emit", "o:cache", "o:commit", "o:201"],
+        reads: [],
+        writes: ["orders", "kafka:order.created", "order:1001"],
+        differences: ["正常提交路径"],
+      }),
+      outcome({
+        id: "o_409",
+        http_status: 409,
+        outcome_label: "Out of stock",
+        is_early_exit: true,
+        guards: [["stock_available? = false"]],
+        effect_signature: "db_write:orders:rolled_back|event_emit:kafka:order.created:committed",
+        effects: [rolledBack, event, cached],
+        early_exit_anchor: { node_id: "o:stock", hops: 1, label: "stock_available?" },
+        path_node_ids: ["o:create", "o:tx_begin", "o:stock", "o:rollback", "o:409"],
+        reads: [],
+        writes: ["kafka:order.created", "order:1001"],
+        differences: ["DB 写回滚，但事件与缓存写已提交（不可逆一致性风险）"],
+      }),
+    ],
+    truncated: false,
+    truncate_reason: null,
+    upgrade_hint: null,
+    source_stale_warning: null,
+  };
+}
+
+/** 空视图：入口不存在或后端尚未实现 `/api/view/flow` 升级时的诚实空态。 */
+export function emptyBusinessFlowView(): BusinessFlowView {
+  return {
+    analysis_mode: "degraded_summary_only",
+    entry: null,
+    candidates: [],
+    pipeline: {
+      entry_id: "",
+      handler_ids: [],
+      stages: [],
+      exceptions: [],
+      frontend_clients: [],
+    },
+    icfg_nodes: [],
+    icfg_edges: [],
+    sequence_events: [],
+    decision_tree: [],
+    side_effect_slice: { nodes: [], edges: [] },
+    outcomes: [],
+    truncated: false,
+    truncate_reason: null,
+    upgrade_hint: null,
+    source_stale_warning: null,
+  };
+}

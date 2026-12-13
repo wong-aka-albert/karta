@@ -13,18 +13,22 @@
 //!   参数/返回类型/继承子句的 `references`/`inherits`/`implements`、文件级 `imports`;
 //! - 导入候选按**同源根**推导(`src/main/java`、`src/test/java`、`src` 与多模块仓的
 //!   模块前缀);`import static` 的目标是声明类文件,裸成员调用补「成员名 → 类型短名」;
-//! - `src/test/**` 整文件的边与引用标 `EdgeScope::Test`。
+//! - `src/test/**` 整文件的边与引用标 `EdgeScope::Test`;
+//! - `cfg` —按需业务 CFG 降级(`try/catch/finally` 单副本、分支与回边)。
 
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
+};
 
 /// Java 解析器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -46,5 +50,19 @@ impl Extractor for JavaExtractor {
         let tree =
             karta_treesitter::parse(tree_sitter_java::LANGUAGE.into(), file.path, file.source)?;
         Ok(walk::extract(file.path, file.source, &tree))
+    }
+}
+
+impl CfgExtractor for JavaExtractor {
+    fn language(&self) -> Language {
+        Language::Java
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets)
     }
 }

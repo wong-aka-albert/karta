@@ -9,6 +9,8 @@
 > 非 AST 制品提取 crate `karta-artifacts`(HTTP/MCP 契约、`.proto`、白名单 OpenAPI、SQL DDL/ORM)。
 > 图 2 业务领域与治理闭环已落地：ArchSpec v2、五信号领域引擎、四角色边界图、双视角 Treemap、
 > Alluvial、Git 共变、MDL/保真 Diff/If-Match 回写、MCP `query_domain_files` 与 L0–L6 离线消融门禁。
+> 图 3 业务流程全生命周期已落地：五栈七槽位请求管道、五类副作用与 SCC 摘要、六语言按需 CFG、
+> 懒 ICFG/事务路径重放、Outcome Matrix、Native/MCP/WASM 快照协议与四形态前端共用 `BusinessFlowView`。
 > 剩余 P2:多 root 路由、Streamable HTTP、配置分层。
 > 读者：本仓开发者、集成 karta 的宿主开发者、代码评审者。
 
@@ -907,9 +909,10 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 
 ### 9.8 视图投影（`karta-core::view`）
 
-- 视图层是同步纯数据投影，不依赖 HTTP、MCP、异步运行时或图形库；十个视图分别是
-  `architecture_view`、`entry_flow_view`、`domain_model_view`、`butterfly_view`、`trace_paths`、
-  `dsm_view`、`treemap_view`、`contracts_view`、`data_model_view`、`cluster_view`/`reflexion_view`；
+- 视图层是同步纯数据投影，不依赖 HTTP、MCP、异步运行时或图形库；主要视图包括
+  `architecture_view`、`business_flow_view`、`domain_model_view`、`butterfly_view`、`trace_paths`、
+  `dsm_view`、`treemap_view`、`contracts_view`、`data_model_view`、`cluster_view`/`reflexion_view`。
+  旧 `entry_flow_view` 只保留为摘要/导出内部投影，不再是 Bridge、MCP、WASM 或前端的平行协议；
 - 架构图先展开 Java/Go `dir:` 包导入，再以共享 SCC 缩点拓扑计算循环边、拓扑层和
   DAG 传递冗余；与图中其它节点完全没有依赖的分组才进 `isolated_groups`
   （只跟自己内部有依赖的单根目录仍留在主图——否则单 crate 仓库首屏会整块空白，
@@ -943,10 +946,16 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   互相矛盾的结论（`web` 无跨组连边 vs 16 条已联通 HTTP 边）。这类边统一画成虚线，
   标签带 `HTTP ×N` / `表 ×N` 前缀，语义色来自契约/数据色板；顶层 `isolated_groups` 的提示
   也明确写出"源码直连与 HTTP/表跨边界关系都算在内"；
-- EntryFlow 无焦点按 `main`、handler/API 名称模式、public API 根三级发现最多 15 个入口；任意函数/方法
-  必须经 `resolve_target` 消歧。有焦点时按调用点行号、目标和位置稳定排序做顺序 DFS，`active_stack`
-  产生 `BackEdge`，全局 `expanded` 产生 `Revisit`；每个节点最多展开一次。高入度工具停展，
-  深度/步骤/节点/访问预算分别报告截断原因。同泳道折叠先一次反向可达性预计算，保留有跨泳道后代的包装；
+- **BusinessFlow 是唯一业务流程协议**：入口按 HTTP → RPC → MCP → Event → Handler → main → public API
+  排序；HTTP 入口可串联 TS `CallsEndpoint`、端点与后端 `HandledBy`。索引期只持久化 `FlowFileFacts`、
+  七槽位 `RequestPipelineIr` 和 Tarjan SCC 不动点生成的紧凑 `EffectSummaryTable`，不在全仓生成 CFG；
+  查询期由 CLI 注入的 `CfgExtractorRegistry` 对可达函数按需降级，按 `(file_hash, fn_id)` 进入 LRU。
+  Native 源码读取同时执行路径规范化、root 包含检查、符号链接逃逸拒绝与文件大小上限；
+- `BusinessFlowView` 同时携带 `pipeline`、`icfg_nodes/edges`、`sequence_events`、`decision_tree`、
+  `side_effect_slice` 与 `outcomes`。`analysis_mode` 明确区分 `full_icfg`、`cached_snapshot` 和
+  `degraded_summary_only`；快照缺失或 WASM 无解析器时仍返回管道与摘要，绝不伪装成完整 CFG。
+  Outcome 使用 CHK 后支配树/Ferrante CDG、矛盾剪枝和 DNF 化简；每条终态路径独立重放事务栈，
+  区分正常提交、早退回滚、非 Outbox 事件/缓存等不可逆写入及一致性风险，避免共享节点串状态；
 - DomainModel 只取 Struct/Enum/Trait/TypeAlias，容器按顶层分组或文件组织，类型卡片带方法采样和角色
   启发式（不写回图）。字段聚合与签名引用严格分离；完全没有 `has_field` 的旧图才启用带标记的
   `references` 降级。全仓中心度 TopN 先给各组代表名额，作用域模式先保核心再保直接外部邻居；
@@ -1094,7 +1103,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   `AuditReport`、`IndexManifest`），只有内部聚合用有序容器；查找仍是 O(log n)，
   插入/删除是 O(n) 内存搬移，而视图聚合都受既有预算上限约束（≤ 400 节点 / 2,000 边 / 200 端点）；
 - `ViewRecipe` 只序列化视图、焦点、路径端点、展开容器、跨容器细线、过滤、叠加层开关，以及
-  EntryFlow 的泳道/深度/折叠预算、DomainModel 的作用域/降噪参数、Contracts 的
+  BusinessFlow 的四形态、ICFG 深度/节点预算、前端调用方与纯工具显示开关、DomainModel 的作用域/降噪参数、Contracts 的
   协议/健康态/scope/路径前缀/端点预算、DataModel 的模式/焦点表/scope/仅共写/外键跳数/表预算；
   不保存坐标，旧 JSON 缺字段取默认值。Web 默认开启传递约简；
 
@@ -1167,7 +1176,7 @@ client → tools/call {name, arguments}
 | `impact` | `target`、`depth?`、`relations?`、`limit?` | JSON `{target,files,sites,truncated}` |
 | `symbol_context` | `symbol`、`hops_in/out?`、`relations?` | JSON 双向符号邻域 |
 | `architecture` | `expanded?`、`src/dst?`、`reduce?` | JSON 分组拓扑或模块间证据 |
-| `entry_flow` | `entry?`、泳道、深度/步骤、折叠 | JSON `{candidates}` 或 `{entry,lanes,steps,utility_stops,truncated}` |
+| `entry_flow` | `entry?`、`mode=decision_tree|outcome_matrix|side_effects|full_json`、`include_callers?`、`expanded?` | 默认缩进决策树 + 紧凑 Outcome Matrix；候选/降级提示或统一 `BusinessFlowView` |
 | `domain_model` | `scope?`、`limit?`、降噪、签名引用 | JSON `{nodes,edges,total_type_count,fallback,hints}` |
 | `query_contracts` | `protocol?`、`health?`、`path_prefix?`、`scope?`、`limit?` | JSON `{summary,endpoints,truncated,hints}`（端点带 `callers`/`handlers` 的 `file:line`） |
 | `query_tables` | `table?`、`scope?`、`shared_writes_only?`、`limit?` | JSON `{summary,tables,truncated,hints}`（表带 `readers`/`writers`/`foreign_keys` 的 `file:line`） |
@@ -1180,7 +1189,7 @@ client → tools/call {name, arguments}
 `tools/list` 按档位暴露（`karta mcp --toolset core|full`，CLI 默认 `core`）：
 `core` 是上表里的 9 个高正交工具（`find_symbol`、`symbol_context`、`impact`、`trace_path`、
 `code_map`、`query_contracts`、`query_tables`、`query_architecture_check`、`status`），`full` 是
-进 `tools/call` 的全量 19 个。档位只压缩首轮 Schema 上下文，不限制调度，旧 Prompt 与内嵌
+进 `tools/call` 的全量 20 个。档位只压缩首轮 Schema 上下文，不限制调度，旧 Prompt 与内嵌
 微视图的内部调用照常工作；每个工具都带只读 `annotations`。
 
 `karta verify`（边精度审计）与夹具差分测试属于**维护手段**，不进 agent 工具面：
@@ -1216,8 +1225,13 @@ client → tools/call {name, arguments}
 - HTTP API 为 `/api/status`、`/api/search`、`/api/view/{arch,flow,domain,domains,alignment,contracts,data,contributing,butterfly,path,dsm,treemap,cluster,reflexion,events}`、
   `/api/arch/draft`、`GET /api/arch/spec`、`POST /api/arch/spec/preview-diff`、
   `PUT /api/arch/spec`、`/api/export`、`/api/overlay/audit`、`POST /api/overlay/impact`、
-  `/api/git-diff`、`/api/source`——共 26 个路由（`karta-artifacts` 自举测试逐条断言
-  「服务端路由 ↔ 前端调用」）；GET spec 返回 `{toml,spec,sha256,writable}`，预览只读，
+  `/api/git-diff`、`/api/source` 与 `POST /api/view/flow/batch-snapshots`——共 27 个路由
+  （`karta-artifacts` 自举测试逐条断言「服务端路由 ↔ 前端调用」）；业务流单入口接口支持
+  `snapshot_mode=auto|cached|full|degraded`，批量接口生成离线快照包。`auto` 只在请求口径与
+  快照生成口径一致且源码不 stale 时复用；预算、调用方、展开集合等任一有效参数偏离，或源码已变化，
+  都改为现场构建。显式 `cached` 仍尊重用户选择，但通过 `upgrade_hint`/`source_stale_warning` 揭示偏差。
+  GET spec 返回
+  `{toml,spec,sha256,writable}`，预览只读，
   PUT 的 403/428/412/400/200 状态机见 `docs/protocol.md` §5；
   `/api/export` 只读返回 `{content, format, view, truncated, node_count, edge_count, hints}`，
   非法 `view`/`format` 或 `path` 视图缺 `focus`/`to` 一律 400；
@@ -1238,15 +1252,18 @@ client → tools/call {name, arguments}
 - `VizEngine` 接收 `graph.json` 与可选清单，输出查询/视图 JSON 字符串，含 `contracts()`、
   `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)`、
   `domains()`、`alignment()`、可选 spec 的 `treemap()`、`preview_mdl_patch()`、
-  `recomputeDomainIncremental()`、`contributing(src, dst, options_json)` 与 `export_diagram()`
-  （与桥接端共用同一份
+  `recomputeDomainIncremental()`、`contributing(src, dst, options_json)`、`load_flow_snapshot(json)`、
+  `flow(entry, options_json)` 与 `export_diagram()`；这些视图方法与桥接端共用同一份
   `ContributingOptions`/`ContractOptions`/`DataModelOptions`/
-  `EventsOptions`/`ReflexionOptions`/`ExportRequest` 口径）。
+  `EventsOptions`/`ReflexionOptions`/`ExportRequest` 口径。快照装载返回真实
+  `{loaded,views,error?}`，非法/空载荷不得伪报成功；Worker 无论装载成功或失败都失效旧 `flow`
+  查询缓存，其他视图缓存不受影响。
   `npm run build:wasm` 使用 nightly `build-std=std,panic_abort` + `optimize_for_size`、wasm-bindgen
   和 Binaryen `-Oz --converge`；体积只打印、不设门禁（压体积不是目标，功能完整性优先）；
 - WASM 包体优化不改变公开 API：视图内部用 `crate::ordered::{OrderedMap, OrderedSet}`（见 §9.8），
   避免 46 个 `BTreeMap`/`BTreeSet` 实例化重复复制 B 树算法；公开序列化字段仍保留标准库类型，
-  再经 Binaryen `-Oz --converge` 收敛。图 2 当前实测约 **968.3 KiB**；上一版为 943.5 KiB，
+  再经 Binaryen `-Oz --converge` 收敛。图 3 第三轮整改后实测约 **1334.8 KiB**；第二轮为 1333.4 KiB，
+  首轮为 1303.0 KiB，图 2 为 968.3 KiB，上一版为 943.5 KiB，
   第三阶段历史值为 556,754（543.7 KiB，含 events/export），更早为 504,253（492.4 KiB，仅 events）、
   459,061（448.3 KiB，EntryFlow/DomainModel）、435,013（424.8 KiB）。`build-wasm.mjs` 仍开
   `-Z location-detail=none -C panic=immediate-abort` 换体积，但**不再对体积设硬门禁**——
@@ -1267,10 +1284,16 @@ client → tools/call {name, arguments}
 - 跨视图联动各自落在**已有工具栏**里，不新增全局布局行：执行流选中入口时 Flow 工具栏出现
   「在路径追踪中查下游 →」（携带 `path.from = focus`）；接口契约选中服务端 Handler 时契约
   工具栏出现「展开执行流 →」（携带 `flow.focus = handler`）；
-- EntryFlow 默认渲染确定性泳道时序 SVG：行序严格对应核心步序，跨泳道/同泳道折返/环回/复用分别编码，
-  点击步骤打开真实调用位置；只有垂直切片拓扑使用 ELK。DomainModel 使用复合容器类图，预算护栏与
-  数据模型同款：软 250 节点给「仍然渲染」柔性确认，硬护栏 1,200 节点以上才阻止渲染并要求缩小 scope。
-  两者边端点用独立几何绘制实心/空心三角与菱形，线身止于符号边界；
+- BusinessFlow 四形态共用一份载荷：默认扁平 ELK 横泳道 + Outcome Matrix，另有纵向时序、
+  可键盘折叠决策树与 CDG 副作用切片。泳道只用扁平 `children`、RIGHT/MODEL_ORDER/FIXED_SIDE，
+  不建立嵌套泳道父容器；确定性线性带投影保证 Client < Middleware < Domain < Data & Cache、
+  零节点重叠且早退不被推到全图末尾。每个自定义卡片都挂载与 ELK 端口同 ID 的 ReactFlow
+  `Handle`，边显式绑定 `sourceHandle`/`targetHandle`；SSR 组件门禁含无 Handle 的负向对照，
+  防止纯几何测试漏掉真实建边失败。矩阵悬停预览与点击锁定是独立状态，画布路径按稳定端点身份
+  高亮；折叠纯工具节点会收缩边而不是截断主干。
+  DomainModel 使用复合容器类图，预算护栏与数据模型同款：软 250 节点给「仍然渲染」柔性确认，
+  硬护栏 1,200 节点以上才阻止渲染并要求缩小 scope。两者边端点用独立几何绘制实心/空心三角与菱形，
+  线身止于符号边界；
 - ContractsView 是 ELK `RIGHT` 三段式水平图：左栏调用方模块复合容器 + 调用函数卡，中栏端点卡
   （协议徽章、方法+路径、健康态 `✓ 已联通` / `⚠ 悬空调用` / `○ 无站内调用方`），右栏处理方
   容器 + Handler 卡。**所有筛选（健康态/协议/`scope`/`path_prefix`/`limit`）在左栏**，
@@ -1297,7 +1320,8 @@ client → tools/call {name, arguments}
 - ELK 计算全部在 Worker 中。由于 `elk.bundled` 的伪 Worker 与真实 Worker 语义冲突，
   `elk.worker.ts` 只运行官方 API，`elk-engine.worker.ts` 运行算法；两层 requestId 闸门
   丢弃旧结果。架构图使用 DOWN 分层，蝴蝶流使用 RIGHT 三栏，边带对数权重和精确证据；
-- 各 React Flow 图均使用 ELK `ORTHOGONAL` 走廊（EntryFlow 默认时间轴除外）。架构边挂到源/目标的最低共同祖先容器，Worker
+- 各 React Flow 图均使用 ELK `ORTHOGONAL` 走廊；BusinessFlow 横泳道是扁平图特例，不使用
+  `INCLUDE_CHILDREN`。架构边挂到源/目标的最低共同祖先容器，Worker
   同时保留节点父相对坐标和每条 `section` 的拐点，并按 `edge.container` 的祖先原点转换为
   画布绝对坐标；`ElkOrthogonalEdge` 绘制圆角折线、固定尺寸实心箭头和弧长中点标签。
   不得退回丢失拐点的默认贝塞尔直连；节点拖动时才回退动态 SmoothStep；
@@ -1390,12 +1414,14 @@ client → tools/call {name, arguments}
 | `--out <file>` | `<path>/.karta/graph.json` | 图输出 |
 | `--max-files <n>` | 20000 | 文件上限 |
 | `--full` | 关 | 忽略上次的图，强制全量重建 |
+| `index --flow-snapshots` | 关 | 索引后按需构建端点/事件 ICFG，原子写入图旁 `flow-snapshots.json` |
+| `flow [entry] --mode <decision_tree\|outcome_matrix\|side_effects\|full_json>` | `decision_tree` | 无 entry 列候选；有 entry 输出统一业务流投影，`--no-include-callers` 可断开前端调用方 |
 | `--threads <n>` | 0（按 CPU） | 并行解析线程数，1 = 串行 |
 | `--graph <file>` | `.karta/graph.json` | 查询/服务用图 |
 | `--root <dir>` | 从图路径推断 | `mcp` 的源码根(`<root>/.karta/graph.json`) |
 | `--auto-index` | 关 | `mcp` 启动时先跑一次增量索引 |
 | `--watch [secs]` | 关 | `mcp` 后台看守:原生 OS 文件事件 + 静默防抖(默认 2 秒)增量重建并热换图;监听不可用时退回同间隔轮询 |
-| `--toolset <core\|full>` | `core` | `mcp` 向模型暴露的工具档位(9 / 19);`tools/call` 不受档位限制 |
+| `--toolset <core\|full>` | `core` | `mcp` 向模型暴露的工具档位(9 / 20);`tools/call` 不受档位限制 |
 | `arch check --format <text\|json\|sarif>` | `text` | 架构校验输出;`--json` 仍是 `--format json` 的别名 |
 | `arch check --changed` | 关 | 只校验 Git 变更(`git diff` + 未跟踪文件)波及的模块 |
 | `arch check --baseline <file>` | — | 只把超出基线的违规当阻断(存量债务只提示) |
@@ -1432,7 +1458,7 @@ max_file_bytes = 1048576
 | 查询条数 | 20–50 | 200–500 |
 | MCP 单行 | — | 8 MiB |
 | code_map 预算 | 1200 | 8000 |
-| EntryFlow 深度 / 步骤 / 节点 / 访问 | 5 / 120 / 80 / 5000（MCP 为 4 / 60 / 80 / 5000） | 8 / 400（MCP 200）/ 200 / 20000 |
+| BusinessFlow 深度 / 节点 / Outcome 路径 / 批量快照入口 | 6 / 180 / 512 / 64 | 8 / 400 / 512 / 512（CLI 快照硬上限） |
 | DomainModel 类型（MCP 默认 50） | 80 | 200（MCP 150） |
 | Contracts 端点（MCP 默认 40） | 100 | 200 |
 | Contracts 单端点每侧参与方 | — | 12（MCP 紧凑输出） |
@@ -1477,9 +1503,13 @@ max_file_bytes = 1048576
 
 ### 14.1 测试层（当前实现）
 
-- **单测**：图模型、查询排序、解析歧义、增量、并发、存储往返、审计；EntryFlow 验证顺序、环回、
-  复用、工具停展与预算，DomainModel 验证字段、作用域、角色、降噪和旧图降级，Contracts 验证协议/健康态/
-  过滤/预算与占位节点语义，DataModel 验证四种所有权状态、双风险共存、ERD 切片与预算，综合夹具比较九视图 JSON；
+- **单测**：图模型、查询排序、解析歧义、增量、并发、存储往返、审计；BusinessFlow 验证五栈管道、
+  SCC 摘要、六语言 CFG/洋葱拆分、懒 ICFG、调用上下文、逐路径事务回滚、CDG/DNF/早退锚点和快照降级；
+  DomainModel 验证字段、作用域、角色、降噪和旧图降级，Contracts 验证协议/健康态/过滤/预算与占位节点语义，
+  DataModel 验证四种所有权状态、双风险共存、ERD 切片与预算，综合夹具比较各视图 JSON；
+- **流程黄金门禁**：`karta-core/tests/flow_engine.rs` 覆盖核心算法；`karta-cli/tests/flow_golden.rs`
+  用真实解析器跑 TS + Axum/Gin/Spring/FastAPI 双场景，断言全终态、隐性写、提交/回滚和一致性风险；
+  `flowSwimlaneLayout.test.ts` 直接调用真实 elkjs，硬性检查零重叠、泳道带、主干方向、早退距离与边包络；
 - **解析器夹具**：`karta-rust/src/tests.rs` 与 `karta-{js,python,go,java,cpp}/src/tests.rs`，
   逐条断言节点 ID / 边 / 未解析引用；
 - **制品提取夹具（已实现）**：`karta-artifacts/src/tests.rs` 覆盖 Axum/Actix/显式 match 分支、
@@ -1487,8 +1517,8 @@ max_file_bytes = 1048576
   `.proto`、白名单 OpenAPI、SQL DDL/DML、Diesel/Prisma/SQLAlchemy 与嵌入式 SQL 的三段门禁；
   `tests/data_e2e.rs` 用多语言 SQL/ORM 夹具跑「索引 → 表定义/外键/读写边 → verify」，
   `tests/self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api.rs`
-  断言 16 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
-  断言 16 个 MCP 工具端点；
+  断言 27 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
+  断言 20 个 MCP 工具端点；
 - **端到端平台**：`karta-{rust,js,python,go,java,cpp}/tests/cross_file.rs`
   在真实目录树上跑 index + link，含"增量结果 = 全量结果"；`karta-cli/tests/multi_lang_e2e.rs`
   用混合多语言工作区验证 coverage 覆盖每门语言、且同名符号不跨语言误连；

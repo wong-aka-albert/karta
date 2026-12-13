@@ -12,7 +12,7 @@
  * - 引擎可能连 wasm 内存，`free?()` 是可选导出，调用方必须用可选调用。
  */
 
-import type { GraphProjection } from "../api/graphProtocol";
+import type { FlowSnapshotLoadStatus, GraphProjection } from "../api/graphProtocol";
 
 /**
  * `VizEngine` 的最小面：wasm-bindgen 按 Rust 方法名导出。
@@ -24,6 +24,16 @@ export interface WasmEngine {
   search(query: string, kind: string | undefined, limit: number): string;
   arch(options: string): string;
   flow(entry: string | undefined, options: string): string;
+  /**
+   * 装载 CLI 预构的 ICFG 快照（可选导出）。
+   *
+   * ADR-3：浏览器端优先消费 CLI/Server 预构的端点 CFG/ICFG 快照，未装载时
+   * `flow()` 必须透明降级为 `degraded_summary_only`。Rust 侧签名是
+   * `load_flow_snapshot(json) -> Result<String, JsValue>`，返回
+   * `{loaded, views, error?}` 的 JSON 字符串；旧 WASM 产物没有这个方法，因此这里可选，
+   * `applyProjection` 会回一条明确的状态而不是崩掉。
+   */
+  load_flow_snapshot?(snapshot: string): string;
   domain(options: string): string;
   /**
    * 跨端点证据树（v1）。
@@ -82,6 +92,29 @@ export function applyProjection(engine: WasmEngine, projection: GraphProjection)
       return engine.arch(projection.options);
     case "flow":
       return engine.flow(projection.entry ?? undefined, projection.options);
+    case "load_flow_snapshot": {
+      // 引擎可能还是旧产物（没有 `load_flow_snapshot`）：回一条结构化状态，
+      // 让主线程知道「快照没生效、接下来是降级口径」，而不是抛 TypeError。
+      if (typeof engine.load_flow_snapshot !== "function") {
+        return JSON.stringify({
+          loaded: false,
+          views: 0,
+          reason: "engine_without_load_flow_snapshot",
+        } satisfies FlowSnapshotLoadStatus);
+      }
+      const status = engine.load_flow_snapshot(projection.snapshot);
+      // Rust 侧已经给出 `{loaded, views, error?}`：**原样透传**。
+      // 这里绝不自造 `loaded: true`——无效 JSON 时 Rust 会回 `loaded:false` + `error`，
+      // 改写就等于把装载失败伪装成成功，主线程会据此误报「快照已生效」。
+      if (typeof status !== "string" || status.trim() === "") {
+        return JSON.stringify({
+          loaded: false,
+          views: 0,
+          reason: "engine_load_flow_snapshot_returned_no_status",
+        } satisfies FlowSnapshotLoadStatus);
+      }
+      return status;
+    }
     case "domain":
       return engine.domain(projection.options);
     case "contributing":

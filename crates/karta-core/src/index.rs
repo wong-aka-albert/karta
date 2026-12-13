@@ -720,7 +720,7 @@ pub fn build_index_cached_with_artifacts_and_manifests(
                 }
                 manifest.warnings.extend(warnings);
                 manifest.files.insert(relative.clone(), stamp);
-                fragments.push((relative.clone(), fragment));
+                fragments.push((relative.clone(), *fragment));
                 stats.parsed += 1;
                 (relative, true)
             }
@@ -794,9 +794,12 @@ pub fn build_index_cached_with_artifacts_and_manifests(
         .flat_map(|(_, fragment)| fragment.mounts.iter().cloned())
         .collect();
     let file_set: BTreeSet<String> = files.iter().cloned().collect();
+    // 旧挂载表只在**复用旧分片**时才有意义:全量重建(`--full`、口径/schema 变化)
+    // 没有带前缀的旧端点,再拿旧表去剥前缀会把 `/api/posts` 这类字面路由误剥成 `/posts`。
     let previous_mounts = cache
         .manifest
         .as_ref()
+        .filter(|_| old_graph.is_some())
         .map(|manifest| manifest.mounts.clone())
         .unwrap_or_default();
     let (mount_map, mounts, mount_warnings) =
@@ -811,8 +814,11 @@ pub fn build_index_cached_with_artifacts_and_manifests(
         table
     };
     let mut mount_stats = crate::mount::MountStats::default();
+    // 本轮重新解析的分片只带本地路径,`previous` 一律传空表:拿旧挂载去剥前缀会
+    // 误伤与旧前缀同名的字面路由。复用文件的端点由下面的全图重写处理。
+    let no_previous = crate::mount::MountTable::default();
     for (_, fragment) in fragments.iter_mut() {
-        let stats = crate::mount::apply_fragment(fragment, &previous_table, &mounts);
+        let stats = crate::mount::apply_fragment(fragment, &no_previous, &mounts);
         mount_stats.rewritten += stats.rewritten;
         mount_stats.duplicated += stats.duplicated;
         mount_stats.unknown += stats.unknown;
@@ -908,7 +914,9 @@ pub fn build_index_cached_with_artifacts_and_manifests(
 
     // 复用文件里的端点来自旧图(已带旧前缀):再跑一遍"剥旧 + 加新",
     // 挂载改动后旧前缀能被正确替换,挂载没变时结果不变(幂等)。
-    let (mut graph, graph_stats) = crate::mount::apply(&graph, &previous_table, &mounts);
+    // 只处理复用文件的端点:本轮重新解析的分片已按当前挂载重写过。
+    let (mut graph, graph_stats, mount_rewrites) =
+        crate::mount::apply_scoped(&graph, &previous_table, &mounts, Some(&reused));
     mount_stats.rewritten += graph_stats.rewritten;
     mount_stats.duplicated += graph_stats.duplicated;
     mount_stats.unknown += graph_stats.unknown;
@@ -1025,6 +1033,39 @@ pub fn build_index_cached_with_artifacts_and_manifests(
             }
         }
     }
+    // 流程事实按文件复用，派生管道与摘要在合并、挂载和链接全部完成后统一重算。
+    // 这样全量与增量共享同一输入集合，输出不依赖本轮哪些文件恰好被重新解析。
+    let mut flow_facts = cache
+        .manifest
+        .as_ref()
+        .filter(|_| old_graph.is_some())
+        .map(|old| {
+            old.flow_facts
+                .iter()
+                .filter(|(file, _)| reused.contains(file.as_str()))
+                .map(|(file, facts)| (file.clone(), facts.clone()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    for (relative, fragment) in &fragments {
+        if !fragment.flow_facts.is_empty() {
+            flow_facts.insert(relative.clone(), fragment.flow_facts.clone());
+        }
+    }
+    for (file, facts) in &mut flow_facts {
+        // mount_rewrites 来自 apply_scoped 的复用文件节点，只能应用到同一批文件。
+        // 当次新解析的分片已由 apply_fragment 同步改写节点和事实，不能再按其他
+        // 复用文件的全局端点 ID 映射二次改写。
+        if reused.contains(file) {
+            // 复用文件的端点 ID 已被全图挂载重写:挂在端点上的中间件/异常映射/拦截器
+            // 跟着改 ID,否则 `.nest` 前缀变化后这些事实会指向不存在的端点。
+            crate::mount::rewrite_flow_facts(facts, &mount_rewrites);
+        }
+        facts.normalize();
+    }
+    manifest.flow_facts = flow_facts.clone();
+    graph.set_flow_index(Some(crate::effects::FlowIndex::build(&graph, flow_facts)));
+
     Ok(IndexResult {
         graph,
         manifest,
@@ -1277,7 +1318,7 @@ enum FileOutcome {
         /// 新戳。
         stamp: FileStamp,
         /// 解析器产出的分片。
-        fragment: FileFragment,
+        fragment: Box<FileFragment>,
         /// 源码不是合法 UTF-8(已按替换字符解码)。
         lossy: bool,
         /// 非致命问题(例如制品补充扫描失败);不影响本文件其他分片入图。
@@ -1497,7 +1538,7 @@ fn process_file(
             FileOutcome::Parsed {
                 relative: relative.to_string(),
                 stamp,
-                fragment,
+                fragment: Box::new(fragment),
                 lossy,
                 warnings,
             }
@@ -1529,7 +1570,7 @@ fn run_artifact_extractor(
         Ok(Ok(fragment)) => FileOutcome::Parsed {
             relative: relative.to_string(),
             stamp,
-            fragment,
+            fragment: Box::new(fragment),
             lossy,
             warnings: Vec::new(),
         },
@@ -2075,6 +2116,7 @@ mod tests {
                     line: 1,
                 }],
                 unresolved: Vec::new(),
+                ..FileFragment::default()
             })
         }
     }
@@ -2480,7 +2522,7 @@ mod tests {
                     nodes: Vec::new(),
                     edges: Vec::new(),
                     unresolved,
-                    mounts: Vec::new(),
+                    ..FileFragment::default()
                 })
             }
         }
@@ -2746,6 +2788,17 @@ mod tests {
                         signature: None,
                         language: Some("rust".into()),
                     });
+                    fragment
+                        .flow_facts
+                        .raw_effects
+                        .push(crate::pipeline::RawEffect {
+                            fn_id: format!("{}::{}", file.path, name.trim()),
+                            kind: crate::pipeline::EffectKind::CacheRead,
+                            resource: format!("cache:{name}"),
+                            file: file.path.into(),
+                            line: line_no,
+                            ..crate::pipeline::RawEffect::default()
+                        });
                 } else if let Some(name) = line.strip_prefix("call ") {
                     let src = fragment
                         .nodes
@@ -2845,6 +2898,11 @@ mod tests {
         assert_eq!(second.manifest.stats.removed, 0);
         assert_eq!(second.graph.node_count(), first.graph.node_count());
         assert_eq!(second.graph.edge_count(), first.graph.edge_count());
+        assert_eq!(
+            serde_json::to_string(&second.graph.flow_index).unwrap(),
+            serde_json::to_string(&first.graph.flow_index).unwrap(),
+            "未改文件的 FlowFileFacts 复用后，派生流程索引必须字节一致"
+        );
         assert!(has_edge(
             &second.graph,
             "src/c.rs::c",

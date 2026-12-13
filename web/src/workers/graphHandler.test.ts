@@ -5,7 +5,7 @@ import type {
   GraphRequest,
   GraphResponse,
 } from "../api/graphProtocol";
-import { createGraphHandler, domainCacheKey } from "./graphHandler";
+import { createGraphHandler, isFlowCacheKey, projectionCacheKey } from "./graphHandler";
 import type { WasmEngine } from "./wasmProjection";
 
 const OPTIONS: GraphInitOptions = {
@@ -269,10 +269,235 @@ describe("域治理投影缓存", () => {
     handler.handle(project(3, { method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" }));
     await flush();
     expect(calls.filter((call) => call.startsWith("recompute"))).toHaveLength(2);
-    expect(domainCacheKey({ method: "status" })).toBeNull();
-    expect(domainCacheKey({ method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" })).toBeNull();
-    expect(domainCacheKey({ method: "domains", spec: "s", options: "o" })).toBe(
+    expect(projectionCacheKey({ method: "status" })).toBeNull();
+    expect(projectionCacheKey({ method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" })).toBeNull();
+    expect(projectionCacheKey({ method: "domains", spec: "s", options: "o" })).toBe(
       JSON.stringify(["domains", "s", "o"]),
     );
+  });
+
+  it("业务流程投影按「入口 + options」缓存：切形态不重算，换入口/换口径各算一次", async () => {
+    const calls: string[] = [];
+    const engine = fakeEngine({
+      flow: (...args: unknown[]) => {
+        calls.push(`flow:${String(args[0])}:${String(args[1])}`);
+        return JSON.stringify({ analysis_mode: "full_icfg", icfg_nodes: [], icfg_edges: [] });
+      },
+    });
+    const { responses, handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    await flush();
+    const flow = (requestId: number, entry: string | null, options: string): GraphRequest =>
+      project(requestId, { method: "flow", entry, options });
+    handler.handle(flow(2, "endpoint:http:GET:/api/users/{param}", "{\"max_depth\":6}"));
+    await flush();
+    // 同一入口同一口径再问一次（例如从泳道切到时序）：命中缓存。
+    handler.handle(flow(3, "endpoint:http:GET:/api/users/{param}", "{\"max_depth\":6}"));
+    await flush();
+    handler.handle(flow(4, "endpoint:http:GET:/api/users/{param}", "{\"max_depth\":3}"));
+    await flush();
+    handler.handle(flow(5, null, "{\"max_depth\":3}"));
+    await flush();
+    expect(calls).toEqual([
+      "flow:endpoint:http:GET:/api/users/{param}:{\"max_depth\":6}",
+      "flow:endpoint:http:GET:/api/users/{param}:{\"max_depth\":3}",
+      "flow:undefined:{\"max_depth\":3}",
+    ]);
+    expect(responses.filter((response) => response.type === "result")).toHaveLength(4);
+    expect(projectionCacheKey({ method: "flow", entry: null, options: "{}" })).toBe(
+      JSON.stringify(["flow", null, "{}"]),
+    );
+  });
+
+  it("load_flow_snapshot 不进缓存：每次装载都真的交给引擎，装载状态原样回传", async () => {
+    const snapshots: string[] = [];
+    const status = JSON.stringify({ loaded: true, views: 1 });
+    const engine = fakeEngine({
+      load_flow_snapshot: (snapshot: unknown) => {
+        snapshots.push(String(snapshot));
+        return status;
+      },
+    });
+    const { responses, handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    await flush();
+    handler.handle(project(2, { method: "load_flow_snapshot", snapshot: "{\"entries\":{}}" }));
+    await flush();
+    // 同一入口不会因为「刚刚灌过」就跳过：装载是显式动作，不进结果缓存。
+    handler.handle(project(3, { method: "load_flow_snapshot", snapshot: "{\"entries\":{}}" }));
+    await flush();
+    expect(snapshots).toHaveLength(2);
+    const results = responses.filter((response) => response.type === "result");
+    expect(results).toHaveLength(2);
+    // 交付的 JSON 就是 Rust 的装载状态：worker 不再自造 `{loaded:true,bytes}`。
+    for (const result of results) {
+      if (result.type !== "result") continue;
+      expect(JSON.parse(result.json)).toEqual({ loaded: true, views: 1 });
+    }
+    expect(projectionCacheKey({ method: "load_flow_snapshot", snapshot: "{}" })).toBeNull();
+  });
+
+  it("装载快照后业务流程缓存整类失效：同入口重新调引擎，域治理缓存不受影响", async () => {
+    const flowCalls: string[] = [];
+    const domainCalls: string[] = [];
+    const engine = fakeEngine({
+      flow: (...args: unknown[]) => {
+        flowCalls.push(`${String(args[0])}:${String(args[1])}`);
+        return JSON.stringify({ analysis_mode: "degraded_summary_only" });
+      },
+      domains: () => {
+        domainCalls.push("domains");
+        return JSON.stringify({ domains: [], dock: [], edges: [], audit_queue: [] });
+      },
+      load_flow_snapshot: () => JSON.stringify({ loaded: true, views: 1 }),
+    });
+    const { responses, handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    await flush();
+    const flow = (requestId: number): GraphRequest => project(requestId, {
+      method: "flow",
+      entry: "endpoint:http:GET:/api/users/{param}",
+      options: "{\"max_depth\":6}",
+    });
+    handler.handle(flow(2));
+    await flush();
+    handler.handle(flow(3));
+    await flush();
+    // 装载前：同入口同口径命中缓存，只算一次。
+    expect(flowCalls).toHaveLength(1);
+    handler.handle(project(4, { method: "domains", spec: "null", options: "{}" }));
+    await flush();
+
+    handler.handle(project(5, { method: "load_flow_snapshot", snapshot: "{\"schema\":1,\"views\":{\"x\":{}}}" }));
+    await flush();
+    handler.handle(flow(6));
+    await flush();
+    // 装载后：降级结果必须作废，否则用户永远看不到刚灌进去的快照。
+    expect(flowCalls).toHaveLength(2);
+    handler.handle(project(7, { method: "domains", spec: "null", options: "{}" }));
+    await flush();
+    // 域治理缓存与快照无关，不该被连坐清空。
+    expect(domainCalls).toHaveLength(1);
+    expect(responses.filter((response) => response.type === "result")).toHaveLength(6);
+  });
+
+  /**
+   * 三种装载结果都必须在**收到请求的同一 tick**就保持 `flow` 缓存失效。
+   *
+   * 旧实现只在引擎调用返回（成功/抛错）后失效：同一 tick 里紧接着的 `flow` 请求会在
+   * `handleProject` 的同步路径上直接命中装载前的降级 JSON，用户切形态时看不到刚灌进去的快照。
+   */
+  const SNAPSHOT_OUTCOMES: Array<[string, "result" | "error", () => string]> = [
+    ["装载成功", "result", () => JSON.stringify({ loaded: true, views: 1 })],
+    ["引擎明确回 loaded:false", "result", () => JSON.stringify({ loaded: false, views: 0, error: "没有可用视图" })],
+    ["引擎抛错", "error", () => {
+      throw new Error("快照解码失败");
+    }],
+  ];
+
+  it.each(SNAPSHOT_OUTCOMES)(
+    "%s：同一 tick 紧接的 flow 不命中装载前缓存，其它视图缓存不受影响",
+    async (_label, expectedType, loadSnapshot) => {
+      const flowCalls: string[] = [];
+      const domainCalls: string[] = [];
+      const engine = fakeEngine({
+        flow: () => {
+          flowCalls.push("flow");
+          return JSON.stringify({
+            analysis_mode: flowCalls.length === 1 ? "degraded_summary_only" : "cached_snapshot",
+          });
+        },
+        domains: () => {
+          domainCalls.push("domains");
+          return JSON.stringify({ domains: [], dock: [], edges: [], audit_queue: [] });
+        },
+        load_flow_snapshot: loadSnapshot,
+      });
+      const { responses, handler } = harness(() => Promise.resolve(engine));
+      handler.handle(INIT);
+      await flush();
+      const flow = (requestId: number): GraphRequest => project(requestId, {
+        method: "flow",
+        entry: "endpoint:http:GET:/api/users/{param}",
+        options: "{\"max_depth\":6}",
+      });
+      const domains = (requestId: number): GraphRequest =>
+        project(requestId, { method: "domains", spec: "null", options: "{}" });
+
+      // 装载前：同入口算一次并进缓存，域治理也进缓存。
+      handler.handle(flow(2));
+      await flush();
+      handler.handle(domains(3));
+      await flush();
+      expect(flowCalls).toHaveLength(1);
+      expect(domainCalls).toHaveLength(1);
+
+      // 同一 tick：装载请求与紧随其后的 flow/domains 之间没有任何 await。
+      handler.handle(project(4, { method: "load_flow_snapshot", snapshot: "{\"schema\":1,\"views\":{}}" }));
+      handler.handle(flow(5));
+      handler.handle(domains(6));
+      await flush();
+
+      // 旧实现会在这里直接交付装载前的降级 JSON（命中缓存、根本不调引擎）。
+      expect(flowCalls).toHaveLength(2);
+      const reloaded = responses.find((response) => response.requestId === 5);
+      expect(reloaded).toMatchObject({ type: "result", requestId: 5 });
+      if (reloaded?.type === "result") {
+        expect(JSON.parse(reloaded.json).analysis_mode).toBe("cached_snapshot");
+      }
+      // 域治理缓存与快照无关：同一 tick 里照旧命中，不被连坐清空。
+      expect(domainCalls).toHaveLength(1);
+      // 装载本身按真实结果回传：成功/loaded:false 是 result，抛错是跨线程错误。
+      const load = responses.find((response) => response.requestId === 4);
+      expect(load?.type).toBe(expectedType);
+    },
+  );
+
+  it("装载快照抛错也失效业务流程缓存，错误照常跨线程回传", async () => {
+    const flowCalls: string[] = [];
+    const engine = fakeEngine({
+      flow: () => {
+        flowCalls.push("flow");
+        return JSON.stringify({ analysis_mode: "degraded_summary_only" });
+      },
+      load_flow_snapshot: () => {
+        throw new Error("快照解码失败");
+      },
+    });
+    const { responses, handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    await flush();
+    const flow = (requestId: number): GraphRequest => project(requestId, {
+      method: "flow",
+      entry: "endpoint:http:GET:/api/users/{param}",
+      options: "{}",
+    });
+    handler.handle(flow(2));
+    await flush();
+    handler.handle(flow(3));
+    await flush();
+    expect(flowCalls).toHaveLength(1);
+
+    handler.handle(project(4, { method: "load_flow_snapshot", snapshot: "{}" }));
+    await flush();
+    expect(responses.find((response) => response.requestId === 4)).toMatchObject({
+      type: "error",
+      error: { message: "快照解码失败" },
+    });
+    handler.handle(flow(5));
+    await flush();
+    // 失败路径同样是「状态可能已变」：旧 `flow` 结果不能再交付。
+    expect(flowCalls).toHaveLength(2);
+  });
+
+  it("isFlowCacheKey 只认业务流程键：域治理/对齐键不会被误清", () => {
+    expect(isFlowCacheKey(projectionCacheKey({ method: "flow", entry: null, options: "{}" })!)).toBe(true);
+    expect(isFlowCacheKey(projectionCacheKey({
+      method: "flow",
+      entry: "endpoint:http:GET:/api/users/{param}",
+      options: "{\"max_depth\":6}",
+    })!)).toBe(true);
+    expect(isFlowCacheKey(projectionCacheKey({ method: "domains", spec: "null", options: "{}" })!)).toBe(false);
+    expect(isFlowCacheKey(projectionCacheKey({ method: "alignment", spec: "null", options: "{}" })!)).toBe(false);
   });
 });

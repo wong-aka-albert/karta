@@ -820,6 +820,7 @@ function Workbench({ client }: { client: DataClient }) {
               onFocusButterfly={(id) => commit({ ...recipe, view: "butterfly", focus: id })}
               onBlast={blastTarget}
               onTraceFlow={(id) => commit({ ...recipe, view: "flow", focus: id })}
+              onExpandPure={recipe.view === "flow" ? () => commit({ ...recipe, flowShowPure: true }) : undefined}
             />
           </>
         )}

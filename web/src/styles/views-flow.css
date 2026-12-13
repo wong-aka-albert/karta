@@ -1,0 +1,423 @@
+/*
+ * 业务流程与状态（#v=flow）四形态样式：横泳道 / 时序 / 决策树 / 副作用切片。
+ *
+ * 约定：
+ * - 语义色只用 tokens.css 的 `--sem-*` / `--data-*`；
+ * - 副作用三色统一走 `.tone-read` / `.tone-write` / `.tone-rollback` / `.tone-risk`；
+ * - 顶栏仍是 44px 单行：这里所有规则都发生在画布区域内部（`.business-flow-view`）。
+ */
+
+.business-flow-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.flow-toolbar { flex-wrap: wrap; gap: 6px; row-gap: 4px; white-space: nowrap; }
+.flow-toolbar > * { flex: none; }
+.flow-toolbar .business-focus { flex: 1 1 auto; min-width: 140px; overflow: hidden; }
+.flow-mode-badge {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+.flow-toggle { font-size: 11px; color: var(--text-secondary); gap: 4px; }
+
+/* 降级 / 截断 / 源码过期横幅：一眼能看到「为什么这里只有摘要」 */
+.flow-banners { flex: none; display: flex; flex-direction: column; gap: 0; }
+.flow-banner {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 4px 12px; font-size: 11.5px; border-bottom: 1px solid var(--border-subtle);
+}
+.flow-banner strong { font-size: 11.5px; }
+.flow-banner.tone-degraded { background: var(--bg-container); color: var(--text-primary); border-left: 3px solid var(--sem-fn); }
+.flow-banner.tone-degraded strong { color: var(--sem-fn); }
+.flow-banner.tone-warning { background: var(--bg-container); color: var(--text-primary); border-left: 3px solid var(--sem-risk); }
+.flow-banner.tone-warning strong { color: var(--sem-risk); }
+.flow-banner.tone-info { background: var(--accent-bg); color: var(--text-secondary); border-left: 3px solid var(--accent); }
+.flow-banner.tone-info strong { color: var(--accent); }
+
+.flow-content { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* ------------------------------------------------------------------ 横泳道 */
+
+.flow-swimlane { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.flow-swimlane .react-flow { flex: 1; min-height: 0; }
+
+/* 图例角标与画布顶部的 `.view-status` 有重叠风险：整体下移一行，右上角只留一个角标。 */
+.flow-content .canvas-legend { top: 34px; }
+
+.flow-lane-strip {
+  width: 100%; height: 100%; box-sizing: border-box;
+  border-top: 1px dashed var(--border-hi);
+  border-bottom: 1px dashed var(--border-hi);
+  border-left: 3px solid var(--border-hi);
+  background: var(--bg-container);
+  border-radius: 8px;
+  padding: 2px 10px;
+  display: flex; align-items: flex-start; justify-content: space-between;
+  font-size: 10.5px; letter-spacing: .06em; color: var(--text-muted);
+  pointer-events: none;
+}
+.flow-lane-strip .flow-lane-label { font-weight: 700; }
+
+.flow-node-card {
+  width: 100%; height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-subtle); border-left-width: 3px; border-radius: 6px;
+  background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text-primary);
+  overflow: hidden; font-size: 11px;
+  line-height: 1.35;
+}
+/* 端点 handle 只是 ReactFlow 的建边锚点：ELK 已经画了正交折线，这里必须完全隐形
+   （用 opacity 而不是 display/visibility —— 后者会让 handle 尺寸测量为 0，边又会被丢弃）。 */
+.flow-node-card .react-flow__handle.flow-node-handle {
+  width: 1px; height: 1px; min-width: 1px; min-height: 1px;
+  border: none; background: transparent; opacity: 0; pointer-events: none;
+}
+.flow-node-card.lane-client { border-left-color: var(--sem-fn); }
+.flow-node-card.lane-middleware { border-left-color: var(--sem-trait); }
+.flow-node-card.lane-domain { border-left-color: var(--accent); }
+.flow-node-card.lane-data_cache { border-left-color: var(--data-read); }
+.flow-node-card.branch { border-style: dashed; }
+.flow-node-card.folded-pure { opacity: .78; font-style: italic; }
+.flow-node-card.back-edge { border-top-style: dashed; }
+.flow-node-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* 早退终态是「胶囊」而不是普通卡片：整圈红边 + 圆角 + 红字，状态码在前、标签在后。 */
+.flow-node-card.early-exit {
+  border: 1px solid var(--sem-risk);
+  border-left-width: 3px;
+  border-radius: 999px;
+  padding: 5px 12px;
+  justify-content: center;
+  background: color-mix(in srgb, var(--sem-risk) 8%, var(--bg-card));
+}
+.flow-node-card.early-exit .flow-node-head { font-size: 9px; color: var(--sem-risk); }
+.flow-node-card.early-exit .flow-node-label {
+  font-size: 11.5px; font-weight: 700; color: var(--sem-risk);
+  line-height: 1.3;
+}
+.flow-node-head { display: flex; align-items: center; gap: 4px; font-size: 9.5px; color: var(--text-muted); }
+.flow-node-kind { letter-spacing: .04em; text-transform: uppercase; }
+.flow-node-status {
+  margin-left: auto; font-family: var(--mono); font-weight: 700; font-size: 10px;
+  padding: 0 5px; border-radius: 999px; background: var(--bg-hover); color: var(--text-secondary);
+}
+.flow-node-status.status-2xx, .flow-node-status.status-3xx { color: var(--sem-trait); }
+.flow-node-status.status-4xx { color: var(--sem-fn); }
+.flow-node-status.status-5xx { color: var(--sem-risk); }
+.flow-node-pure { font-size: 9px; color: var(--text-muted); }
+.flow-node-label { font-size: 11.5px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-node-predicate {
+  font-family: var(--mono); font-size: 10px; color: var(--sem-mod);
+  line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.flow-node-effects { display: flex; align-items: center; gap: 3px; font-size: 9.5px; color: var(--text-muted); min-height: 14px; }
+.flow-node-effect-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-node-risk { font-size: 9.5px; color: var(--sem-risk); line-height: 1.35; white-space: nowrap; }
+
+.flow-effect-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.tone-read { color: var(--data-read); }
+.tone-write { color: var(--data-write); }
+.tone-tx { color: var(--sem-mod); }
+.tone-rollback, .tone-risk { color: var(--sem-risk); }
+.tone-muted { color: var(--text-muted); }
+.flow-effect-dot.tone-read { background: var(--data-read); }
+.flow-effect-dot.tone-write { background: var(--data-write); }
+.flow-effect-dot.tone-tx { background: var(--sem-mod); }
+.flow-effect-dot.tone-rollback, .flow-effect-dot.tone-risk { background: var(--sem-risk); }
+.flow-effect-dot.tone-muted { background: var(--text-muted); }
+
+.flow-swimlane-legend {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  padding: 3px 12px; border-top: 1px solid var(--border-subtle);
+  font-size: 10.5px; color: var(--text-muted);
+}
+.lane-chip { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-subtle); }
+.flow-swimlane-legend-hint { margin-left: auto; color: var(--text-muted); }
+.lane-chip.lane-client { color: var(--sem-fn); border-color: var(--sem-fn); }
+.lane-chip.lane-middleware { color: var(--sem-trait); border-color: var(--sem-trait); }
+.lane-chip.lane-domain { color: var(--accent); border-color: var(--accent); }
+.lane-chip.lane-data_cache { color: var(--data-read); border-color: var(--data-read); }
+
+/*
+ * 边标签的语义色。
+ *
+ * 标签由 `EdgeLabelRenderer` 渲染在独立的绝对定位图层，**不在** edge 元素内部，
+ * 所以 `.flow-back-edge .elk-edge-label` 这类祖先选择器永远匹配不到——语义 class
+ * 由 `FlowSwimlane.edgeLabelClass` 直接写进 `data.labelClass`，这里只按自身 class 上色。
+ */
+.elk-edge-label.flow-back-edge,
+.elk-edge-label.flow-exception-edge { color: var(--sem-risk); }
+.elk-edge-label.flow-branch-edge { color: var(--sem-mod); }
+.elk-edge-label.flow-return-edge { color: var(--sem-trait); }
+.flow-edge-label {
+  font-family: var(--mono); font-size: 10px; color: var(--text-secondary);
+  background: var(--bg-canvas); border: 1px solid var(--border-subtle);
+  border-radius: 4px; padding: 0 4px; white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ Outcome Matrix */
+
+.outcome-matrix {
+  flex: none; max-height: 42%; display: flex; flex-direction: column;
+  border-top: 1px solid var(--border-subtle); background: var(--bg-shell);
+}
+.outcome-matrix.empty { padding-bottom: 8px; }
+.outcome-matrix-head {
+  display: flex; align-items: center; gap: 10px; padding: 5px 12px;
+  font-size: 11.5px; color: var(--text-secondary);
+}
+.outcome-matrix-head strong { font-size: 11.5px; color: var(--text-primary); }
+.outcome-matrix-hint { color: var(--text-muted); font-size: 10.5px; }
+.outcome-clear {
+  margin-left: auto; border: 1px solid var(--border-subtle); border-radius: 4px;
+  background: var(--bg-card); color: var(--text-secondary); font-size: 10.5px;
+  padding: 1px 7px; cursor: pointer;
+}
+.outcome-clear:hover { border-color: var(--accent); color: var(--accent); }
+.outcome-matrix-scroll { overflow: auto; min-height: 0; }
+.outcome-matrix table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.outcome-matrix thead th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; padding: 4px 10px; font-weight: 600; font-size: 10.5px;
+  color: var(--text-muted); background: var(--bg-shell);
+  border-bottom: 1px solid var(--border-subtle); white-space: nowrap;
+}
+.outcome-row { cursor: pointer; border-bottom: 1px solid var(--border-subtle); }
+.outcome-row:hover, .outcome-row.preview { background: var(--bg-hover); }
+.outcome-row.preview { box-shadow: inset 3px 0 0 var(--border-hi); }
+.outcome-row.active { background: var(--bg-hover); }
+.outcome-row.active { box-shadow: inset 3px 0 0 var(--accent); }
+.outcome-row.early-exit .outcome-label { color: var(--sem-risk); }
+.outcome-row td { padding: 3px 10px; vertical-align: top; color: var(--text-secondary); }
+.outcome-status {
+  font-family: var(--mono); font-weight: 700; border-radius: 4px; padding: 0 5px;
+  background: var(--bg-hover);
+}
+.outcome-status.status-2xx, .outcome-status.status-3xx { color: var(--sem-trait); }
+.outcome-status.status-4xx { color: var(--sem-fn); }
+.outcome-status.status-5xx { color: var(--sem-risk); }
+.outcome-label { color: var(--text-primary); }
+.outcome-badge {
+  margin-left: 6px; font-size: 9.5px; padding: 0 5px; border-radius: 999px;
+  border: 1px solid var(--sem-risk); color: var(--sem-risk);
+}
+.outcome-guards { font-family: var(--mono); font-size: 10.5px; max-width: 44ch; }
+.outcome-guards-text {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word; line-height: 1.45;
+}
+.outcome-anchor { font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
+/* td 不能直接设 display: flex（会把相邻列压进同一 table-cell 造成后三列错位），flex 放在内部 div。 */
+.outcome-effects { max-width: 34ch; }
+.outcome-effects-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.outcome-effect {
+  font-size: 10px; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px;
+}
+.outcome-risk { font-size: 10px; color: var(--sem-risk); font-weight: 600; }
+.outcome-rw { white-space: nowrap; font-size: 10.5px; }
+.outcome-rw-pair { display: flex; gap: 8px; white-space: nowrap; }
+.outcome-rw .rw-read { color: var(--data-read); }
+.outcome-rw .rw-write { color: var(--data-write); }
+.outcome-diff { font-size: 10.5px; max-width: 30ch; }
+.outcome-diff-list { display: flex; flex-direction: column; gap: 1px; }
+.outcome-matrix .muted { color: var(--text-muted); }
+
+/* ------------------------------------------------------------------ 时序图 */
+
+.flow-sequence { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sequence-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.sequence-inner { position: relative; min-height: 100%; padding: 0 0 12px; }
+/*
+ * 参与者表头粘在滚动容器顶部：长时序向下滚动后仍能看到「这一列是谁」。
+ * sticky 相对 `.sequence-scroll` 生效（祖先没有 overflow:hidden），
+ * 需要自带不透明背景与 z-index，否则事件行会从表头下面透出来。
+ */
+.sequence-lane-headers {
+  position: sticky; top: 0; z-index: 3;
+  height: 52px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.sequence-lane-headers section {
+  position: absolute; top: 6px; padding: 2px 8px; border-radius: 6px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle);
+  font-size: 10.5px; color: var(--text-secondary); overflow: hidden;
+}
+.sequence-lane-headers section.active { border-color: var(--accent); color: var(--text-primary); }
+.sequence-lane-headers section div { display: flex; align-items: baseline; gap: 6px; }
+.sequence-lane-headers section strong { font-size: 11px; color: var(--text-primary); }
+.sequence-lane-headers section small { display: block; color: var(--text-muted); font-size: 9.5px; }
+.sequence-svg { display: block; }
+.sequence-lifeline line { stroke: var(--border-hi); stroke-width: 1; stroke-dasharray: 4 6; }
+.sequence-lifeline circle { fill: var(--border-hi); }
+.sequence-lifeline.active line { stroke: var(--accent); stroke-dasharray: none; }
+.sequence-lifeline.active circle { fill: var(--accent); }
+.sequence-hit { fill: transparent; }
+.sequence-step { cursor: pointer; }
+.sequence-step:hover .sequence-hit, .sequence-step.active .sequence-hit { fill: var(--bg-hover); }
+.sequence-order { font-size: 9.5px; fill: var(--text-muted); }
+.sequence-phase { font-size: 9.5px; fill: var(--text-muted); }
+.sequence-call-origin { fill: var(--text-secondary); }
+.sequence-call-line { stroke: var(--accent); stroke-width: 1.4; fill: none; }
+.sequence-arrow { fill: var(--accent); }
+.sequence-step.phase-post .sequence-call-line { stroke: var(--sem-trait); }
+.sequence-step.phase-post .sequence-arrow { fill: var(--sem-trait); }
+.sequence-step.phase-teardown .sequence-call-line { stroke: var(--sem-external); stroke-dasharray: 4 4; }
+.sequence-step.phase-teardown .sequence-arrow { fill: var(--sem-external); }
+.sequence-step.phase-action .sequence-call-line { stroke: var(--sem-fn); }
+.sequence-step.phase-action .sequence-arrow { fill: var(--sem-fn); }
+.sequence-label { font-size: 10.5px; fill: var(--text-primary); font-family: var(--mono); }
+.sequence-source { font-size: 9.5px; fill: var(--sem-fn); }
+.sequence-effect.tone-read { fill: var(--data-read); }
+.sequence-effect.tone-write { fill: var(--data-write); }
+.sequence-effect.tone-tx { fill: var(--sem-mod); }
+.sequence-effect.tone-rollback, .sequence-effect.tone-risk { fill: var(--sem-risk); }
+.sequence-effect.tone-muted { fill: var(--text-muted); }
+.sequence-tx-window rect {
+  fill: var(--bg-container);
+  stroke: var(--sem-mod); stroke-dasharray: 5 5; stroke-width: 1;
+}
+.sequence-tx-window text { fill: var(--sem-mod); font-size: 10px; font-family: var(--mono); }
+.sequence-empty { fill: var(--text-muted); font-size: 12px; }
+.sequence-lane-legend {
+  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 4px 12px;
+  border-top: 1px solid var(--border-subtle); background: var(--bg-canvas);
+  font-size: 10.5px; color: var(--text-muted);
+}
+.phase-chip { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-subtle); }
+.phase-chip.phase-pre { color: var(--accent); border-color: var(--accent); }
+.phase-chip.phase-action { color: var(--sem-fn); border-color: var(--sem-fn); }
+.phase-chip.phase-post { color: var(--sem-trait); border-color: var(--sem-trait); }
+.phase-chip.phase-teardown { color: var(--sem-external); border-color: var(--sem-external); }
+.sequence-active-hint {
+  padding: 4px 12px; font-size: 10.5px; color: var(--text-secondary);
+  font-family: var(--mono);
+}
+
+/* ---------------------------------------------------------------- 决策树 */
+
+.flow-decision-tree, .flow-side-effects {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; padding: 6px 12px 12px;
+}
+.flow-mode-head {
+  display: flex; align-items: baseline; gap: 10px; padding: 4px 0 6px;
+  font-size: 11.5px; color: var(--text-secondary); flex-wrap: wrap;
+}
+.flow-mode-head strong { font-size: 11.5px; color: var(--text-primary); }
+.flow-mode-hint { color: var(--text-muted); font-size: 10.5px; }
+.decision-rows { display: flex; flex-direction: column; gap: 1px; outline: none; }
+.decision-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 3px 8px; border-radius: 4px; cursor: pointer;
+  border-left: 2px solid transparent; font-size: 11px; color: var(--text-secondary);
+}
+.decision-row:hover, .decision-row.cursor { background: var(--bg-hover); border-left-color: var(--accent); }
+.decision-row.early-exit .decision-label { color: var(--sem-risk); }
+.decision-row.kind-branch_head .decision-label { color: var(--sem-mod); }
+.decision-toggle {
+  width: 16px; border: none; background: none; color: var(--text-muted);
+  font-size: 10px; cursor: pointer; padding: 0;
+}
+.decision-toggle:disabled { cursor: default; color: var(--border-hi); }
+.decision-label { color: var(--text-primary); }
+.decision-guard { font-family: var(--mono); font-size: 10.5px; color: var(--sem-mod); }
+.decision-status {
+  font-family: var(--mono); font-size: 10px; font-weight: 700;
+  padding: 0 5px; border-radius: 999px; background: var(--bg-hover);
+}
+.decision-status.status-2xx, .decision-status.status-3xx { color: var(--sem-trait); }
+.decision-status.status-4xx { color: var(--sem-fn); }
+.decision-status.status-5xx { color: var(--sem-risk); }
+.decision-converge { font-size: 9.5px; color: var(--text-muted); font-family: var(--mono); }
+.decision-effects { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.decision-effect { font-size: 9.5px; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.decision-risk { font-size: 9.5px; color: var(--sem-risk); }
+
+/* ------------------------------------------------------------ 副作用切片 */
+
+.side-effect-risks { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 8px; }
+.side-effect-risk {
+  border: 1px solid var(--sem-risk); border-radius: 5px;
+  background: var(--bg-card);
+  color: var(--sem-risk); font-size: 10.5px; padding: 2px 8px; cursor: pointer;
+}
+.side-effect-columns { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(240px, 1fr); gap: 18px; }
+.side-effect-row {
+  display: grid; grid-template-columns: 74px 1fr auto; gap: 4px 8px; align-items: baseline;
+  padding: 5px 8px; border-radius: 5px; border-left: 3px solid var(--border-hi);
+  background: var(--bg-card); margin-bottom: 4px; font-size: 11px;
+}
+.side-effect-row.tone-read { border-left-color: var(--data-read); }
+.side-effect-row.tone-write { border-left-color: var(--data-write); }
+.side-effect-row.tone-tx { border-left-color: var(--sem-mod); }
+.side-effect-row.tone-rollback, .side-effect-row.tone-risk { border-left-color: var(--sem-risk); }
+.side-effect-kind { font-size: 9.5px; color: var(--text-muted); letter-spacing: .04em; }
+.side-effect-status { font-size: 10px; color: var(--text-secondary); }
+.side-effect-row small { grid-column: 2 / -1; color: var(--text-muted); font-size: 9.5px; }
+.side-effect-raw { grid-column: 2 / -1; font-family: var(--mono); font-size: 9.5px; color: var(--text-muted); }
+.side-effect-node {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 4px 8px; margin-bottom: 3px; border-radius: 5px;
+  border: 1px solid var(--border-subtle); background: var(--bg-card);
+  color: var(--text-primary); font-size: 11px; cursor: pointer;
+}
+.side-effect-node:hover { border-color: var(--accent); }
+.side-effect-node strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-effect-lane { flex: none; white-space: nowrap; font-size: 9.5px; color: var(--text-muted); text-transform: uppercase; }
+.side-effect-predicate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 10px; color: var(--sem-mod); }
+.side-effect-http { flex: none; white-space: nowrap; font-family: var(--mono); font-size: 10px; font-weight: 700; }
+.side-effect-http.status-2xx, .side-effect-http.status-3xx { color: var(--sem-trait); }
+.side-effect-http.status-4xx { color: var(--sem-fn); }
+.side-effect-http.status-5xx { color: var(--sem-risk); }
+.side-effect-count { flex: none; white-space: nowrap; margin-left: auto; font-size: 9.5px; color: var(--text-muted); }
+.side-effect-edges { padding-top: 10px; }
+.side-effect-edge-list { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+.side-effect-edge {
+  font-family: var(--mono); font-size: 10px; color: var(--text-secondary);
+  border: 1px solid var(--border-subtle); border-radius: 4px; padding: 1px 6px;
+}
+.side-effect-edge em { color: var(--sem-mod); font-style: normal; margin-left: 4px; }
+
+/* 入口选择页：长路由路径需要更宽的卡片，否则 GET /api/arch/draft 与 spec 会撞成同一前缀 */
+.flow-entry-picker .hub-grid { grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
+.flow-entry-picker .hub-grid strong { padding-right: 64px; }
+.entry-kind-icon { color: var(--accent); margin-right: 6px; }
+.flow-footprint {
+  flex: none; display: flex; gap: 12px; flex-wrap: wrap;
+  padding: 3px 12px; border-top: 1px solid var(--border-subtle);
+  font-size: 10px; color: var(--text-muted); background: var(--bg-shell);
+}
+
+/* 右栏「流程事实」：谓词、终态、消歧等级与副作用 */
+.inspector-flow-facts { display: flex; flex-direction: column; gap: 3px; padding: 6px 0 2px; }
+.flow-fact-row { display: flex; align-items: baseline; gap: 8px; font-size: 11px; color: var(--text-secondary); }
+.flow-fact-row > span:first-child { min-width: 64px; color: var(--text-muted); font-size: 10px; }
+.flow-fact-row code { font-family: var(--mono); font-size: 10.5px; color: var(--sem-mod); }
+.flow-fact-status { font-family: var(--mono); font-weight: 700; font-size: 11px; }
+.flow-fact-status.status-2xx, .flow-fact-status.status-3xx { color: var(--sem-trait); }
+.flow-fact-status.status-4xx { color: var(--sem-fn); }
+.flow-fact-status.status-5xx { color: var(--sem-risk); }
+.flow-fact-hint { font-size: 10.5px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flow-fact-action {
+  border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-card);
+  color: var(--text-secondary); font-size: 10.5px; padding: 1px 7px; cursor: pointer;
+}
+.flow-fact-action:hover { border-color: var(--accent); color: var(--accent); }
+.flow-effect-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.flow-effect-list li {
+  font-size: 10.5px; display: flex; flex-direction: column; gap: 1px;
+  border-left: 2px solid currentColor; padding-left: 6px;
+}
+.flow-effect-list li em { font-style: normal; color: var(--sem-risk); font-size: 10px; }
+
+/* 窄屏：副作用双列降为单列，矩阵保持横向滚动而不是压扁列 */
+@media (max-width: 1100px) {
+  .side-effect-columns { grid-template-columns: 1fr; }
+}

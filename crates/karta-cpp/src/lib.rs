@@ -16,18 +16,22 @@
 //! - `#include "x.h"`:路径归一(`./`、`../`)+ 引用方目录/逐级祖先/`include/` 约定 +
 //!   头文件 ↔ 实现文件配对(`.h` → `.cpp`/`.cc`/`.cxx`/`.c` 等);
 //! - `#include <x>`:只留**原始说明符**作为编译数据库可消费的事实,不做源码根猜测
-//!   (`-I`/`-isystem` 表由索引装配阶段从 `compile_commands.json` 读入)。
+//!   (`-I`/`-isystem` 表由索引装配阶段从 `compile_commands.json` 读入);
+//! - `cfg` —按需业务 CFG 降级(分支/循环/`try`-`catch`,模板与宏安全落 opaque)。
 
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
+};
 
 /// C/C++ 解析器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -49,5 +53,19 @@ impl Extractor for CppExtractor {
         let tree =
             karta_treesitter::parse(tree_sitter_cpp::LANGUAGE.into(), file.path, file.source)?;
         Ok(walk::extract(file.path, file.source, &tree))
+    }
+}
+
+impl CfgExtractor for CppExtractor {
+    fn language(&self) -> Language {
+        Language::Cpp
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets)
     }
 }

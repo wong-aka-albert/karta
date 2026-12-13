@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContributingView, DataClient, PathEdge, SourceLine, SourceResponse } from "../api/types";
+import { httpStatusClass } from "../views/flowShared";
 import { canQuerySymbolContext, isExecutableSymbol, splitNodeReferences } from "./inspectorContext";
 import {
   edgeScopeLabel,
@@ -36,6 +37,8 @@ interface Props {
   onFocusButterfly?(id: string): void;
   onBlast?(id: string): void;
   onTraceFlow?(id: string): void;
+  /** 业务流程：把被折叠的纯工具节点展开（切到「显示纯工具节点」）。 */
+  onExpandPure?: (() => void) | undefined;
 }
 
 function RelationCard({
@@ -186,6 +189,7 @@ export function RightInspector({
   onFocusButterfly,
   onBlast,
   onTraceFlow,
+  onExpandPure,
 }: Props) {
   const [source, setSource] = useState<SourceResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -511,6 +515,59 @@ export function RightInspector({
           {selectedNode.parent_scope && <div className="scope-card">作用域 · {selectedNode.parent_scope}</div>}
           {selectedNode.file && <div className="location-card tabular">{selectedNode.file}:{selectedNode.line}–{selectedNode.end_line}</div>}
           {selectedNode.signature && <pre className="signature-card">{selectedNode.signature}</pre>}
+          {selectedNode.flow && (
+            <div className="inspector-flow-facts">
+              <div className="section-title tabular">流程事实</div>
+              <div className="flow-fact-row">
+                <span>泳道</span>
+                <strong>{selectedNode.flow.lane}</strong>
+              </div>
+              {selectedNode.flow.predicate !== null && (
+                <div className="flow-fact-row">
+                  <span>分支谓词</span>
+                  <code>{selectedNode.flow.predicate}</code>
+                </div>
+              )}
+              {selectedNode.flow.httpStatus !== null && (
+                <div className="flow-fact-row">
+                  <span>终态</span>
+                  <span className={`flow-fact-status ${httpStatusClass(selectedNode.flow.httpStatus)}`}>
+                    {selectedNode.flow.httpStatus}
+                  </span>
+                </div>
+              )}
+              {selectedNode.flow.dispatchProvenance !== null && (
+                <div className="flow-fact-row">
+                  <span>多态消歧</span>
+                  <strong>{selectedNode.flow.dispatchProvenance}</strong>
+                </div>
+              )}
+              {selectedNode.flow.backEdge && (
+                <div className="flow-fact-hint">该节点由环回/递归回边到达，不是主时间轴上的顺序步骤。</div>
+              )}
+              {selectedNode.flow.foldedPure && (
+                <div className="flow-fact-hint">
+                  被折叠的纯工具/胶水函数。
+                  {onExpandPure && (
+                    <button type="button" className="flow-fact-action" onClick={onExpandPure}>展开纯工具节点</button>
+                  )}
+                </div>
+              )}
+              {selectedNode.flow.effects.length > 0 && (
+                <>
+                  <div className="section-title tabular">状态变更 · {selectedNode.flow.effects.length}</div>
+                  <ul className="flow-effect-list">
+                    {selectedNode.flow.effects.map((effect, index) => (
+                      <li key={`${effect.label}:${index}`} className={`tone-${effect.tone}`}>
+                        <span>{effect.label}</span>
+                        {effect.risk !== null && <em>⚠ {effect.risk}</em>}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+          )}
           {showDegrees && selectedNode?.kind === "domain" && (
             <div className="degree-cards tabular">
               <span className="degree-static">

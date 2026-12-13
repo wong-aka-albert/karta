@@ -9,14 +9,19 @@
 //! v0.1 是单图服务:多 workspace 路由(`root` 参数分桶)在 P2 接入;
 //! 现在工具收到 `root` 会校验是否与当前图一致,避免悄悄查错仓库。
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use karta_core::{
-    Graph, GraphFile, IndexManifest, IndexOptions, IndexStatus, KartaError, Result, StaleReport,
-    UnresolvedRef, detect_stale,
+    AnalysisMode, BusinessFlowView, CfgExtractorRegistry, FlowOptions, Graph, GraphFile,
+    IcfgBuildOptions, IndexManifest, IndexOptions, IndexStatus, KartaError, LazyCfgCache, Result,
+    StaleReport, UnresolvedRef, build_business_icfg, business_flow_view,
+    business_flow_view_from_icfg, detect_stale,
 };
 use serde::Serialize;
+
+use crate::source::WorkspaceSourceReader;
 
 /// 一个 server 进程的图服务。
 pub struct GraphService {
@@ -32,6 +37,10 @@ pub struct GraphService {
     unresolved: RwLock<Vec<UnresolvedRef>>,
     /// 上次轻量脏检时间;`None` = 还没查过(纯内存图)。
     last_stale_check: RwLock<Option<std::time::Instant>>,
+    /// 可选的 CFG 降级器注册表;宿主不注入时业务流只走纯摘要降级。
+    cfg_extractors: Option<Arc<CfgExtractorRegistry>>,
+    /// 按 `(file_hash, fn_id)` 复用的有界 CFG 片段缓存。
+    cfg_cache: LazyCfgCache,
 }
 
 /// 服务状态(扁平化索引状态,外加图文件路径)。
@@ -77,6 +86,8 @@ impl GraphService {
                         stale: RwLock::new(None),
                         unresolved: RwLock::new(file.dropped),
                         last_stale_check: RwLock::new(Some(std::time::Instant::now())),
+                        cfg_extractors: None,
+                        cfg_cache: LazyCfgCache::default(),
                     };
                     service.refresh_stale();
                     Ok(service)
@@ -92,6 +103,8 @@ impl GraphService {
                 stale: RwLock::new(None),
                 unresolved: RwLock::new(Vec::new()),
                 last_stale_check: RwLock::new(Some(std::time::Instant::now())),
+                cfg_extractors: None,
+                cfg_cache: LazyCfgCache::default(),
             }),
             Err(error) => Ok(Self::degraded(path, root, manifest, None, error)),
         }
@@ -114,6 +127,8 @@ impl GraphService {
             stale: RwLock::new(None),
             unresolved: RwLock::new(Vec::new()),
             last_stale_check: RwLock::new(Some(std::time::Instant::now())),
+            cfg_extractors: None,
+            cfg_cache: LazyCfgCache::default(),
         }
     }
 
@@ -174,6 +189,8 @@ impl GraphService {
             stale: RwLock::new(None),
             unresolved: RwLock::new(Vec::new()),
             last_stale_check: RwLock::new(None),
+            cfg_extractors: None,
+            cfg_cache: LazyCfgCache::default(),
         }
     }
 
@@ -211,6 +228,119 @@ impl GraphService {
         self.graph_path
             .as_ref()
             .map(|path| karta_core::store::display_path(path))
+    }
+
+    /// 注入全语言 CFG 降级器;注入后业务流在源码可读时返回 `full_icfg`。
+    pub fn with_cfg_extractors(mut self, registry: Arc<CfgExtractorRegistry>) -> Self {
+        self.cfg_extractors = Some(registry);
+        self
+    }
+
+    /// 是否已注入非空 CFG 降级器(决定业务流能否升到 `full_icfg`)。
+    pub fn has_cfg_extractors(&self) -> bool {
+        self.cfg_extractors
+            .as_deref()
+            .is_some_and(|registry| !registry.is_empty())
+    }
+
+    /// 业务流视图:有降级器时按需构建完整 ICFG,否则退化为图内摘要投影。
+    ///
+    /// `entry` 是已解析的节点 ID(HTTP/RPC/MCP 端点、事件通道或函数/方法);
+    /// `expanded` 里列出的纯工具函数会被强制展开而不是折叠。源码读取走
+    /// [`WorkspaceSourceReader`],工作区外路径与超限文件都被拒绝。
+    pub fn business_flow(
+        &self,
+        entry: Option<&str>,
+        options: &FlowOptions,
+        expanded: &BTreeSet<String>,
+    ) -> Result<BusinessFlowView> {
+        let graph = self.graph()?;
+        let Some(entry) = entry else {
+            return Ok(business_flow_view(&graph, None, options));
+        };
+        let reader = WorkspaceSourceReader::with_defaults(self.root());
+        let Some(registry) = self
+            .cfg_extractors
+            .as_deref()
+            .filter(|registry| !registry.is_empty())
+        else {
+            let mut view = business_flow_view(&graph, Some(&entry.to_string()), options);
+            view.source_stale_warning = self.flow_stale_warning(&reader, &view);
+            return Ok(view);
+        };
+        let icfg = build_business_icfg(
+            &graph,
+            entry,
+            &IcfgBuildOptions {
+                flow: options.clone(),
+                expanded_fn_ids: expanded.clone(),
+            },
+            registry,
+            &reader,
+            &self.cfg_cache,
+        );
+        let mut view = business_flow_view_from_icfg(
+            &graph,
+            &entry.to_string(),
+            options,
+            icfg,
+            AnalysisMode::FullIcfg,
+        );
+        view.source_stale_warning = self.flow_stale_warning(&reader, &view);
+        Ok(view)
+    }
+
+    /// 按清单内容戳判断业务流涉及的源文件是否在索引后被改动。
+    ///
+    /// 只有「索引里登记过、且内容戳与磁盘不同(或文件已不可读)」才提示,
+    /// 没有清单(纯内存图)时静默——否则会把"还没索引"误报成过期。
+    fn flow_stale_warning(
+        &self,
+        reader: &WorkspaceSourceReader,
+        view: &BusinessFlowView,
+    ) -> Option<String> {
+        let manifest = self
+            .manifest
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())?;
+        if manifest.files.is_empty() {
+            return None;
+        }
+        let mut files: BTreeSet<&str> = BTreeSet::new();
+        for node in &view.icfg_nodes {
+            if !node.file.is_empty() {
+                files.insert(node.file.as_str());
+            }
+        }
+        let mut changed: Vec<&str> = Vec::new();
+        for file in files {
+            let Some(stamp) = manifest.files.get(file) else {
+                continue;
+            };
+            if stamp.hash.is_empty() {
+                continue;
+            }
+            match reader.digest(file) {
+                Some(hash) if hash == stamp.hash => {}
+                // 内容戳不同、文件已删除或超限:都按过期提示,不假装最新。
+                _ => changed.push(file),
+            }
+        }
+        if changed.is_empty() {
+            return None;
+        }
+        let sample: Vec<&str> = changed.iter().take(3).copied().collect();
+        let more = changed.len().saturating_sub(sample.len());
+        Some(format!(
+            "源文件在索引后已改动: {}{};当前业务流可能与磁盘不一致,请重新运行 `karta index`",
+            sample.join(", "),
+            if more > 0 {
+                format!(" 等 {} 个文件", changed.len())
+            } else {
+                String::new()
+            }
+        ))
     }
 
     /// 当前状态。

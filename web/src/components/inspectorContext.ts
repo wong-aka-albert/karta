@@ -14,11 +14,17 @@ import type { InspectorNode } from "./ui";
 export const MAX_REFERENCES_PER_SIDE = 40;
 
 /**
- * 容器/虚拟分组节点没有符号上下文可查：它们不是语法树里的一颗符号，
- * 只有文件、目录、分组、聚类与未映射占位符这几类。
+ * 容器/虚拟分组及合成 ICFG 节点没有符号级上下文可查：
+ * - 分组/目录/聚类/模块/泳道/管道/前端拦截器节点按固定前缀过滤；
+ * - 合成 ICFG 节点 ID 均带 `#`（如 `file::fn#n17`、`file::fn#entry`），后端 `/api/view/butterfly`
+ *   只认符号索引中的节点 ID，发过去必报 400 Bad Request，因此这里直接跳过。
  */
 export function canQuerySymbolContext(node: InspectorNode): boolean {
-  return !(/^(group|dir|cluster|module):/.test(node.id) || node.id === "unmapped");
+  return !(
+    node.id.includes("#")
+    || /^(group|dir|cluster|module|pipeline|client|lane):/.test(node.id)
+    || node.id === "unmapped"
+  );
 }
 
 /** 只有函数/方法能被「追踪执行流」。 */

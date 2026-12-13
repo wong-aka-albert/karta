@@ -291,11 +291,23 @@ pub fn definitions() -> Value {
         },
         {
             "name": "entry_flow",
-            "description": "沿源码调用行恢复业务入口执行顺序。无 entry 时仅返回最多 15 个确定性候选；有 entry 时返回预算化泳道、有序步骤、环回/复用与公共工具停展点。",
+            "description": "展开业务入口的请求生命周期:HTTP/RPC/MCP 端点、事件通道或函数/方法皆可。无 entry 时按 EntryKind 置顶返回最多 15 个确定性候选(端点/事件在前)。默认 mode=decision_tree 只回低 Token 缩进决策树 + 紧凑 outcome_matrix(状态码/守卫/读写/副作用),不倒整张节点 JSON;mode=side_effects 只回副作用切片,mode=full_json 才给完整 BusinessFlowView。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "entry": { "type": "string", "description": "可选:任意函数/方法的名字、完整 ID 或路径；缺省只列入口候选" },
+                    "entry": { "type": "string", "description": "可选:任意函数/方法、HTTP/RPC/MCP 端点或事件通道的名字、完整 ID 或路径；缺省只列入口候选" },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["decision_tree", "outcome_matrix", "side_effects", "full_json"],
+                        "default": "decision_tree",
+                        "description": "输出形态：decision_tree(默认，缩进决策树+终态矩阵)/outcome_matrix(只给终态矩阵)/side_effects(只给副作用切片)/full_json(完整视图)"
+                    },
+                    "include_callers": { "type": "boolean", "default": true, "description": "端点入口是否串联前端 calls_endpoint 发起函数(含请求/响应拦截器)" },
+                    "expanded": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选:强制展开的纯工具函数 ID(默认按摘要折叠)"
+                    },
                     "lane_granularity": { "type": "string", "enum": ["group", "file"], "default": "group" },
                     "max_depth": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
                     "max_steps": { "type": "integer", "minimum": 10, "maximum": 200, "default": 60 },

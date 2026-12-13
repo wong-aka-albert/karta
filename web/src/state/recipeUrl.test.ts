@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { defaultRecipe } from "./recipe";
+import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./recipe";
 import { parseRecipe, serializeRecipe } from "./recipeUrl";
 import { categoryOfView, isViewKind } from "./navCategories";
+
+/** 关系数组在 URL 里会被去重排序：比对前先归一化，避免拿顺序差异当失败。 */
+function normalizeFlow(recipe: ViewRecipe): ViewRecipe {
+  return normalizeRecipe({
+    ...recipe,
+    filters: { ...recipe.filters, relations: [...recipe.filters.relations].sort() },
+  });
+}
 
 describe("View Recipe URL 持久化", () => {
   it("所有语义字段完整往返且坐标不存在", () => {
@@ -20,14 +28,12 @@ describe("View Recipe URL 持久化", () => {
     recipe.hopsIn = 3;
     recipe.hopsOut = 2;
     recipe.pathDepth = 2;
-    recipe.flowGranularity = "file";
     recipe.flowDepth = 7;
-    recipe.flowSteps = 200;
-    recipe.flowNodes = 100;
+    recipe.flowNodes = 240;
     recipe.flowHideTests = false;
-    recipe.collapseSameLane = true;
-    recipe.collapseFanoutOver = 12;
-    recipe.flowMode = "topology";
+    recipe.flowIncludeCallers = false;
+    recipe.flowShowPure = true;
+    recipe.flowMode = "decision_tree";
     recipe.domainScope = "crates/karta-core";
     recipe.domainLimit = 120;
     recipe.domainHideTests = false;
@@ -50,6 +56,49 @@ describe("View Recipe URL 持久化", () => {
     expect(encoded).not.toContain("x=");
   });
 
+  it("业务流程四种形态与两个开关都能在 URL 里完整往返；旧 timeline/topology 被拒绝", () => {
+    for (const mode of ["swimlane", "sequence", "decision_tree", "side_effects"] as const) {
+      const recipe = { ...defaultRecipe(), view: "flow" as const, flowMode: mode };
+      const encoded = serializeRecipe(recipe);
+      expect(encoded).toContain(`flow_mode=${mode}`);
+      expect(parseRecipe(`#${encoded}`).flowMode).toBe(mode);
+    }
+    // 旧形态不是合法值：一律回落默认 swimlane，而不是再造一条平行通道。
+    expect(parseRecipe("v=flow&flow_mode=timeline").flowMode).toBe("swimlane");
+    expect(parseRecipe("v=flow&flow_mode=topology").flowMode).toBe("swimlane");
+    expect(parseRecipe("v=flow&flow_mode=bogus").flowMode).toBe("swimlane");
+
+    const recipe = {
+      ...defaultRecipe(),
+      view: "flow" as const,
+      flowIncludeCallers: false,
+      flowShowPure: true,
+      flowDepth: 3,
+      flowNodes: 42,
+    };
+    const encoded = serializeRecipe(recipe);
+    expect(encoded).toContain("include_callers=0");
+    expect(encoded).toContain("show_pure=1");
+    expect(encoded).toContain("flow_depth=3");
+    expect(encoded).toContain("max_nodes=42");
+    const decoded = parseRecipe(`#${encoded}`);
+    expect(decoded.flowIncludeCallers).toBe(false);
+    expect(decoded.flowShowPure).toBe(true);
+    expect(decoded.flowDepth).toBe(3);
+    expect(decoded.flowNodes).toBe(42);
+    expect(normalizeFlow(decoded)).toEqual(normalizeFlow(recipe));
+  });
+
+  it("业务流程预算收敛在 1..=8 / 10..=400，脏值回落默认", () => {
+    expect(parseRecipe("v=flow&flow_depth=0").flowDepth).toBe(1);
+    expect(parseRecipe("v=flow&flow_depth=99").flowDepth).toBe(8);
+    expect(parseRecipe("v=flow&flow_depth=NaN").flowDepth).toBe(defaultRecipe().flowDepth);
+    expect(parseRecipe("v=flow&max_nodes=1").flowNodes).toBe(10);
+    expect(parseRecipe("v=flow&max_nodes=9999").flowNodes).toBe(400);
+    expect(parseRecipe("v=flow&show_pure=maybe").flowShowPure).toBe(false);
+    expect(parseRecipe("v=flow&include_callers=0").flowIncludeCallers).toBe(false);
+  });
+
   it("未知视图、非法数字和关系使用安全回退", () => {
     const decoded = parseRecipe("v=unknown&in=NaN&out=99&depth=99&relations=calls,invalid,calls");
     expect(decoded.view).toBe("architecture");
@@ -57,12 +106,14 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.hopsOut).toBe(3);
     expect(decoded.pathDepth).toBe(4);
     expect(decoded.filters.relations).toEqual(["calls"]);
-    expect(decoded.flowDepth).toBe(5);
+    expect(decoded.flowDepth).toBe(defaultRecipe().flowDepth);
     expect(decoded.flowHideTests).toBe(true);
     expect(decoded.domainLimit).toBe(36);
     expect(decoded.hideScaffolding).toBe(true);
     expect(parseRecipe("").view).toBe("architecture");
-    expect(parseRecipe("v=flow").flowGranularity).toBe("group");
+    expect(parseRecipe("v=flow").flowMode).toBe("swimlane");
+    expect(parseRecipe("v=flow").flowIncludeCallers).toBe(true);
+    expect(parseRecipe("v=flow").flowShowPure).toBe(false);
     expect(parseRecipe("v=domain").domainScope).toBeNull();
   });
 
@@ -114,8 +165,14 @@ describe("View Recipe URL 持久化", () => {
       extracted_only: true,
       relations: ["calls", "references"],
     });
-    expect(decoded.flowGranularity).toBe("file");
-    expect(decoded.flowMode).toBe("topology");
+    expect(decoded.flowDepth).toBe(6);
+    expect(decoded.flowNodes).toBe(90);
+    expect(decoded.flowHideTests).toBe(false);
+    // 已删除的旧形态（`topology`/`timeline`）不再合法：回落到默认 `swimlane`，
+    // 但 `include_callers`/`show_pure` 这类新开关按默认值补齐。
+    expect(decoded.flowMode).toBe("swimlane");
+    expect(decoded.flowIncludeCallers).toBe(true);
+    expect(decoded.flowShowPure).toBe(false);
     expect(decoded.contractProtocols).toEqual([]);
     expect(decoded.contractHealth).toEqual([]);
     expect(decoded.contractScope).toBeNull();

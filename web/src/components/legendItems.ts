@@ -21,13 +21,20 @@ export const ARCH_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "solid", color: "var(--sem-risk)", label: "红色 = 循环依赖" },
 ];
 
-/** 执行流：解析置信度与三类停展标记。 */
+/**
+ * 业务流程与状态（四形态共用）：泳道、分支、早退胶囊与副作用语义。
+ *
+ * 形状/颜色由 `views-flow.css` 的 `.flow-*` / `.tone-*` 类实现，图例只描述语义。
+ */
 export const FLOW_LEGEND_ITEMS: readonly LegendItem[] = [
-  { swatch: "solid", label: "实线 = 源码直连" },
-  { swatch: "dashed", label: "虚线 = 跨文件解析" },
-  { swatch: "cycle", color: "var(--sem-risk)", label: "递归 / 环回" },
-  { swatch: "text", symbol: "↗", color: "var(--sem-fn)", label: "已在前面步骤展开" },
-  { swatch: "diamond", color: "var(--text-muted)", label: "公共工具停展" },
+  { swatch: "solid", color: "var(--accent)", label: "蓝色实线 = 主干调用（ICFG 必经路径）" },
+  { swatch: "dashed", color: "var(--sem-external)", label: "虚线 = 启发式/未消解目标或回滚后仍提交" },
+  { swatch: "text", symbol: "◇", color: "var(--sem-mod)", label: "分支菱形 = 决定终态的守卫谓词" },
+  { swatch: "solid", color: "var(--sem-risk)", label: "红色 = 早退终态胶囊（401 / 404 / 429 / 500）" },
+  { swatch: "cycle", color: "var(--sem-risk)", label: "环回 / 递归回边" },
+  { swatch: "text", symbol: "●", color: "var(--data-read)", label: "蓝点 = 读（DB / 缓存 / 外部只读）" },
+  { swatch: "text", symbol: "●", color: "var(--data-write)", label: "琥珀点 = 写（DB / 缓存 / 事件）" },
+  { swatch: "text", symbol: "⚠", color: "var(--sem-risk)", label: "回滚后仍已提交的一致性风险" },
 ];
 
 /** 领域模型：四种结构关系。 */

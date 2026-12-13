@@ -25,6 +25,8 @@
 //! - **HTTP 客户端**:JS/TS `fetch`/`axios.*`/封装型 `this.request(...)`,Rust
 //!   `reqwest::get`/`reqwest::Client`/`.send()` 链;
 //! - **MCP 工具**:`tools/list` 注册名与分发器匹配臂的交集;
+//! - **请求管道**(`pipeline`):Axum/Tower、Gin、Spring Boot、FastAPI 的中间件顺序、
+//!   DI 绑定与全局异常映射,以及 TS/JS axios 实例拦截器与 fetch 状态提示;
 //! - **数据模型**:`.sql` DDL/迁移(Generic/PostgreSQL/MySQL/SQLite 保守回退)、
 //!   Diesel `table!`/`joinable!`、Prisma `model`/`@@map`/`@relation`、SQLAlchemy
 //!   `__tablename__`/`ForeignKey`,以及 Rust/TS/JS/Python 源码里的嵌入式 SQL。
@@ -35,6 +37,7 @@
 #![forbid(unsafe_code)]
 
 mod builder;
+mod cache;
 mod clients;
 mod data;
 mod embedded;
@@ -46,11 +49,13 @@ mod methods;
 pub mod module_resolver;
 mod openapi;
 mod orm;
+mod pipeline;
 mod prefix;
 mod proto;
 mod route_trie;
 mod routes;
 mod sql;
+mod state_effects;
 mod text;
 
 #[cfg(test)]
@@ -131,7 +136,16 @@ impl ArtifactExtractor for ContractExtractor {
         routes::scan(&masked_file, &mut builder);
         clients::scan(&masked_file, &mut builder);
         mcp::scan(&masked_file, &mut builder);
-        Ok(builder.finish())
+        let mut fragment = builder.finish();
+        // 请求管道/DI/异常/前端拦截器:只读文本与既有 AST 元数据,不执行被索引代码。
+        // 与主语言提取器已产出的流程事实合并(排序与去重由 `FlowFileFacts::merge` 保证)。
+        fragment
+            .flow_facts
+            .merge(pipeline::scan(&masked_file, existing));
+        fragment
+            .flow_facts
+            .merge(state_effects::extract(file, existing));
+        Ok(fragment)
     }
 }
 

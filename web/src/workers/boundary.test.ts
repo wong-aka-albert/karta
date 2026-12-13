@@ -76,16 +76,19 @@ describe("主线程 / Graph Worker 边界", () => {
   });
 
   it("ELK 执行引擎只在 worker 与单测里：布局模块只 import 类型，视图不 import elkjs 运行时", () => {
+    const isTestFile = (path: string): boolean => /\.test\.tsx?$/.test(path);
     // `elkjs/lib/elk-api` 是纯类型/接口，编译后不进包；`elk.bundled.js` 才是真引擎。
     const runtime = FILES.filter((file) => /from\s+["']elkjs\/lib\/elk\.bundled(\.js)?["']/.test(file.text));
     for (const file of runtime) {
       expect(
-        file.path === "layout/elk-engine.worker.ts" || file.path.endsWith(".test.ts"),
+        file.path === "layout/elk-engine.worker.ts" || isTestFile(file.path),
         `${file.path} 直接 import 了 ELK 执行引擎`,
       ).toBe(true);
     }
-    // 视图只允许 `import type { ElkNode }`，不得把引擎拖到主线程。
-    for (const file of FILES.filter((entry) => entry.path.startsWith("views/") && entry.text.includes("elkjs"))) {
+    // 视图只允许 `import type { ElkNode }`，不得把引擎拖到主线程（单测除外）。
+    for (const file of FILES.filter((entry) => (
+      entry.path.startsWith("views/") && entry.text.includes("elkjs") && !isTestFile(entry.path)
+    ))) {
       expect(file.text, `${file.path} 出现了 elkjs 运行时 import`).toMatch(/import\s+type\s+\{[^}]*\}\s+from\s+["']elkjs\/lib\/elk-api["']/);
     }
   });
@@ -107,6 +110,27 @@ describe("主线程 / Graph Worker 边界", () => {
       expect(file.text, `${path} 不得直接引用 wasm 产物`).not.toContain("karta_viz_web");
       // 浏览器离线 TOML 解析必须是纯 TS（不引 toml/toml_edit 的 JS 移植包）。
       expect(file.text).not.toMatch(/from\s+["'](@iarna\/toml|toml[-_]?edit|smol-toml)["']/);
+    }
+  });
+
+  it("业务流程四个形态与横泳道布局都不直接 import WASM / Worker", () => {
+    const modules = [
+      "views/FlowView.tsx",
+      "views/FlowToolbar.tsx",
+      "views/FlowSwimlane.tsx",
+      "views/FlowSequence.tsx",
+      "views/FlowDecisionTree.tsx",
+      "views/FlowSideEffectSlice.tsx",
+      "views/flowShared.ts",
+      "components/OutcomeMatrixPanel.tsx",
+      "layout/flowSwimlaneLayout.ts",
+    ];
+    for (const path of modules) {
+      const file = fileOf(path);
+      expect(file.text, `${path} 不得 import src/workers/**`).not.toMatch(/from\s+["'][^"']*workers\//);
+      expect(file.text, `${path} 不得直接引用 wasm 产物`).not.toContain("karta_viz_web");
+      // 布局模块只能 import elkjs 的类型，不得把执行引擎拖到主线程。
+      expect(file.text, `${path} 不得 import ELK 运行时`).not.toMatch(/elkjs\/lib\/elk\.bundled/);
     }
   });
 

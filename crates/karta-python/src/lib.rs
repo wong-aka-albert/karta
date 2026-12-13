@@ -19,18 +19,22 @@
 //! - receiver 类型只从**单文件可判**的事实来:`self`/`cls`、参数与变量注解、
 //!   `self.attr` 的类体注解/构造赋值、局部构造赋值 `svc = UserService()`;
 //!   `Union[A, B]`、`A | B`、函数返回值与同名不同类型一律不猜;
-//! - `__init__.py` 的重导出按文件级 `imports` 边记录,跨文件传播由链接阶段完成。
+//! - `__init__.py` 的重导出按文件级 `imports` 边记录,跨文件传播由链接阶段完成;
+//! - `cfg` —按需业务 CFG 降级(`try/except/finally` 单副本、分支与回边)。
 
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
+};
 
 /// Python 解析器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -52,5 +56,19 @@ impl Extractor for PythonExtractor {
         let tree =
             karta_treesitter::parse(tree_sitter_python::LANGUAGE.into(), file.path, file.source)?;
         Ok(walk::extract(file.path, file.source, &tree))
+    }
+}
+
+impl CfgExtractor for PythonExtractor {
+    fn language(&self) -> Language {
+        Language::Python
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets)
     }
 }

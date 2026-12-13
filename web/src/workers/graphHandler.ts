@@ -17,6 +17,13 @@
  * - 缓存键 = 方法 + spec + options 原文，容量 4（两个视角 + 两种过滤足够用），
  *   命中即回同一份 JSON；`init` 换引擎时整表清空，避免拿旧图的结果冒充新图。
  *
+ * 业务流程缓存（`flow`）与快照装载（`load_flow_snapshot`）:
+ * - `flow` 的输入是「入口 + options」，同一入口反复切换形态不必重算；
+ * - 但 `load_flow_snapshot` 会改变引擎里的事实（从「没有快照」变成「命中 cached_snapshot」），
+ *   因此收到装载请求时就要**同步**执行一次失效（在排队等引擎之前），否则同一 tick 内
+ *   紧跟着的 `flow` 请求会命中装载前的降级结果；装载**成功、`loaded:false` 或抛错**
+ *   之后再失效一次，丢掉装载期间算出来并落盘的旧结果。
+ *
  * 约束:
  * - 引擎调用是同步的，因此竞态窗口真实存在于 **`init` 未完成时的排队投影**：
  *   同一泳道排队的第 1 条在拿到引擎后发现已有第 2 条，就回 `superseded` 而不是白算一遍;
@@ -50,20 +57,37 @@ export interface GraphRequestHandler {
 const NOT_INITIALIZED = "Graph Worker 尚未初始化：主线程必须先发送 init。";
 
 /** 参与缓存的投影方法：只缓存「纯读 + 输入即全部事实」的视图。 */
-const CACHED_METHODS: ReadonlySet<string> = new Set(["domains", "alignment"]);
+const CACHED_METHODS: ReadonlySet<string> = new Set(["domains", "alignment", "flow"]);
 /** 缓存容量：够放下两个视角的常用过滤组合，又不至于把大仓视图常驻在 WASM 堆外。 */
 const CACHE_LIMIT = 4;
 
-/** 缓存键：方法 + 全部输入原文；不参与缓存的方法返回 null。 */
-export function domainCacheKey(projection: GraphProjection): string | null {
+/**
+ * 缓存键：方法 + 全部输入原文；不参与缓存的方法返回 null。
+ *
+ * `flow` 的输入是「入口 + options JSON」：ICFG 构建是整套流程里最贵的一步，
+ * 同一入口在同一过滤口径下反复切换形态（泳道/时序/决策树/副作用切片）不该重算。
+ */
+export function projectionCacheKey(projection: GraphProjection): string | null {
   if (!CACHED_METHODS.has(projection.method)) return null;
   switch (projection.method) {
     case "domains":
     case "alignment":
       return JSON.stringify([projection.method, projection.spec, projection.options]);
+    case "flow":
+      return JSON.stringify([projection.method, projection.entry, projection.options]);
+    case "load_flow_snapshot":
+      return null;
     default:
       return null;
   }
+}
+
+/** `projectionCacheKey` 里 `flow` 条目的前缀（`JSON.stringify(["flow", entry, options])`）。 */
+const FLOW_CACHE_PREFIX = '["flow",';
+
+/** 缓存键是否属于业务流程投影：`load_flow_snapshot` 之后要整类失效。 */
+export function isFlowCacheKey(key: string): boolean {
+  return key.startsWith(FLOW_CACHE_PREFIX);
 }
 
 export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler {
@@ -85,11 +109,24 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
    * 不需要主线程额外做「等 ready 再点」的编排。
    */
   let engine: Promise<WasmEngine> | null = null;
-  /** 域治理/对齐结果缓存（LRU：插入顺序即淘汰顺序）。 */
+  /** 域治理/对齐/业务流程结果缓存（LRU：插入顺序即淘汰顺序）。 */
   const domainCache = new Map<string, string>();
 
   const post = (response: GraphResponse): void => {
     deps.post(response);
+  };
+
+  /**
+   * 让全部业务流程缓存失效。
+   *
+   * `load_flow_snapshot` 改变了引擎里的事实：装载成功时同入口应立刻变成 `cached_snapshot`，
+   * 装载失败（旧引擎 / 无效 JSON）时也可能已经清掉旧快照。两种情况都必须丢掉旧的
+   * `flow` 结果，否则会一直交付装载前的降级视图。
+   */
+  const invalidateFlowCache = (): void => {
+    for (const key of [...domainCache.keys()]) {
+      if (isFlowCacheKey(key)) domainCache.delete(key);
+    }
   };
 
   const handleInit = (request: Extract<GraphRequest, { type: "init" }>): void => {
@@ -118,6 +155,15 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
   };
 
   const handleProject = (request: Extract<GraphRequest, { type: "project" }>): void => {
+    /*
+     * 快照装载会改变引擎里的事实（「没有快照」→「命中 cached_snapshot」），因此 `flow`
+     * 结果缓存必须**在收到请求的同一 tick、任何 await/引擎调用之前**就失效。
+     *
+     * 只在装载完成后再失效会漏掉一个窗口：同一 tick 里紧跟着发来的 `flow` 请求仍会先命中
+     * 装载前的降级结果并同步交付（review.md §5）。这里先剪一次，装载成功后（见下）再剪一次：
+     * 后者覆盖「装载期间已启动、装载完成后才落盘」的 `flow` 结果。
+     */
+    if (request.projection.method === "load_flow_snapshot") invalidateFlowCache();
     const gate = gateOf(laneOf(request.projection));
     gate.start(request.requestId);
     const loading = engine;
@@ -129,7 +175,7 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
       });
       return;
     }
-    const cacheKey = domainCacheKey(request.projection);
+    const cacheKey = projectionCacheKey(request.projection);
     const cached = cacheKey === null ? undefined : domainCache.get(cacheKey);
     if (cached !== undefined) {
       // 命中缓存也要过一遍闸门：排队期间被新请求取代时同样只回 superseded。
@@ -147,10 +193,17 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
         try {
           json = applyProjection(loaded, request.projection);
         } catch (error: unknown) {
+          // 装载失败的路径同样要失效业务流程缓存：引擎状态可能已经变了（旧快照被清空），
+          // 继续交付装载前的 `flow` 结果会让用户看到过期视图。
+          if (request.projection.method === "load_flow_snapshot") invalidateFlowCache();
           // 引擎抛错要变成可序列化响应:`useData` 才能落到错误分支而不是卡住。
           post({ type: "error", requestId: request.requestId, error: serializeError(error) });
           return;
         }
+        // 装载成功或「引擎明确回 loaded:false」都算一次状态变更：`flow` 缓存整类失效。
+        // 这是**第二次**失效：覆盖「装载期间已启动、装载完成后才落盘」的 `flow` 结果
+        // （请求到达时那次同步失效只挡住了装载前已经缓存的结果）。
+        if (request.projection.method === "load_flow_snapshot") invalidateFlowCache();
         if (cacheKey !== null) {
           domainCache.delete(cacheKey);
           domainCache.set(cacheKey, json);

@@ -4,12 +4,13 @@ import type { GraphProjection, GraphProjectionMethod } from "../api/graphProtoco
 import { dataModelOptions, reflexionOptions } from "../api/client";
 import { applyProjection, type WasmEngine } from "./wasmProjection";
 
-/** `VizEngine` 的 18 个投影方法（wasm-bindgen 导出名）。 */
+/** `VizEngine` 的 19 个投影方法（wasm-bindgen 导出名）。 */
 const METHODS: readonly GraphProjectionMethod[] = [
   "status",
   "search",
   "arch",
   "flow",
+  "load_flow_snapshot",
   "domain",
   "contributing",
   "butterfly",
@@ -60,6 +61,7 @@ const PROJECTIONS: readonly GraphProjection[] = [
   { method: "search", query: "orders", kind: null, limit: 20 },
   { method: "arch", options: "{\"scope\":null}" },
   { method: "flow", entry: null, options: "{}" },
+  { method: "load_flow_snapshot", snapshot: "{\"entries\":{}}" },
   { method: "domain", options: "{}" },
   { method: "contributing", src: "a", dst: "b", options: "{}" },
   { method: "butterfly", target: "src/lib.rs::run", options: "{}" },
@@ -77,12 +79,13 @@ const PROJECTIONS: readonly GraphProjection[] = [
 ];
 
 describe("Worker 侧投影分发", () => {
-  it("18 个投影方法逐个路由到同名 wasm-bindgen 导出，且只调用一次", () => {
+  it("19 个投影方法逐个路由到同名 wasm-bindgen 导出，且只调用一次", () => {
     expect(PROJECTIONS.map((projection) => projection.method).sort()).toEqual([...METHODS].sort());
     for (const projection of PROJECTIONS) {
       const calls: RecordedCall[] = [];
       const engine = recordingEngine(calls);
       const json = applyProjection(engine, projection);
+      // 所有方法都把引擎返回值原样送回（`load_flow_snapshot` 也不例外：装载状态由 Rust 给）。
       expect(JSON.parse(json)).toEqual({ engine: projection.method });
       expect(calls).toHaveLength(1);
       expect(calls[0]?.method).toBe(projection.method);
@@ -95,6 +98,7 @@ describe("Worker 侧投影分发", () => {
       search: ["orders", undefined, 20],
       arch: ["{\"scope\":null}"],
       flow: [undefined, "{}"],
+      load_flow_snapshot: ["{\"entries\":{}}"],
       domain: ["{}"],
       contributing: ["a", "b", "{}"],
       butterfly: ["src/lib.rs::run", "{}"],
@@ -200,6 +204,58 @@ describe("Worker 侧投影分发", () => {
     expect(JSON.parse(json)).toEqual(document);
     expect(calls).toHaveLength(1);
     expect(JSON.parse(calls[0]!.args[0] as string)).toEqual(params);
+  });
+
+  it("旧引擎没有 load_flow_snapshot：回「不支持」状态而不是 TypeError", () => {
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls) as unknown as { load_flow_snapshot?: unknown };
+    delete engine.load_flow_snapshot;
+    const json = applyProjection(engine as unknown as WasmEngine, {
+      method: "load_flow_snapshot",
+      snapshot: "{\"entries\":{}}",
+    });
+    expect(JSON.parse(json)).toEqual({
+      loaded: false,
+      views: 0,
+      reason: "engine_without_load_flow_snapshot",
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("load_flow_snapshot 原样透传 Rust 的装载状态（成功/失败都不改写）", () => {
+    const statuses = [
+      JSON.stringify({ loaded: true, views: 3 }),
+      // Rust 在快照无法识别时给的就是这一条：前端不能把它改写成 loaded:true。
+      JSON.stringify({ loaded: false, views: 0, error: "快照不是合法 JSON" }),
+    ];
+    for (const status of statuses) {
+      const calls: RecordedCall[] = [];
+      const engine = recordingEngine(calls, { load_flow_snapshot: () => status });
+      const json = applyProjection(engine, {
+        method: "load_flow_snapshot",
+        snapshot: "{\"schema\":1,\"views\":{}}",
+      });
+      expect(json).toBe(status);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.method).toBe("load_flow_snapshot");
+    }
+  });
+
+  it("引擎没有返回状态字符串时不谎报 loaded", () => {
+    const calls: RecordedCall[] = [];
+    const engine = recordingEngine(calls, {
+      // 老产物/绑定异常：方法存在但没有返回 JSON 状态。
+      load_flow_snapshot: () => "" as unknown as string,
+    });
+    const json = applyProjection(engine, {
+      method: "load_flow_snapshot",
+      snapshot: "{}",
+    });
+    expect(JSON.parse(json)).toEqual({
+      loaded: false,
+      views: 0,
+      reason: "engine_load_flow_snapshot_returned_no_status",
+    });
   });
 
   it("引擎抛错原样冒泡（错误序列化由 worker handler 负责，这里不吞）", () => {

@@ -264,3 +264,82 @@ describe("检视器插槽：域审计队列", () => {
     expect(withoutPanel).toContain("inspector-empty");
   });
 });
+
+/** Phase 3：业务流程节点在检视器里展示谓词、终态、多态消歧与副作用（含回滚风险）。 */
+describe("检视器：业务流程节点事实", () => {
+  it("谓词 / 终态 / 消歧等级 / 副作用逐项展示，回滚风险标红", () => {
+    const html = markup({
+      type: "node",
+      node: node({
+        id: "o:409",
+        label: "409 Conflict",
+        kind: "early_exit",
+        flow: {
+          lane: "Domain / Handler",
+          predicate: "stock_available?",
+          httpStatus: 409,
+          dispatchProvenance: "DI 容器绑定",
+          foldedPure: false,
+          backEdge: false,
+          effects: [
+            {
+              label: "写表 orders · 必经 · 已回滚",
+              tone: "risk",
+              status: "rolled_back",
+              risk: "非 Outbox 事件在事务回滚后仍已发出",
+            },
+          ],
+        },
+      }),
+    });
+    expect(html).toContain("流程事实");
+    expect(html).toContain("Domain / Handler");
+    expect(html).toContain("stock_available?");
+    expect(html).toContain("flow-fact-status status-4xx");
+    expect(html).toContain("DI 容器绑定");
+    expect(html).toContain("状态变更 · 1");
+    expect(html).toContain("tone-risk");
+    expect(html).toContain("写表 orders · 必经 · 已回滚");
+    expect(html).toContain("非 Outbox 事件在事务回滚后仍已发出");
+  });
+
+  it("纯工具折叠节点提供「展开纯工具节点」按钮；不传回调时不渲染按钮", () => {
+    const folded = {
+      type: "node" as const,
+      node: node({
+        flow: {
+          lane: "Domain / Handler",
+          predicate: null,
+          httpStatus: null,
+          dispatchProvenance: null,
+          foldedPure: true,
+          backEdge: false,
+          effects: [],
+        },
+      }),
+    };
+    const withAction = renderToStaticMarkup(
+      <RightInspector
+        client={client}
+        root="/repo"
+        value={folded}
+        sourceRequest={null}
+        onSource={noop}
+        onClose={noop}
+        onExpandPure={noop}
+      />,
+    );
+    expect(withAction).toContain("被折叠的纯工具/胶水函数");
+    expect(withAction).toContain("展开纯工具节点");
+
+    const withoutAction = markup(folded);
+    expect(withoutAction).toContain("被折叠的纯工具/胶水函数");
+    expect(withoutAction).not.toContain("展开纯工具节点");
+  });
+
+  it("普通节点不渲染流程事实块（不给别的视图加空壳）", () => {
+    const html = markup({ type: "node", node: node() });
+    expect(html).not.toContain("流程事实");
+    expect(html).not.toContain("inspector-flow-facts");
+  });
+});

@@ -165,7 +165,7 @@ pub struct SourceFile<'a> {
 }
 
 /// 单文件抽取结果。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct FileFragment {
     /// 本文件产出的节点。
     pub nodes: Vec<Node>,
@@ -173,6 +173,9 @@ pub struct FileFragment {
     pub edges: Vec<Edge>,
     /// 目标没能在本文件唯一确定的引用;由 [`crate::link`] 在图合并后解析。
     pub unresolved: Vec<UnresolvedRef>,
+    /// 请求管道、DI、异常与直接副作用事实；随单文件分片增量复用。
+    #[serde(default)]
+    pub flow_facts: crate::pipeline::FlowFileFacts,
     /// 跨文件的**路由挂载**事实(`.nest("/api", routes::public::router())`)。
     ///
     /// 只有制品解析器会填:被挂载的 router 函数在别的文件里,单文件视野只能记下
@@ -589,6 +592,7 @@ pub fn merge_fragment(base: &mut FileFragment, extra: FileFragment) {
             base.mounts.push(mount);
         }
     }
+    base.flow_facts.merge(extra.flow_facts);
 }
 
 /// 规范化 HTTP 方法:`GET`/`get`/` Post ` → `GET`;非法返回 `None`。
@@ -1395,6 +1399,7 @@ mod tests {
             }],
             edges: Vec::new(),
             unresolved: Vec::new(),
+            flow_facts: crate::pipeline::FlowFileFacts::default(),
             mounts: Vec::new(),
         };
         let shared_node = Node {
@@ -1443,7 +1448,7 @@ mod tests {
                 nodes: vec![shared_node, table_node.clone()],
                 edges: vec![read_edge.clone()],
                 unresolved: vec![reference.clone()],
-                mounts: Vec::new(),
+                ..FileFragment::default()
             },
         );
         // 重复补充:边与引用不再追加。
@@ -1453,7 +1458,7 @@ mod tests {
                 nodes: vec![table_node],
                 edges: vec![read_edge],
                 unresolved: vec![reference],
-                mounts: Vec::new(),
+                ..FileFragment::default()
             },
         );
 

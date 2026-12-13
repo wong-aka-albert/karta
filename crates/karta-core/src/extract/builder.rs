@@ -529,6 +529,7 @@ impl<'a> FragmentBuilder<'a> {
             nodes: self.nodes,
             edges: self.edges,
             unresolved: self.unresolved,
+            flow_facts: crate::pipeline::FlowFileFacts::default(),
             mounts: Vec::new(),
         }
     }

@@ -15,18 +15,22 @@
 //!   (优先级高于 `TypeOnly`);
 //! - barrel 重导出(`export { X } from "./a"`、`export * from "./b"`)与普通导入一样
 //!   产出文件级 `imports` 边,说明符按原文展开;`tsconfig.json` 路径别名与
-//!   `package.json#exports` 由索引期的内存解析负责,单文件抽取不碰磁盘。
+//!   `package.json#exports` 由索引期的内存解析负责,单文件抽取不碰磁盘;
+//! - `cfg` —按需业务 CFG 降级(`try/catch/finally` 单副本、分支与回边)。
 
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
+};
 
 /// JavaScript(`.js`/`.jsx`/`.mjs`/`.cjs`)解析器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -93,5 +97,38 @@ impl Extractor for TsExtractor {
 
 /// 宿主注册用:JS 与 TS 两个解析器。
 pub fn extractors() -> Vec<Box<dyn Extractor>> {
+    vec![Box::new(JsExtractor::new()), Box::new(TsExtractor::new())]
+}
+
+impl CfgExtractor for JsExtractor {
+    fn language(&self) -> Language {
+        Language::JavaScript
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets, Language::JavaScript)
+    }
+}
+
+impl CfgExtractor for TsExtractor {
+    fn language(&self) -> Language {
+        Language::TypeScript
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets, Language::TypeScript)
+    }
+}
+
+/// 宿主注册用:JS 与 TS 两个 CFG 降级器。
+pub fn cfg_extractors() -> Vec<Box<dyn CfgExtractor>> {
     vec![Box::new(JsExtractor::new()), Box::new(TsExtractor::new())]
 }

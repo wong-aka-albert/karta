@@ -4,7 +4,6 @@ import type {
   DataViewMode,
   DsmGranularity,
   DsmSequencing,
-  FlowLaneGranularity,
   HierarchyTreeMode,
   ReflexionMode,
   Relation,
@@ -12,6 +11,25 @@ import type {
   ViewFilters,
   ViewKind,
 } from "../api/types";
+
+/**
+ * 业务流程与状态工作台的四种互补形态（ADR-2）。
+ *
+ * 默认 `swimlane`：横泳道分支流 + Outcome Matrix。旧 `timeline`/`topology`
+ * 是 `EntryFlowView` 时代的平行通道，已删除，不再作为合法值存在。
+ */
+export type FlowRenderMode = "swimlane" | "sequence" | "decision_tree" | "side_effects";
+
+export const FLOW_RENDER_MODES: readonly FlowRenderMode[] = [
+  "swimlane",
+  "sequence",
+  "decision_tree",
+  "side_effects",
+];
+
+export function isFlowRenderMode(value: string | null | undefined): value is FlowRenderMode {
+  return value !== null && value !== undefined && (FLOW_RENDER_MODES as readonly string[]).includes(value);
+}
 
 /** 语义视图配方：不保存任何屏幕坐标。 */
 export interface ViewRecipe {
@@ -45,14 +63,17 @@ export interface ViewRecipe {
   hopsIn: number;
   hopsOut: number;
   pathDepth: number;
-  flowGranularity: FlowLaneGranularity;
+  /** 业务流程预算：ICFG 深度上限。 */
   flowDepth: number;
-  flowSteps: number;
+  /** 业务流程预算：ICFG 节点上限。 */
   flowNodes: number;
   flowHideTests: boolean;
-  collapseSameLane: boolean;
-  collapseFanoutOver: number;
-  flowMode: "timeline" | "topology";
+  /** 入口为端点时，把前端发起函数（含拦截器）串到链路最前面。 */
+  flowIncludeCallers: boolean;
+  /** 是否保留被折叠的纯工具节点（默认折叠）。 */
+  flowShowPure: boolean;
+  /** 业务流程四形态；默认 `swimlane`。 */
+  flowMode: FlowRenderMode;
   domainScope: string | null;
   domainLimit: number;
   domainHideTests: boolean;
@@ -181,14 +202,12 @@ export function defaultRecipe(): ViewRecipe {
     hopsIn: 1,
     hopsOut: 1,
     pathDepth: 4,
-    flowGranularity: "group",
-    flowDepth: 5,
-    flowSteps: 120,
-    flowNodes: 80,
+    flowDepth: 6,
+    flowNodes: 180,
     flowHideTests: true,
-    collapseSameLane: false,
-    collapseFanoutOver: 25,
-    flowMode: "timeline",
+    flowIncludeCallers: true,
+    flowShowPure: false,
+    flowMode: "swimlane",
     domainScope: null,
     domainLimit: 36,
     domainHideTests: true,
@@ -269,9 +288,10 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     hopsOut: Math.max(1, Math.min(3, recipe.hopsOut)),
     pathDepth: Math.max(1, Math.min(4, recipe.pathDepth)),
     flowDepth: Math.max(1, Math.min(8, Math.round(recipe.flowDepth))),
-    flowSteps: Math.max(10, Math.min(400, Math.round(recipe.flowSteps))),
-    flowNodes: Math.max(10, Math.min(200, Math.round(recipe.flowNodes))),
-    collapseFanoutOver: Math.max(0, Math.min(10_000, Math.round(recipe.collapseFanoutOver))),
+    flowNodes: Math.max(10, Math.min(400, Math.round(recipe.flowNodes))),
+    flowIncludeCallers: recipe.flowIncludeCallers === true,
+    flowShowPure: recipe.flowShowPure === true,
+    flowMode: isFlowRenderMode(recipe.flowMode) ? recipe.flowMode : "swimlane",
     domainLimit: Math.max(10, Math.min(200, Math.round(recipe.domainLimit))),
     contractProtocols: uniqueSorted(recipe.contractProtocols),
     contractHealth: uniqueSorted(recipe.contractHealth),

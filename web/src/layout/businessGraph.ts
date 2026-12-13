@@ -1,5 +1,5 @@
 import type { ElkNode } from "elkjs/lib/elk-api";
-import type { DomainModelView, EntryFlowView, FlowStep } from "../api/types";
+import type { DomainModelView } from "../api/types";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "./routes";
 
 export const BUSINESS_LAYOUT_OPTIONS: Record<string, string> = {
@@ -15,31 +15,6 @@ export const BUSINESS_LAYOUT_OPTIONS: Record<string, string> = {
 };
 
 const CONTAINER_PADDING = "[top=64,left=20,bottom=20,right=20]";
-
-export interface FlowTopologyEdge {
-  src: string;
-  dst: string;
-  steps: FlowStep[];
-}
-
-/** 合并重复调用，但保留每一次调用的步序与源码证据。 */
-export function aggregateFlowSteps(steps: FlowStep[]): FlowTopologyEdge[] {
-  const grouped = new Map<string, FlowStep[]>();
-  for (const step of steps) {
-    const key = `${step.src}\0${step.dst}`;
-    grouped.set(key, [...(grouped.get(key) ?? []), step]);
-  }
-  return [...grouped.entries()]
-    .map(([key, groupedSteps]) => {
-      const [src = "", dst = ""] = key.split("\0");
-      return {
-        src,
-        dst,
-        steps: [...groupedSteps].sort((left, right) => left.step_index - right.step_index),
-      };
-    })
-    .sort((left, right) => left.src.localeCompare(right.src) || left.dst.localeCompare(right.dst));
-}
 
 function attachEdges(
   root: ElkNode,
@@ -100,29 +75,5 @@ export function domainLayoutGraph(data: Pick<DomainModelView, "scope" | "contain
   }
   root.children = [...containers.values()];
   attachEdges(root, containers, nodeContainers, data.edges);
-  return root;
-}
-
-/** 垂直切片模式：泳道是复合父容器，时间顺序由边上的步序徽章表达。 */
-export function flowLayoutGraph(data: Pick<EntryFlowView, "lanes" | "nodes" | "steps">): ElkNode {
-  const root: ElkNode = { id: "root", children: [] };
-  const containers = new Map<string, ElkNode>();
-  const nodeContainers = new Map<string, string>();
-  for (const lane of data.lanes) {
-    const children = data.nodes
-      .filter((node) => node.lane_id === lane.id)
-      .map((node) => ({ id: node.id, width: 252, height: 104 }));
-    for (const child of children) nodeContainers.set(child.id, lane.id);
-    containers.set(lane.id, {
-      id: lane.id,
-      children,
-      layoutOptions: {
-        "elk.padding": CONTAINER_PADDING,
-        "elk.spacing.nodeNode": "24",
-      },
-    });
-  }
-  root.children = [...containers.values()];
-  attachEdges(root, containers, nodeContainers, aggregateFlowSteps(data.steps));
   return root;
 }

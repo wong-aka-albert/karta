@@ -23,15 +23,16 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use karta_core::{
-    AuditOptions, CallSite, DEFAULT_IMPACT_RELATIONS, ExtractorRegistry, Graph, GraphFile, Impact,
-    IndexCache, IndexOptions, IndexResult, QueryOptions, SymbolQuery, audit, callees, callers,
-    display_path, impact_many, import_cycles, resolve_target, search,
+    AuditOptions, CallSite, CfgExtractorRegistry, DEFAULT_IMPACT_RELATIONS, ExtractorRegistry,
+    Graph, GraphFile, Impact, IndexCache, IndexOptions, IndexResult, QueryOptions, SymbolQuery,
+    audit, callees, callers, display_path, impact_many, import_cycles, resolve_target, search,
 };
 use karta_mcp::{GraphService, McpServer, Toolset};
 use karta_viz_server::Bridge;
 
 mod arch_cmd;
 mod export_cmd;
+mod flow_cmd;
 mod install_cmd;
 mod watch;
 
@@ -77,6 +78,10 @@ enum Command {
         /// Git 共变采集窗口天数（1..=540）。
         #[arg(long, default_value_t = 365, value_parser = clap::value_parser!(u32).range(1..=540))]
         git_days: u32,
+        /// 索引后为所有 HTTP/RPC/MCP 端点与事件通道预构业务流快照
+        /// (`<graph 同目录>/flow-snapshots.json`),供 Web/WASM 离线返回 `cached_snapshot`。
+        #[arg(long)]
+        flow_snapshots: bool,
     },
     /// 导入通用 `{nodes, links}` 图(外部分析器产物)。
     Import {
@@ -282,6 +287,26 @@ enum Command {
         #[arg(long)]
         allow_write: bool,
     },
+    /// 展开业务流(HTTP/RPC/MCP 端点、事件通道或函数/方法);无 entry 时列入口候选。
+    Flow {
+        /// 入口:节点 ID、名字或路径;缺省只列候选。
+        entry: Option<String>,
+        /// 图文件。
+        #[arg(long, default_value = ".karta/graph.json")]
+        graph: PathBuf,
+        /// 源码根(缺省用图文件里记录的 root)。
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// 输出形态。
+        #[arg(long, value_enum, default_value_t = flow_cmd::FlowMode::DecisionTree)]
+        mode: flow_cmd::FlowMode,
+        /// 最大调用深度(1..=8)。
+        #[arg(long, default_value_t = 6)]
+        max_depth: usize,
+        /// 端点入口不串联前端触发方(默认串联 `calls_endpoint` 发起函数)。
+        #[arg(long)]
+        no_include_callers: bool,
+    },
 }
 
 /// `karta mcp --toolset` 的档位。
@@ -356,6 +381,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             no_gitignore,
             no_git,
             git_days,
+            flow_snapshots,
         } => index(
             &path,
             out,
@@ -367,9 +393,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 include,
                 no_gitignore,
             },
-            GitOptions {
-                collect: !no_git,
-                window_days: git_days,
+            IndexExtras {
+                git: GitOptions {
+                    collect: !no_git,
+                    window_days: git_days,
+                },
+                flow_snapshots,
             },
         ),
         Command::Import { input, out, root } => import(&input, &out, root.as_deref()),
@@ -431,6 +460,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             dev_ui,
             allow_write,
         } => viz(&graph, port, no_open, dev_ui, allow_write),
+        Command::Flow {
+            entry,
+            graph,
+            root,
+            mode,
+            max_depth,
+            no_include_callers,
+        } => flow(
+            &graph,
+            entry.as_deref(),
+            mode,
+            max_depth,
+            !no_include_callers,
+            root,
+        ),
         Command::Arch { command } => arch_cmd::run(command),
         Command::Install {
             target,
@@ -470,6 +514,8 @@ fn viz(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let server = Bridge::open(graph, dev_ui)?
         .with_allow_write(allow_write)
+        // 宿主注入全语言 CFG 降级器后,`GET /api/view/flow` 才能返回 full_icfg。
+        .with_cfg_extractors(Arc::new(cfg_registry()))
         .spawn(port)?;
     let url = server.url();
     println!(
@@ -485,6 +531,28 @@ fn viz(
     }
     server.wait()?;
     Ok(())
+}
+
+/// `karta flow`:展开业务流或列候选;`--root` 可覆盖图里记录的源码根。
+fn flow(
+    graph: &std::path::Path,
+    entry: Option<&str>,
+    mode: flow_cmd::FlowMode,
+    max_depth: usize,
+    include_callers: bool,
+    root: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = cfg_registry();
+    let root = root.map(std::fs::canonicalize).transpose()?;
+    flow_cmd::run(
+        graph,
+        entry,
+        mode,
+        max_depth,
+        include_callers,
+        root,
+        &registry,
+    )
 }
 
 fn open_browser(url: &str) -> std::io::Result<()> {
@@ -526,6 +594,15 @@ struct GitOptions {
     window_days: u32,
 }
 
+/// 索引后处理开关:`index` 与 `mcp --auto-index` 共用的两段可选工作。
+#[derive(Debug, Clone, Copy)]
+struct IndexExtras {
+    /// Git 共变采集。
+    git: GitOptions,
+    /// 为端点/事件通道预构业务流快照。
+    flow_snapshots: bool,
+}
+
 impl ScanOptions {
     /// 作用到索引选项上。
     fn apply(&self, options: &mut IndexOptions) {
@@ -544,14 +621,14 @@ fn index(
     full: bool,
     threads: usize,
     scan: &ScanOptions,
-    git: GitOptions,
+    extras: IndexExtras,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut options = IndexOptions {
         max_files,
         threads,
         // 库默认不启动外部进程；只有用户显式运行 `karta index` 时默认采集。
-        collect_cochange: git.collect,
-        git_window_days: git.window_days,
+        collect_cochange: extras.git.collect,
+        git_window_days: extras.git.window_days,
         ..Default::default()
     };
     scan.apply(&mut options);
@@ -601,6 +678,17 @@ fn index(
     for warning in &result.manifest.warnings {
         eprintln!("warning: {warning}");
     }
+    if extras.flow_snapshots {
+        let registry = cfg_registry();
+        let root = std::fs::canonicalize(path)?;
+        flow_cmd::write_snapshots(
+            &result.graph,
+            &root,
+            &out,
+            &registry,
+            &karta_core::FlowOptions::default(),
+        )?;
+    }
     Ok(())
 }
 
@@ -612,6 +700,31 @@ fn registry() -> ExtractorRegistry {
     registry.register(Box::new(karta_rust::RustExtractor::new()));
     #[cfg(feature = "lang-js")]
     for extractor in karta_js::extractors() {
+        registry.register(extractor);
+    }
+    #[cfg(feature = "lang-python")]
+    registry.register(Box::new(karta_python::PythonExtractor::new()));
+    #[cfg(feature = "lang-go")]
+    registry.register(Box::new(karta_go::GoExtractor::new()));
+    #[cfg(feature = "lang-java")]
+    registry.register(Box::new(karta_java::JavaExtractor::new()));
+    #[cfg(feature = "lang-cpp")]
+    registry.register(Box::new(karta_cpp::CppExtractor::new()));
+    registry
+}
+
+/// CFG 降级器注册表:与 [`registry`] 同一组特性开关。
+///
+/// 六门语言 crate 的公开解析器类型同时实现 `Extractor` 与 `CfgExtractor`;这里为每种
+/// 语言新建一个 `Box<dyn CfgExtractor>`,避免对 `Box<dyn Extractor>` 做 trait upcast
+/// (Rust 的 trait upcasting 仍不稳定)。JS 走 `karta_js::cfg_extractors()` 工厂。
+fn cfg_registry() -> CfgExtractorRegistry {
+    #[allow(unused_mut)]
+    let mut registry = CfgExtractorRegistry::new();
+    #[cfg(feature = "lang-rust")]
+    registry.register(Box::new(karta_rust::RustExtractor::new()));
+    #[cfg(feature = "lang-js")]
+    for extractor in karta_js::cfg_extractors() {
         registry.register(extractor);
     }
     #[cfg(feature = "lang-python")]
@@ -872,7 +985,8 @@ fn mcp(
         }
     }
 
-    let service = Arc::new(GraphService::open(graph_path)?);
+    let service =
+        Arc::new(GraphService::open(graph_path)?.with_cfg_extractors(Arc::new(cfg_registry())));
     eprintln!(
         "karta-mcp: graph={} state={:?} stale={:?} toolset={:?}",
         display_path(graph_path),
@@ -1054,5 +1168,91 @@ mod tests {
         // 落盘后重新加载也必须能看到契约节点(宿主查询走的是同一条路)。
         let graph = load_graph(&out).expect("加载图");
         assert!(graph.node("endpoint:rpc:demo.Api/Ping").is_some());
+    }
+
+    #[test]
+    fn flow_snapshots_are_written_next_to_graph_and_reload() {
+        use karta_core::{Confidence, Edge, Node, NodeKind, Relation};
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        std::fs::create_dir_all(dir.path().join("src")).expect("创建目录");
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("写入源码");
+        let mut graph = Graph::new();
+        graph.add_node(Node::file("src/main.rs"));
+        for (id, label, kind, file, line) in [
+            (
+                "endpoint:http:GET:/api/orders",
+                "/api/orders",
+                NodeKind::ApiEndpoint,
+                "src/main.rs",
+                2,
+            ),
+            (
+                "src/main.rs::main",
+                "main",
+                NodeKind::Function,
+                "src/main.rs",
+                1,
+            ),
+            (
+                "src/main.rs::Order",
+                "Order",
+                NodeKind::Struct,
+                "src/main.rs",
+                3,
+            ),
+        ] {
+            graph.add_node(Node {
+                id: id.into(),
+                label: label.into(),
+                kind,
+                file: file.into(),
+                line,
+                end_line: line + 1,
+                signature: None,
+                language: Some("rust".into()),
+            });
+        }
+        graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "endpoint:http:GET:/api/orders".into(),
+            dst: "src/main.rs::main".into(),
+            relation: Relation::HandledBy,
+            confidence: Confidence::Extracted,
+            file: Some("src/main.rs".into()),
+            line: 2,
+        });
+        let root = std::fs::canonicalize(dir.path()).expect("规范化根");
+        let graph_path = dir.path().join(".karta/graph.json");
+        std::fs::create_dir_all(graph_path.parent().expect("父目录")).expect("创建输出目录");
+        GraphFile::from_parts(&graph, &display_path(&root), Vec::new())
+            .save_atomic(&graph_path)
+            .expect("写图");
+
+        // 空注册表也要产出诚实降级视图,并且只收端点/事件通道(不收结构体)。
+        let written = flow_cmd::write_snapshots(
+            &graph,
+            &root,
+            &graph_path,
+            &CfgExtractorRegistry::new(),
+            &karta_core::FlowOptions::default(),
+        )
+        .expect("写快照");
+        assert_eq!(written, 1);
+        let path = graph_path.with_file_name(karta_viz_server::FLOW_SNAPSHOT_FILE);
+        let text = std::fs::read_to_string(&path).expect("读取快照");
+        let bundle: karta_core::FlowSnapshotBundle =
+            serde_json::from_str(&text).expect("快照必须是合法 JSON");
+        assert_eq!(bundle.schema, 1);
+        assert!(bundle.views.contains_key("endpoint:http:GET:/api/orders"));
+        assert!(
+            !bundle.views.contains_key("src/main.rs::Order"),
+            "结构体不是业务入口"
+        );
+        assert_eq!(
+            bundle.views["endpoint:http:GET:/api/orders"].analysis_mode,
+            karta_core::AnalysisMode::DegradedSummaryOnly
+        );
     }
 }

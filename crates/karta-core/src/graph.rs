@@ -502,6 +502,8 @@ pub struct Graph {
     hierarchy: Vec<crate::hierarchy::PhysicalUnit>,
     /// 可选 Git 共变快照；纯数据通道，不参与静态图节点/边索引。
     pub cochange: Option<crate::cochange::CochangeSnapshot>,
+    /// 可选业务流程索引；旧图与外部导入图保持缺省。
+    pub flow_index: Option<crate::effects::FlowIndex>,
 }
 
 impl Graph {
@@ -581,6 +583,11 @@ impl Graph {
     /// 写入或清除 Git 共变快照；`None` 表示该通道未采集或已降级。
     pub fn set_cochange(&mut self, cochange: Option<crate::cochange::CochangeSnapshot>) {
         self.cochange = cochange;
+    }
+
+    /// 写入或清除流程索引；完整 CFG 不进入图文件。
+    pub fn set_flow_index(&mut self, flow_index: Option<crate::effects::FlowIndex>) {
+        self.flow_index = flow_index;
     }
 
     /// 节点数。

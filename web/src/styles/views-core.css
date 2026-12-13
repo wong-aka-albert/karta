@@ -153,46 +153,9 @@
 .entry-group { margin-bottom: 24px; }
 .entry-group h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 9px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .entry-group h3 span { color: var(--text-muted); font-weight: 400; }
-.entry-flow-view, .domain-view { height: 100%; display: flex; flex-direction: column; }
-.entry-flow-content, .domain-canvas { flex: 1; min-height: 0; position: relative; }
-.sequence-scroll { width: 100%; height: 100%; overflow: auto; background: var(--bg-canvas); }
-.sequence-inner { position: relative; min-width: 100%; min-height: 100%; }
-.sequence-lane-headers {
-  position: sticky; top: 0; z-index: 4; height: 78px;
-  border-bottom: 1px solid var(--border-subtle); background: var(--bg-shell);
-}
-.sequence-lane-headers section { position: absolute; top: 8px; height: 62px; padding: 5px 8px; border-left: 2px solid var(--border-hi); background: var(--bg-shell); }
-.sequence-lane-headers section.active { border-left-color: var(--accent); background: var(--accent-bg); }
-.sequence-lane-headers section > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.sequence-lane-headers strong { overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-size: 12px; }
-.sequence-lane-headers section > div > span { color: var(--text-muted); font-size: 10px; }
-.sequence-lane-headers small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-family: var(--mono); font-size: 10px; }
-.sequence-svg { display: block; }
-.sequence-lifeline line { stroke: var(--border-hi); stroke-width: 1; stroke-dasharray: 3 6; }
-.sequence-lifeline circle { fill: var(--border-hi); }
-.sequence-lifeline.active line { stroke: var(--accent); stroke-width: 1.5; }
-.sequence-lifeline.active circle { fill: var(--accent); }
-.sequence-step { cursor: pointer; outline: none; }
-.sequence-hit { fill: transparent; }
-.sequence-step.active .sequence-hit, .sequence-step:focus-visible .sequence-hit { fill: var(--accent-bg); }
-.sequence-call-line { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-.sequence-call-origin { fill: var(--accent); }
-.sequence-arrow { fill: var(--accent); }
-.sequence-step.edge-back_edge .sequence-call-line { stroke: var(--sem-risk); stroke-dasharray: 7 5; }
-.sequence-step.edge-back_edge .sequence-arrow { fill: var(--sem-risk); }
-.sequence-step.edge-revisit .sequence-call-line { stroke: var(--text-muted); stroke-dasharray: 3 5; }
-.sequence-step.edge-revisit .sequence-arrow { fill: var(--text-muted); }
-.sequence-step.inferred:not(.edge-back_edge):not(.edge-revisit) .sequence-call-line { stroke-dasharray: 4 4; }
-.sequence-step.utility .sequence-arrow { fill: var(--sem-fn); }
-.sequence-order { fill: var(--text-muted); font-family: var(--mono); font-size: 10px; }
-.sequence-label { fill: var(--text-primary); font-family: var(--mono); font-size: 11px; pointer-events: none; }
-.sequence-source { fill: var(--text-muted); font-family: var(--mono); font-size: 9.5px; pointer-events: none; }
-.sequence-label, .sequence-source { stroke: var(--bg-canvas); stroke-width: 5px; stroke-linejoin: round; paint-order: stroke fill; }
-.sequence-step.active .sequence-label, .sequence-step.active .sequence-source,
-.sequence-step:focus-visible .sequence-label, .sequence-step:focus-visible .sequence-source { stroke: var(--accent-bg); }
-.sequence-step.edge-back_edge .sequence-label { fill: var(--sem-risk); }
-.sequence-step.edge-revisit .sequence-label { fill: var(--text-muted); }
-.sequence-empty { fill: var(--text-muted); font-size: 12px; }
+.domain-view { height: 100%; display: flex; flex-direction: column; }
+.domain-canvas { flex: 1; min-height: 0; position: relative; }
+/* 业务流程的时序几何已随 FlowTimeline 一并迁到 styles/views-flow.css。 */
 .business-container {
   width: 100%; height: 100%; display: flex; flex-direction: column; gap: 3px;
   padding: 10px 12px; border: 1px solid var(--border-hi); border-radius: 14px;
@@ -201,11 +164,6 @@
 .business-container strong { color: var(--text-primary); font-size: 13px; }
 .business-container span { color: var(--accent); font-size: 10.5px; }
 .business-container small { color: var(--text-muted); font-family: var(--mono); font-size: 10px; }
-.flow-symbol-card { border-left-color: var(--sem-fn); }
-.flow-symbol-card.utility { border-style: dashed; border-left-color: var(--sem-fn); }
-.utility-badge { display: inline-block; margin-top: 6px; color: var(--sem-fn); font-size: 10px; }
-.flow-back-edge .elk-edge-label { color: var(--sem-risk); }
-.flow-revisit-edge .elk-edge-label { color: var(--text-muted); }
 .domain-fallback { flex: none; padding: 7px 12px; border-bottom: 1px solid var(--sem-fn); background: var(--bg-shell); color: var(--sem-fn); font-size: 11.5px; }
 .domain-type-card { overflow: hidden; border-color: var(--border-hi); border-left-color: var(--sem-struct); }
 .domain-type-card.role-port { border-left-color: #7c3aed; }

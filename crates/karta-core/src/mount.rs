@@ -67,6 +67,9 @@ pub struct MountStats {
     pub unresolved_targets: usize,
 }
 
+/// 端点 ID 重写表:旧 ID → 新 ID(多前缀挂载时会复制出多个)。
+pub type EndpointRewrites = BTreeMap<String, Vec<String>>;
+
 /// 汇总挂载事实并解析成表。
 ///
 /// `fragment_mounts` 是本次重新解析出的挂载;`previous` 是上一次清单里的按文件挂载表;
@@ -201,6 +204,10 @@ fn combine(parent: Option<String>, child: Option<String>) -> Option<String> {
 ///
 /// 必须在**合并之前**做:两个 router 在各自文件里都注册了 `/posts`(同一个 ID),
 /// 合并了就只剩一个节点,`/api/posts` 与 `/apis/console/posts` 就再也分不开。
+///
+/// 端点 ID 变化时,分片里的流程事实(`middlewares`/`exception_mappings`/
+/// `frontend_clients` 的 `endpoint_id`)跟着重写,否则跨文件 `.nest` 子路由会丢掉
+/// 挂在端点上的中间件/拦截器。
 pub fn apply_fragment(
     fragment: &mut crate::extract::FileFragment,
     previous: &MountTable,
@@ -210,10 +217,72 @@ pub fn apply_fragment(
         return MountStats::default();
     }
     let graph = Graph::from_parts(fragment.nodes.clone(), fragment.edges.clone());
-    let (graph, stats) = apply(&graph, previous, current);
-    fragment.nodes = graph.nodes().cloned().collect();
+    let (graph, stats, rewrites) = apply_scoped(&graph, previous, current, None);
+    let mut nodes: Vec<Node> = graph.nodes().cloned().collect();
+    // `Graph` 用 HashMap 存节点:重排回稳定顺序,输出不依赖哈希迭代序。
+    nodes.sort_by(|left, right| left.id.cmp(&right.id));
+    fragment.nodes = nodes;
     fragment.edges = graph.edges().to_vec();
+    rewrite_flow_facts(&mut fragment.flow_facts, &rewrites);
     stats
+}
+
+/// 把端点重写映射应用到单文件的流程事实。
+///
+/// 多前缀挂载会把一个端点复制成多个 ID:每个新 ID 各留一份绑定,保证每个挂载副本
+/// 都带上原本的中间件/异常映射/拦截器。
+pub fn rewrite_flow_facts(facts: &mut crate::pipeline::FlowFileFacts, rewrites: &EndpointRewrites) {
+    if rewrites.is_empty() {
+        return;
+    }
+    fn remap<T: Clone>(
+        items: Vec<T>,
+        rewrites: &EndpointRewrites,
+        endpoint: impl Fn(&T) -> Option<&str>,
+        with_endpoint: impl Fn(&T, String) -> T,
+    ) -> Vec<T> {
+        let mut output = Vec::with_capacity(items.len());
+        for item in items {
+            match endpoint(&item).and_then(|id| rewrites.get(id)) {
+                Some(ids) => {
+                    for id in ids {
+                        output.push(with_endpoint(&item, id.clone()));
+                    }
+                }
+                None => output.push(item),
+            }
+        }
+        output
+    }
+    use crate::pipeline::{ClientInterceptorFact, ExceptionMapping, MiddlewareBinding};
+    facts.middlewares = remap(
+        std::mem::take(&mut facts.middlewares),
+        rewrites,
+        |binding| binding.endpoint_id.as_deref(),
+        |binding: &MiddlewareBinding, id| MiddlewareBinding {
+            endpoint_id: Some(id),
+            ..binding.clone()
+        },
+    );
+    facts.exception_mappings = remap(
+        std::mem::take(&mut facts.exception_mappings),
+        rewrites,
+        |mapping| mapping.endpoint_id.as_deref(),
+        |mapping: &ExceptionMapping, id| ExceptionMapping {
+            endpoint_id: Some(id),
+            ..mapping.clone()
+        },
+    );
+    facts.frontend_clients = remap(
+        std::mem::take(&mut facts.frontend_clients),
+        rewrites,
+        |fact| fact.endpoint_id.as_deref(),
+        |fact: &ClientInterceptorFact, id| ClientInterceptorFact {
+            endpoint_id: Some(id),
+            ..fact.clone()
+        },
+    );
+    facts.normalize();
 }
 
 /// 把前缀重写进端点:返回新图与统计。
@@ -221,6 +290,21 @@ pub fn apply_fragment(
 /// `previous` 用来**先把已有前缀剥掉**,这样重复索引(mount 未变)不会叠加前缀,
 /// 修改挂载后旧前缀也能被正确替换。
 pub fn apply(graph: &Graph, previous: &MountTable, current: &MountTable) -> (Graph, MountStats) {
+    let (graph, stats, _) = apply_scoped(graph, previous, current, None);
+    (graph, stats)
+}
+
+/// 同 [`apply`],但只处理 `scope` 内文件的端点,并把端点重写表交回调用方。
+///
+/// 增量索引里"复用文件"的端点节点已经带旧前缀,需要按旧表剥、按新表加;本轮
+/// 重新解析的分片已经在 [`apply_fragment`] 里按当前挂载重写过,不能再按旧挂载
+/// 误剥字面前缀。
+pub fn apply_scoped(
+    graph: &Graph,
+    previous: &MountTable,
+    current: &MountTable,
+    scope: Option<&HashSet<String>>,
+) -> (Graph, MountStats, EndpointRewrites) {
     let mut stats = MountStats::default();
     let mut rewrites: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -234,6 +318,9 @@ pub fn apply(graph: &Graph, previous: &MountTable, current: &MountTable) -> (Gra
 
     for node in graph.nodes() {
         if node.kind != NodeKind::ApiEndpoint {
+            continue;
+        }
+        if scope.is_some_and(|files| !files.contains(&node.file)) {
             continue;
         }
         let Some((method, path)) = split_endpoint_id(&node.id) else {
@@ -296,10 +383,7 @@ pub fn apply(graph: &Graph, previous: &MountTable, current: &MountTable) -> (Gra
         rewrites.insert(node.id.clone(), ids);
     }
 
-    if rewrites.is_empty() {
-        return (rebuild(graph, &rewrites, &mut stats), stats);
-    }
-    (rebuild(graph, &rewrites, &mut stats), stats)
+    (rebuild(graph, &rewrites, &mut stats), stats, rewrites)
 }
 
 /// 按重写表重建图(节点复制/改 ID,边跟着改端点;其余原样)。

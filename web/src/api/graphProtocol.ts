@@ -26,6 +26,7 @@ export type GraphProjectionMethod =
   | "search"
   | "arch"
   | "flow"
+  | "load_flow_snapshot"
   | "domain"
   | "contributing"
   | "butterfly"
@@ -57,6 +58,13 @@ export type GraphProjection =
   | { method: "search"; query: string; kind: string | null; limit: number }
   | { method: "arch"; options: string }
   | { method: "flow"; entry: string | null; options: string }
+  /**
+   * 把预构 ICFG 快照灌进引擎（`VizEngine::load_flow_snapshot(json)`）。
+   *
+   * 只有 `snapshot` 一个字符串参数：主线程负责下载快照文本，worker 负责交给引擎；
+   * 引擎没实现该方法时由 `applyProjection` 回一条明确的「不支持」状态，而不是抛异常。
+   */
+  | { method: "load_flow_snapshot"; snapshot: string }
   | { method: "domain"; options: string }
   /** 证据树：入参是 core `ContributingOptions` JSON，返回 `ContributingView` JSON。 */
   | { method: "contributing"; src: string; dst: string; options: string }
@@ -85,6 +93,24 @@ export type GraphProjection =
  */
 export function laneOf(projection: GraphProjection): GraphProjectionMethod {
   return projection.method;
+}
+
+/**
+ * 一次 `load_flow_snapshot` 的装载状态：`VizEngine::load_flow_snapshot` 的真实返回值。
+ *
+ * Rust 侧返回 `{"loaded": bool, "views": n}`；快照文本无法识别时**不**装载，并额外给出
+ * `error` 原因。`loaded=false` 表示引擎里没有任何入口快照，接下来的 `flow()` 仍然是
+ * `degraded_summary_only`——主线程据此决定横幅文案，不能把它当成成功。
+ */
+export interface FlowSnapshotLoadStatus {
+  /** 是否真的装进了至少一个入口视图。 */
+  loaded: boolean;
+  /** 装进引擎的入口视图数量。 */
+  views: number;
+  /** worker 侧原因：旧引擎没有该方法、引擎没有返回状态字符串。 */
+  reason?: string;
+  /** Rust 侧解码失败的原因（非法 JSON、views 里没有可识别视图等）。 */
+  error?: string;
 }
 
 /** worker 侧装载引擎需要的地址；主线程只传字符串，不碰模块对象。 */

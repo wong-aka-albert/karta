@@ -1,4 +1,4 @@
-import { ALL_RELATIONS, defaultRecipe, normalizeRecipe, type ViewRecipe } from "./recipe";
+import { ALL_RELATIONS, defaultRecipe, isFlowRenderMode, normalizeRecipe, type ViewRecipe } from "./recipe";
 import type {
   ContractHealth,
   ContractProtocol,
@@ -33,6 +33,12 @@ function numberValue(value: string | null, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** `flow_mode` 只认四种合法形态；旧 `timeline`/`topology` 与脏值一律回落到默认值。 */
+function normalizeFlowMode(value: string | null, fallback: ViewRecipe["flowMode"]): ViewRecipe["flowMode"] {
+  if (!isFlowRenderMode(value)) return fallback;
+  return value;
+}
+
 export function serializeRecipe(recipe: ViewRecipe): string {
   const normalized = normalizeRecipe(recipe);
   const params = new URLSearchParams();
@@ -60,13 +66,11 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("type", normalized.typeOnly ? "1" : "0");
   params.set("audit", normalized.audit ? "1" : "0");
   params.set("impact", normalized.impact ? "1" : "0");
-  params.set("lane", normalized.flowGranularity);
   params.set("flow_depth", String(normalized.flowDepth));
-  params.set("max_steps", String(normalized.flowSteps));
   params.set("max_nodes", String(normalized.flowNodes));
   params.set("flow_hide_tests", normalized.flowHideTests ? "1" : "0");
-  params.set("collapse_same_lane", normalized.collapseSameLane ? "1" : "0");
-  params.set("collapse_fanout_over", String(normalized.collapseFanoutOver));
+  params.set("include_callers", normalized.flowIncludeCallers ? "1" : "0");
+  params.set("show_pure", normalized.flowShowPure ? "1" : "0");
   params.set("flow_mode", normalized.flowMode);
   if (normalized.domainScope) params.set("domain_scope", normalized.domainScope);
   params.set("domain_limit", String(normalized.domainLimit));
@@ -151,14 +155,13 @@ export function parseRecipe(hash: string): ViewRecipe {
     hopsIn: numberValue(params.get("in"), defaults.hopsIn),
     hopsOut: numberValue(params.get("out"), defaults.hopsOut),
     pathDepth: numberValue(params.get("depth"), defaults.pathDepth),
-    flowGranularity: params.get("lane") === "file" ? "file" : "group",
     flowDepth: numberValue(params.get("flow_depth"), defaults.flowDepth),
-    flowSteps: numberValue(params.get("max_steps"), defaults.flowSteps),
     flowNodes: numberValue(params.get("max_nodes"), defaults.flowNodes),
     flowHideTests: boolValue(params.get("flow_hide_tests"), defaults.flowHideTests),
-    collapseSameLane: boolValue(params.get("collapse_same_lane"), defaults.collapseSameLane),
-    collapseFanoutOver: numberValue(params.get("collapse_fanout_over"), defaults.collapseFanoutOver),
-    flowMode: params.get("flow_mode") === "topology" ? "topology" : "timeline",
+    flowIncludeCallers: boolValue(params.get("include_callers"), defaults.flowIncludeCallers),
+    flowShowPure: boolValue(params.get("show_pure"), defaults.flowShowPure),
+    // 旧 `timeline`/`topology` 不再是合法取值：一律回落到默认 `swimlane`。
+    flowMode: normalizeFlowMode(params.get("flow_mode"), defaults.flowMode),
     domainScope: params.get("domain_scope") || null,
     domainLimit: numberValue(params.get("domain_limit"), defaults.domainLimit),
     domainHideTests: boolValue(params.get("domain_hide_tests"), defaults.domainHideTests),

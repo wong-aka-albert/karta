@@ -506,6 +506,7 @@ impl<'a> Builder<'a> {
             nodes: self.nodes,
             edges: self.edges,
             unresolved: self.unresolved,
+            flow_facts: karta_core::FlowFileFacts::default(),
             mounts: self.mounts,
         }
     }

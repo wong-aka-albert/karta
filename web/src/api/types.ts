@@ -306,19 +306,290 @@ export interface PathSubgraph {
   truncated: boolean;
 }
 
-export type FlowLaneGranularity = "group" | "file";
-export type FlowEdgeKind = "call" | "back_edge" | "revisit";
-export type EntryKind = "binary_main" | "handler_pattern" | "public_api_root";
+/**
+ * 业务流程与状态视图（`#v=flow`）的唯一统一载荷（Phase 3 / ADR-2）。
+ *
+ * 契约口径：字段一律 `snake_case`，与 Rust `BusinessFlowView` 的 serde 序列化逐字段一致；
+ * 四种形态（横泳道 / 时序 / 决策树 / 副作用切片）**同源**读这一份载荷，
+ * 不再有旧的 `EntryFlowView`（`lanes`/`steps`）平行通道。
+ */
+export type EntryKind =
+  | "http_endpoint"
+  | "rpc_endpoint"
+  | "mcp_endpoint"
+  | "event_channel"
+  | "handler_pattern"
+  | "binary_main"
+  | "public_api_root";
 
+/**
+ * 分析口径：`full_icfg`（按需 CFG 全量）、`cached_snapshot`（预构 ICFG 快照）、
+ * `degraded_summary_only`（无 CFG/快照，仅管道 + 副作用摘要）。降级绝不静默。
+ */
+export type FlowAnalysisMode = "full_icfg" | "cached_snapshot" | "degraded_summary_only";
+
+/** 请求管道七槽位；顺序即真实执行序。 */
+export type PipelineSlot =
+  | "pre_routing"
+  | "route_match"
+  | "pre_guard"
+  | "pre_transform"
+  | "handler_core"
+  | "post_transform"
+  | "teardown_and_async";
+
+/** 泳道：固定四条水平带（Client → Middleware → Domain → DataCache）。 */
+export type FlowLane = "client" | "middleware" | "domain" | "data_cache";
+
+/** 副作用模态：必经 / 可能。 */
+export type EffectModality = "must" | "may";
+
+/**
+ * 副作用提交状态：待定 / 已提交 / 已回滚。
+ *
+ * `rolled_back` 只对同一物理事务内且未 `tx_escaped` 的写入成立；
+ * 回滚路径上仍提交的缓存写/非 Outbox 事件用 `consistency_risk` 标红。
+ */
+export type EffectStatus = "pending" | "committed" | "rolled_back";
+
+/** 多态/DI 消歧等级（Phase 4 的 `exact_compiler` 先占位）。 */
+export type DispatchProvenance =
+  | "exact_compiler"
+  | "di_container_bound"
+  | "local_type_inferred"
+  | "rta_instantiated"
+  | "unresolved_dynamic";
+
+/** 一次状态变更（DB / 缓存 / MQ / 外部 HTTP / 内存上下文）。 */
+export interface FlowEffect {
+  /** 副作用类别（Rust `EffectKind`，snake_case）：`db_read` / `db_write` / `tx_begin` /
+   *  `tx_commit` / `tx_rollback` / `tx_savepoint` / `cache_read` / `cache_write` /
+   *  `cache_invalidate` / `event_emit` / `external_read` / `external_write` / `state_mut`。 */
+  kind: string;
+  /** 池化资源名（表名 / topic / 缓存键前缀 / 外部目标 / 上下文键）。 */
+  resource: string;
+  modality: EffectModality;
+  status: EffectStatus;
+  /** 写操作绑定的执行器逃逸事务（例如 `sqlx` 里对 `&pool` 而非 `&mut *tx` 写入）。 */
+  tx_escaped: boolean;
+  transactional_outbox: boolean;
+  idempotent: boolean;
+  /**
+   * Spring 等声明式事务传播行为（Rust `TxPropagation`，snake_case）。
+   *
+   * 前端当前只做展示性透传（回滚抵消已由 core 结算进 `status`），因此可选：
+   * 老快照没有该字段时按 `none` 理解。
+   */
+  propagation?: string;
+  /** 回滚路径上仍已提交时的一致性预警文案；无风险为 null。 */
+  consistency_risk: string | null;
+  /** 声明式事务（Spring `@Transactional`）的 `rollbackFor` 规则（简单类名，可选）。 */
+  rollback_for?: string[];
+  /** 声明式事务的 `noRollbackFor` 规则（优先级高于 `rollback_for`，可选）。 */
+  no_rollback_for?: string[];
+  /** 受检异常默认提交（Spring 语义）；老快照缺省按 false 理解。 */
+  checked_exception_commits?: boolean;
+  /** 方法正常返回时由事务代理提交；老快照缺省按 false 理解。 */
+  auto_commit_on_return?: boolean;
+}
+
+/** 管道中的一个中间件/处理器步骤。 */
+export interface PipelineStep {
+  id: string;
+  label: string;
+  /** 槽位内执行序（小的先执行）。 */
+  order: number;
+  file: string;
+  line: number;
+  /** 框架家族标签（`axum` / `gin` / `spring` / `fastapi` / `ts_client`）。 */
+  framework: string;
+  /** 中间件续体点行号（`next.run` / `c.Next` / `chain.doFilter` / `call_next` / `yield`）；无续体为 null。 */
+  continuation_line: number | null;
+  /** 该步骤短路时直接产生的 HTTP 状态码（`c.AbortWithStatus(401)` / `raise HTTPException`）。 */
+  abort_status: number | null;
+  /** 短路是否必须由上游守卫检查（Gin `c.Abort()` 不自动 return）。 */
+  abort_requires_guard: boolean;
+  /** 处理器抛异常时该步骤的后置段被完全跳过（Spring `postHandle`）。 */
+  skips_post_on_exception: boolean;
+  /** 后置段在响应发送之后执行（FastAPI `scope="request"` 的 `yield` 清理）。 */
+  after_response: boolean;
+  /** 只对命中已注册路由的请求生效（Axum `route_layer`，404 不经过）。 */
+  matched_routes_only: boolean;
+}
+
+/** 一个槽位下的有序步骤。 */
+export interface PipelineStage {
+  slot: PipelineSlot;
+  steps: PipelineStep[];
+}
+
+/**
+ * 异常 → HTTP 状态码映射（Rust `ExceptionMapping`，字段逐字对齐 `pipeline.rs`）。
+ */
+export interface ExceptionMapping {
+  /** 端点级映射的作用域；null 表示全局/未知。 */
+  endpoint_id: string | null;
+  handler_id: string | null;
+  /** 异常类型（Java 全限定名 / Python 类名 / Rust 错误类型）。 */
+  error_type: string;
+  http_status: number;
+  /** 映射到响应的处理方（`@RestControllerAdvice` 方法 / `IntoResponse` 实现）。 */
+  handler: string;
+  priority: number;
+  /** 是否全局映射（框架级异常处理器）。 */
+  global: boolean;
+  file: string;
+  line: number;
+}
+
+/**
+ * 前端 HTTP 客户端拦截器事实（Rust `ClientInterceptorFact`）。
+ */
+export interface ClientInterceptorFact {
+  /** 客户端实例名（`axios.create` 变量 / 封装 fetch 的函数名）。 */
+  client: string;
+  owner_fn: string | null;
+  endpoint_id: string | null;
+  slot: PipelineSlot;
+  interceptor: string;
+  /** 响应拦截器直接拒绝的状态码（如 401 刷新 Token）。 */
+  rejected_status: number | null;
+  file: string;
+  line: number;
+  order: number;
+}
+
+/** 七槽位请求管道 IR：入口 → 有序中间件/处理器 → 异常映射 → 前端拦截器。 */
+export interface RequestPipelineIr {
+  entry_id: string;
+  handler_ids: string[];
+  stages: PipelineStage[];
+  exceptions: ExceptionMapping[];
+  frontend_clients: ClientInterceptorFact[];
+}
+
+/** ICFG 节点（扁平，无泳道父容器：泳道只是 `lane` 标签）。 */
+export interface BusinessFlowNode {
+  id: string;
+  label: string;
+  kind: string;
+  lane: FlowLane;
+  /** 对应图内符号 ID；纯合成节点（早退胶囊/汇合点）为 null。 */
+  fn_id: string | null;
+  file: string;
+  line: number;
+  /** 分支谓词（`cache_hit?` / `user_found?`）；非分支节点为 null。 */
+  predicate: string | null;
+  /** 早退胶囊的状态码；非早退为 null。 */
+  http_status: number | null;
+  effects: FlowEffect[];
+  is_back_edge: boolean;
+  /** 纯工具/胶水函数折叠点（`EffectSummaryTable.is_pure_utility`）。 */
+  folded_pure: boolean;
+  dispatch_provenance: DispatchProvenance | null;
+  /** 早退/异常出口抛出的异常类型（`IOException` 等）；老快照缺省按 null 理解。 */
+  exception_type?: string | null;
+}
+
+/** ICFG 边。 */
+export interface BusinessFlowEdge {
+  src: string;
+  dst: string;
+  /** `call` / `return` / `branch` / `exception` / `loop_back` / `dispatch` / `pipeline`。 */
+  kind: string;
+  label: string | null;
+  is_back_edge: boolean;
+  /** 汇合点复用：非空时该分支在此节点收敛，不再复制后续子图。 */
+  converges_to: string | null;
+}
+
+/** 决策树节点（折叠结构，汇合用 `converges_to` 引用而不是复制）。 */
+export interface DecisionTreeNode {
+  id: string;
+  label: string;
+  kind: string;
+  guard: string | null;
+  effects: FlowEffect[];
+  children: DecisionTreeNode[];
+  converges_to: string | null;
+  http_status: number | null;
+}
+
+/** 时序事件（`PrePhase`/`PostPhase` 洋葱序 + 事务区间带派生）。 */
+export interface SequenceEvent {
+  index: number;
+  src: string;
+  dst: string;
+  label: string;
+  lane: FlowLane;
+  phase: "pre" | "post" | "action" | "teardown";
+  file: string;
+  line: number;
+  tx_begin: boolean;
+  tx_end: boolean;
+  effects: FlowEffect[];
+}
+
+/** 早退锚点：后支配链上最近且失败边唯一指向该错误的守卫。 */
+export interface EarlyExitAnchor {
+  node_id: string;
+  hops: number;
+  label: string;
+}
+
+/** Outcome Matrix 一行：一个可达终态及其守卫 DNF、副作用签名与跨终态差异。 */
+export interface OutcomeRow {
+  id: string;
+  http_status: number;
+  outcome_label: string;
+  is_early_exit: boolean;
+  /** DNF：外层是析取，内层是合取。 */
+  guards: string[][];
+  effect_signature: string;
+  effects: FlowEffect[];
+  early_exit_anchor: EarlyExitAnchor | null;
+  path_node_ids: string[];
+  reads: string[];
+  writes: string[];
+  differences: string[];
+}
+
+/** 统一业务流载荷（Rust `BusinessFlowView`）。 */
+export interface BusinessFlowView {
+  analysis_mode: FlowAnalysisMode;
+  entry: EntryCandidate | null;
+  candidates: EntryCandidate[];
+  pipeline: RequestPipelineIr;
+  icfg_nodes: BusinessFlowNode[];
+  icfg_edges: BusinessFlowEdge[];
+  sequence_events: SequenceEvent[];
+  decision_tree: DecisionTreeNode[];
+  side_effect_slice: { nodes: BusinessFlowNode[]; edges: BusinessFlowEdge[] };
+  outcomes: OutcomeRow[];
+  truncated: boolean;
+  truncate_reason: string | null;
+  upgrade_hint: string | null;
+  source_stale_warning: string | null;
+}
+
+/** Native 预构的离线业务流快照包。 */
+export interface FlowSnapshotBundle {
+  schema: number;
+  views: Record<string, BusinessFlowView>;
+}
+
+/**
+ * 业务流查询参数（Bridge `GET /api/view/flow` / WASM `flow(entry, options)`）。
+ *
+ * `include_callers`：入口为 `ApiEndpoint` 时把前端 `calls_endpoint` 发起函数
+ * （含请求/响应拦截器）串到链路最前面；`show_pure`：是否保留被折叠的纯工具节点。
+ */
 export interface FlowParams extends ViewFilters {
   entry: string | null;
-  granularity: FlowLaneGranularity;
   max_depth: number;
-  max_steps: number;
   max_nodes: number;
-  max_visited: number;
-  collapse_same_lane: boolean;
-  collapse_fanout_over: number;
+  include_callers: boolean;
+  show_pure: boolean;
 }
 
 export interface EntryCandidate {
@@ -332,54 +603,6 @@ export interface EntryCandidate {
   signature?: string;
   reachable_groups: number;
   out_degree: number;
-}
-
-export interface FlowLane {
-  id: string;
-  label: string;
-  path: string;
-  file_count: number;
-  step_count: number;
-}
-
-export interface FlowNode {
-  id: string;
-  label: string;
-  kind: string;
-  lane_id: string;
-  file: string;
-  line: number;
-  end_line: number;
-  signature?: string;
-  depth: number;
-  is_test: boolean;
-  is_utility: boolean;
-  expanded_children: boolean;
-}
-
-export interface FlowStep {
-  step_index: number;
-  call_order: string;
-  depth: number;
-  src: string;
-  dst: string;
-  src_lane: string;
-  dst_lane: string;
-  cross_lane: boolean;
-  edge_kind: FlowEdgeKind;
-  confidence: Confidence;
-  file: string;
-  line: number;
-}
-
-export interface EntryFlowView {
-  entry: EntryCandidate | null;
-  candidates: EntryCandidate[];
-  lanes: FlowLane[];
-  nodes: FlowNode[];
-  steps: FlowStep[];
-  truncated: boolean;
-  truncate_reason: string | null;
 }
 
 export type DomainRole = "port" | "adapter" | "state_enum" | "alias" | "entity";
@@ -1370,7 +1593,7 @@ export interface DataClient {
   status(): Promise<IndexStatus>;
   search(query: string, kind?: string, limit?: number): Promise<{ hits: SymbolHit[] }>;
   arch(params: ArchParams): Promise<ArchitectureView>;
-  flow(params: FlowParams): Promise<EntryFlowView>;
+  flow(params: FlowParams): Promise<BusinessFlowView>;
   domain(params: DomainParams): Promise<DomainModelView>;
   /**
  * 跨端点无损证据树（Package → FilePair → file:line）。

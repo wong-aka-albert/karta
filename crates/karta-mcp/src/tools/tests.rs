@@ -310,12 +310,13 @@ fn mcp_app_tools_declare_resource_and_bounded_structured_results() {
 }
 
 #[test]
-fn entry_flow_lists_candidates_then_returns_ordered_source_steps() {
+fn entry_flow_lists_candidates_then_projects_decision_tree_and_outcome_matrix() {
     let service = business_service(Relation::HasField);
     let candidates = call(&service, "entry_flow", &json!({})).unwrap();
     assert_eq!(candidates["isError"], false);
     assert!(!text(&candidates).contains('\n'));
     let parsed: Value = serde_json::from_str(&text(&candidates)).unwrap();
+    assert_eq!(parsed["analysis_mode"], "degraded_summary_only");
     assert!(
         parsed["candidates"]
             .as_array()
@@ -331,13 +332,60 @@ fn entry_flow_lists_candidates_then_returns_ordered_source_steps() {
         &json!({"entry":"src/lib.rs::main","max_depth":2,"max_steps":10,"lane_granularity":"file"}),
     )
     .unwrap();
+    assert!(!text(&result).contains('\n'), "输出必须是单行紧凑 JSON");
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["entry"]["label"], "main");
-    assert_eq!(parsed["steps"][0]["i"], 1);
-    assert_eq!(parsed["steps"][0]["kind"], "call");
-    assert_eq!(parsed["steps"][0]["file"], "src/lib.rs");
-    assert_eq!(parsed["steps"][0]["line"], 2);
-    assert!(parsed["steps"][0].get("out_degree").is_none());
+    // 没有 CFG 降级器:显式降级,不倾倒整张节点 JSON。
+    assert_eq!(parsed["analysis_mode"], "degraded_summary_only");
+    assert!(parsed["decision_tree"].is_string());
+    assert!(
+        parsed["outcome_matrix"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["status"] == 200)),
+        "终态矩阵至少要有 200 出口: {parsed}"
+    );
+    assert!(parsed.get("steps").is_none());
+    assert!(parsed.get("icfg_nodes").is_none());
+    assert!(parsed.get("icfg_edges").is_none());
+    assert!(parsed["upgrade_hint"].is_string());
+
+    // 显式 full_json 才返回完整节点/边;默认形态体积必须更小。
+    let full = call(
+        &service,
+        "entry_flow",
+        &json!({"entry":"src/lib.rs::main","mode":"full_json"}),
+    )
+    .unwrap();
+    let full_parsed: Value = serde_json::from_str(&text(&full)).unwrap();
+    assert!(
+        full_parsed["icfg_nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["label"] == "run")),
+        "{full_parsed}"
+    );
+    assert!(
+        text(&result).len() < text(&full).len(),
+        "默认决策树输出必须比完整 JSON 小"
+    );
+
+    let matrix = call(
+        &service,
+        "entry_flow",
+        &json!({"entry":"src/lib.rs::main","mode":"outcome_matrix"}),
+    )
+    .unwrap();
+    let matrix_parsed: Value = serde_json::from_str(&text(&matrix)).unwrap();
+    assert!(matrix_parsed["outcome_matrix"].is_array());
+    assert!(matrix_parsed.get("decision_tree").is_none());
+
+    let effects = call(
+        &service,
+        "entry_flow",
+        &json!({"entry":"src/lib.rs::main","mode":"side_effects"}),
+    )
+    .unwrap();
+    let effects_parsed: Value = serde_json::from_str(&text(&effects)).unwrap();
+    assert!(effects_parsed["side_effects"].is_array());
 
     let error = call(
         &service,
@@ -346,6 +394,194 @@ fn entry_flow_lists_candidates_then_returns_ordered_source_steps() {
     )
     .unwrap_err();
     assert_eq!(error.code, "INVALID_ARGUMENT");
+    assert!(error.message.contains("HTTP/RPC/MCP"), "{error}");
+
+    let error = call(&service, "entry_flow", &json!({"mode":"bogus"})).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+    assert!(error.message.contains("decision_tree"), "{error}");
+}
+
+#[test]
+fn entry_flow_accepts_http_endpoint_and_event_channel_entries() {
+    let service = flow_service();
+    for (entry, kind) in [
+        ("endpoint:http:GET:/api/orders", "api_endpoint"),
+        ("event:kafka:order.created", "event_channel"),
+        ("crates/api/src/handler.rs::handle", "function"),
+    ] {
+        let result = call(&service, "entry_flow", &json!({"entry": entry})).unwrap();
+        let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
+        assert_eq!(parsed["entry"]["kind"], kind, "{entry}: {parsed}");
+        assert!(
+            parsed["decision_tree"]
+                .as_str()
+                .is_some_and(|tree| tree.contains("handle")),
+            "{entry}: {parsed}"
+        );
+    }
+}
+
+/// 业务流夹具:HTTP 端点 + 事件通道 → 处理函数 → 存取函数,外加一个结构体。
+fn flow_service() -> GraphService {
+    let mut graph = Graph::new();
+    graph.add_node(Node::file("crates/api/src/handler.rs"));
+    for (id, label, kind, file, line) in [
+        (
+            "endpoint:http:GET:/api/orders",
+            "/api/orders",
+            NodeKind::ApiEndpoint,
+            "crates/api/src/routes.rs",
+            3,
+        ),
+        (
+            "event:kafka:order.created",
+            "kafka:order.created",
+            NodeKind::EventChannel,
+            "crates/api/src/routes.rs",
+            9,
+        ),
+        (
+            "crates/api/src/handler.rs::handle",
+            "handle",
+            NodeKind::Function,
+            "crates/api/src/handler.rs",
+            5,
+        ),
+        (
+            "crates/api/src/handler.rs::load",
+            "load",
+            NodeKind::Function,
+            "crates/api/src/handler.rs",
+            15,
+        ),
+        (
+            "crates/api/src/model.rs::Order",
+            "Order",
+            NodeKind::Struct,
+            "crates/api/src/model.rs",
+            1,
+        ),
+    ] {
+        graph.add_node(Node {
+            id: id.into(),
+            label: label.into(),
+            kind,
+            file: file.into(),
+            line,
+            end_line: line + 3,
+            signature: None,
+            language: Some("rust".into()),
+        });
+    }
+    for (src, dst, relation, line) in [
+        (
+            "endpoint:http:GET:/api/orders",
+            "crates/api/src/handler.rs::handle",
+            Relation::HandledBy,
+            3,
+        ),
+        (
+            "event:kafka:order.created",
+            "crates/api/src/handler.rs::handle",
+            Relation::SubscribesEvent,
+            9,
+        ),
+        (
+            "crates/api/src/handler.rs::handle",
+            "crates/api/src/handler.rs::load",
+            Relation::Calls,
+            6,
+        ),
+    ] {
+        graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: src.into(),
+            dst: dst.into(),
+            relation,
+            confidence: Confidence::Extracted,
+            file: Some("crates/api/src/handler.rs".into()),
+            line,
+        });
+    }
+    GraphService::from_graph(graph, "/repo")
+}
+
+#[test]
+fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    let source = "pub fn handle() {\n    load();\n}\n\npub fn load() {}\n";
+    std::fs::write(dir.path().join("src/lib.rs"), source).unwrap();
+    let mut graph = Graph::new();
+    graph.add_node(Node::file("src/lib.rs"));
+    for (label, line, end_line) in [("handle", 1, 3), ("load", 5, 5)] {
+        graph.add_node(Node {
+            id: format!("src/lib.rs::{label}"),
+            label: label.into(),
+            kind: NodeKind::Function,
+            file: "src/lib.rs".into(),
+            line,
+            end_line,
+            signature: Some(format!("pub fn {label}()")),
+            language: Some("rust".into()),
+        });
+    }
+    graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
+        src: "src/lib.rs::handle".into(),
+        dst: "src/lib.rs::load".into(),
+        relation: Relation::Calls,
+        confidence: Confidence::Extracted,
+        file: Some("src/lib.rs".into()),
+        line: 2,
+    });
+    let mut cfg = karta_core::CfgExtractorRegistry::new();
+    cfg.register(Box::new(karta_rust::RustExtractor::new()));
+    let service = GraphService::from_graph(
+        graph,
+        karta_core::display_path(&std::fs::canonicalize(dir.path()).unwrap()),
+    )
+    .with_cfg_extractors(Arc::new(cfg));
+    assert!(service.has_cfg_extractors());
+
+    let result = call(
+        &service,
+        "entry_flow",
+        &json!({"entry":"src/lib.rs::handle","mode":"full_json"}),
+    )
+    .unwrap();
+    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
+    assert_eq!(parsed["analysis_mode"], "full_icfg", "{parsed}");
+    assert!(
+        parsed["icfg_nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["file"] == "src/lib.rs")),
+        "{parsed}"
+    );
+    assert!(
+        parsed["decision_tree"]
+            .as_array()
+            .is_some_and(|tree| !tree.is_empty()),
+        "{parsed}"
+    );
+
+    // 默认形态(决策树)同样来自完整 ICFG,但不含节点坐标 JSON。
+    let compact = call(
+        &service,
+        "entry_flow",
+        &json!({"entry":"src/lib.rs::handle"}),
+    )
+    .unwrap();
+    let compact: Value = serde_json::from_str(&text(&compact)).unwrap();
+    assert_eq!(compact["analysis_mode"], "full_icfg");
+    assert!(
+        compact["decision_tree"]
+            .as_str()
+            .is_some_and(|tree| tree.contains("handle"))
+    );
+    assert!(compact.get("icfg_nodes").is_none());
 }
 
 #[test]

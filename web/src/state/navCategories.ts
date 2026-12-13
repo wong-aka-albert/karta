@@ -54,8 +54,8 @@ export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
   {
     id: "flow",
     label: "业务流程与状态",
-    summary: "从业务入口展开的全生命周期泳道流与（后续）状态变更",
-    // 图 3：目前只有调用流形态；状态变更在 Phase 3 接入同一工作台。
+    summary: "从业务入口展开的请求生命周期：横泳道 + Outcome Matrix、时序、决策树与副作用切片四形态同源",
+    // 图 3：四种形态读同一份 BusinessFlowView（不是四条平行通道）；状态变更/事务与副作用就是其中两屏。
     views: ["flow"],
   },
 ];
@@ -66,7 +66,7 @@ export const VIEW_LABELS: Record<ViewKind, string> = {
   treemap: "Treemap",
   reflexion: "域聚类与反射",
   events: "异步事件流",
-  flow: "执行流",
+  flow: "业务流程",
   butterfly: "蝴蝶流",
   path: "路径追踪",
   domain: "领域类型下钻",
@@ -83,7 +83,7 @@ export const VIEW_DESCRIPTIONS: Record<ViewKind, string> = {
   treemap: "按代码体积铺排并着色依赖",
   reflexion: "确定性业务域聚类与 arch.toml 四态校验",
   events: "发布方 → 事件通道 → 消费方的异步消息链路",
-  flow: "从业务入口展开的有序调用",
+  flow: "从业务入口展开的请求管道、分支终态与副作用（四形态）",
   butterfly: "选中符号的上下游调用扇面",
   path: "两个符号之间的最短依赖链",
   domain: "领域类型、角色与实现关系（域内类型下钻）",

@@ -1,31 +1,32 @@
 //! Bridge 路由、查询参数、静态资源和源码路径边界。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use karta_core::{
-    ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ArchSpec, ButterflyOptions, ClusterOptions,
-    ContractHealth, ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
-    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT,
-    DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode, DomainAssignment, DomainEngineOptions,
-    DomainOptions, DsmGranularity, DsmOptions, DsmSequencing, EventBroker, EventChannelHealth,
-    EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FilterOptions,
-    FlowLaneGranularity, FlowOptions, HierarchyTreeMode, IndexStatus, KartaError, NodeKind,
+    ARCH_SPEC_FILE, AnalysisMode, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView,
+    ButterflyOptions, ClusterOptions, ContractHealth, ContractOptions, ContractProtocol,
+    ContributingOptions, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS,
+    DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DataModelOptions,
+    DataViewMode, DomainAssignment, DomainEngineOptions, DomainOptions, DsmGranularity, DsmOptions,
+    DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat, ExportRequest,
+    ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions,
+    FlowSnapshotBundle, HierarchyTreeMode, IcfgBuildOptions, IndexStatus, KartaError, NodeKind,
     Provenance, QueryOptions, ReflexionOptions, Relation, SymbolQuery, TreemapMode, TreemapOptions,
     apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
-    butterfly_view, cluster_view, compute_domains_with_spec, contracts_view,
-    contributing_view_with_spec, data_model_view, detect_stale, display_path,
-    domain_alignment_view, domain_model_view, dsm_view, entry_flow_view, events_view, export_view,
-    find_arch_spec, human_patch, impact_overlay, load_arch_spec, parse_arch_spec,
-    preview_arch_patch, reflexion_view, resolve_target, search, sha256_hex, trace_paths,
-    treemap_view_with_spec,
+    build_business_icfg, business_flow_view, business_flow_view_from_icfg, butterfly_view,
+    cluster_view, compute_domains_with_spec, contracts_view, contributing_view_with_spec,
+    data_model_view, detect_stale, display_path, domain_alignment_view, domain_model_view,
+    dsm_view, events_view, export_view, find_arch_spec, human_patch, impact_overlay,
+    is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch, reflexion_view,
+    resolve_target, search, sha256_hex, trace_paths, treemap_view_with_spec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Bridge, CachedArchSpec};
+use crate::{Bridge, CachedArchSpec, flow_source_stale_warning};
 
 /// 查询串里的非空字符串参数。
 fn non_empty(query: &Query, key: &str) -> Option<String> {
@@ -163,6 +164,122 @@ impl Query {
     }
 }
 
+/// 单次批量快照请求的入口上限,防止一个请求把整仓入口全构一遍。
+const MAX_BATCH_SNAPSHOT_ENTRIES: usize = 64;
+
+/// 业务流分析口径;`auto` 先命中快照、再按需构建完整 ICFG。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotMode {
+    /// 快照优先,其次完整 ICFG,最后降级。
+    ///
+    /// 「快照优先」有前提:请求口径必须与快照生成口径一致,且源码没有在索引后改动;
+    /// 否则直接走现场构建,绝不让用户参数或源码刷新静默失效。
+    Auto,
+    /// 只用预构快照;缺失时降级并给升级提示(参数/stale 偏差写进 `upgrade_hint`)。
+    Cached,
+    /// 强制现场构建完整 ICFG(没有降级器时降级)。
+    Full,
+    /// 只用图内摘要,不构建 ICFG。
+    Degraded,
+}
+
+fn snapshot_mode(query: &Query) -> Result<SnapshotMode, ApiError> {
+    match query
+        .get("snapshot_mode")
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .unwrap_or("auto")
+    {
+        "auto" => Ok(SnapshotMode::Auto),
+        "cached" => Ok(SnapshotMode::Cached),
+        "full" => Ok(SnapshotMode::Full),
+        "degraded" => Ok(SnapshotMode::Degraded),
+        other => Err(ApiError::new(
+            400,
+            format!("snapshot_mode 仅支持 auto/cached/full/degraded;收到 {other}"),
+        )),
+    }
+}
+
+/// `expanded=a::b,c::d`(也接受逗号重复参数)→ 强制展开的函数 ID 集合。
+fn expanded_fn_ids(query: &Query) -> BTreeSet<String> {
+    query
+        .get("expanded")
+        .into_iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 预构 ICFG 快照的**生成口径**。
+///
+/// `POST /api/view/flow/batch-snapshots` 固定用这份选项 + 空 `expanded` 构建快照，
+/// 因此它也是「请求参数与快照内容一致」的唯一判定基准：快照包里没有记录生成选项，
+/// 只能拿请求口径去比默认口径。
+fn snapshot_generation_options() -> FlowOptions {
+    FlowOptions::default()
+}
+
+/// 请求口径是否能复用预构快照。
+///
+/// 判据只覆盖**真正会改变快照内容**的参数:`max_depth`/`max_steps`/`max_nodes`/`max_visited`
+/// (预算)、`include_callers`(串联前端发起函数)、`hide_tests`(测试过滤)、`expanded`(强制展开
+/// 纯工具节点)、`lane_granularity`/`collapse_*`(泳道与折叠口径)。任一偏离快照生成口径就必须
+/// 现场构建——否则等于静默丢弃用户参数。
+///
+/// `filters.relations`/`extracted_only`/`include_type_only`/`include_build_dev`/`min_provenance`
+/// **不参与判定**:ICFG 与快照投影不读它们(只有纯摘要降级路径读),把它们算成偏差只会让
+/// 前端默认请求(`relations=calls`)永远命中不到快照,而视图内容其实一模一样。
+/// `FlowOptions` 没有 `PartialEq`,这里逐字段比较。
+fn snapshot_options_compatible(options: &FlowOptions, expanded: &BTreeSet<String>) -> bool {
+    let base = snapshot_generation_options();
+    expanded.is_empty()
+        && options.filters.hide_tests == base.filters.hide_tests
+        && options.lane_granularity == base.lane_granularity
+        && options.max_depth == base.max_depth
+        && options.max_steps == base.max_steps
+        && options.max_nodes == base.max_nodes
+        && options.max_visited == base.max_visited
+        && options.collapse_same_lane == base.collapse_same_lane
+        && options.collapse_fanout_over == base.collapse_fanout_over
+        && options.include_callers == base.include_callers
+}
+
+/// `snapshot_mode=auto` 命中快照却**不能**交付时的原因；没有偏差返回 `None`。
+fn snapshot_skip_reason(compatible: bool, stale: bool) -> Option<&'static str> {
+    match (compatible, stale) {
+        (true, false) => None,
+        (false, false) => Some(
+            "请求参数与快照生成口径不一致(max_depth/max_steps/max_nodes/include_callers/hide_tests/expanded 等)",
+        ),
+        (true, true) => Some("源码在索引后已改动,快照代表的是索引时的代码"),
+        (false, true) => Some("请求参数与快照生成口径不一致,且源码在索引后已改动"),
+    }
+}
+
+/// 业务流查询串 → [`FlowOptions`];默认口径与 core 的 `FlowOptions::default()` 一致。
+fn flow_options(query: &Query) -> Result<FlowOptions, ApiError> {
+    let base = FlowOptions::default();
+    let granularity = match query.get("granularity").unwrap_or("group") {
+        "group" => FlowLaneGranularity::Group,
+        "file" => FlowLaneGranularity::File,
+        _ => return Err(ApiError::new(400, "granularity 仅支持 group/file")),
+    };
+    Ok(FlowOptions {
+        filters: filters(query, base.filters)?,
+        lane_granularity: granularity,
+        max_depth: query.usize("max_depth", base.max_depth)?,
+        max_steps: query.usize("max_steps", base.max_steps)?,
+        max_nodes: query.usize("max_nodes", base.max_nodes)?,
+        max_visited: query.usize("max_visited", base.max_visited)?,
+        collapse_same_lane: query.flag("collapse_same_lane"),
+        collapse_fanout_over: query.usize("collapse_fanout_over", base.collapse_fanout_over)?,
+        include_callers: query.flag_or("include_callers", base.include_callers),
+    })
+}
+
 impl Bridge {
     /// 处理一个原始 HTTP 请求；网络适配层只负责转发，不含查询逻辑。
     #[cfg(test)]
@@ -267,46 +384,8 @@ impl Bridge {
                 );
                 Ok(ApiResponse::json(200, view))
             }
-            ("GET", "/api/view/flow") => {
-                let entry = query
-                    .get("entry")
-                    .map(str::trim)
-                    .filter(|entry| !entry.is_empty())
-                    .map(|entry| self.resolve(entry))
-                    .transpose()?;
-                if let Some(entry) = &entry
-                    && self.graph.node(entry).is_some_and(|node| {
-                        !matches!(node.kind, NodeKind::Function | NodeKind::Method)
-                    })
-                {
-                    return Err(ApiError::new(400, "entry 必须是函数或方法"));
-                }
-                let granularity = match query.get("granularity").unwrap_or("group") {
-                    "group" => FlowLaneGranularity::Group,
-                    "file" => FlowLaneGranularity::File,
-                    _ => return Err(ApiError::new(400, "granularity 仅支持 group/file")),
-                };
-                let defaults = FilterOptions {
-                    hide_tests: true,
-                    relations: vec![Relation::Calls],
-                    ..FilterOptions::default()
-                };
-                let view = entry_flow_view(
-                    &self.graph,
-                    entry.as_ref(),
-                    &FlowOptions {
-                        filters: filters(&query, defaults)?,
-                        lane_granularity: granularity,
-                        max_depth: query.usize("max_depth", 5)?,
-                        max_steps: query.usize("max_steps", 120)?,
-                        max_nodes: query.usize("max_nodes", 80)?,
-                        max_visited: query.usize("max_visited", 5_000)?,
-                        collapse_same_lane: query.flag("collapse_same_lane"),
-                        collapse_fanout_over: query.usize("collapse_fanout_over", 25)?,
-                    },
-                );
-                Ok(ApiResponse::json(200, view))
-            }
+            ("GET", "/api/view/flow") => self.flow_view(&query),
+            ("POST", "/api/view/flow/batch-snapshots") => self.flow_batch_snapshots(body),
             ("GET", "/api/view/domain") => {
                 let defaults = FilterOptions {
                     hide_tests: true,
@@ -896,6 +975,179 @@ impl Bridge {
 
     fn resolve(&self, value: &str) -> Result<String, ApiError> {
         resolve_target(&self.graph, value).map_err(|error| ApiError::new(400, error.to_string()))
+    }
+
+    /// `GET /api/view/flow`:入口可以是 HTTP/RPC/MCP 端点、事件通道或函数/方法。
+    ///
+    /// 参数:`entry`(也接受 `endpoint`/`event`/`function` 别名)、`expanded`(逗号分隔的
+    /// 函数 ID,强制展开纯工具节点)、`include_callers`(端点入口串联前端调用方)、
+    /// `max_depth`/`max_steps`/`max_nodes`/`max_visited` 与 `filters`、`snapshot_mode=auto|cached|full|degraded`。
+    ///
+    /// `snapshot_mode` 缺省为 `auto`:命中预构快照**只发生在**请求口径与快照生成口径一致、
+    /// 且源码没有 stale 时;传入任何预算/过滤/展开参数都会改为现场构建(见
+    /// [`snapshot_options_compatible`]),不会出现「参数被旧快照屏蔽」。
+    fn flow_view(&self, query: &Query) -> Result<ApiResponse, ApiError> {
+        let options = flow_options(query)?;
+        let mode = snapshot_mode(query)?;
+        let expanded = expanded_fn_ids(query);
+        let requested = ["entry", "endpoint", "event", "function"]
+            .into_iter()
+            .find_map(|key| non_empty(query, key));
+        let entry = match requested {
+            Some(token) => Some(self.resolve_entry(&token)?),
+            None => None,
+        };
+        let view = self.build_flow_view(entry.as_deref(), &options, &expanded, mode);
+        Ok(ApiResponse::json(200, view))
+    }
+
+    /// 解析入口并核对它确实是业务入口(端点/事件通道/函数/方法)。
+    fn resolve_entry(&self, token: &str) -> Result<String, ApiError> {
+        let id = self.resolve(token)?;
+        match self.graph.node(&id).map(|node| node.kind) {
+            Some(kind) if is_business_entry_kind(kind) => Ok(id),
+            Some(_) => Err(ApiError::new(
+                400,
+                "entry 必须是 HTTP/RPC/MCP 端点、事件通道或函数/方法",
+            )),
+            None => Err(ApiError::new(400, format!("入口不存在: {token}"))),
+        }
+    }
+
+    /// 快照优先、其次按需 ICFG、最后纯摘要降级;任何路径都不返回整张图。
+    ///
+    /// `auto` 复用预构快照的条件是「请求口径 == 快照生成口径」且「源码没 stale」;
+    /// 任一不满足就按请求参数现场构建,并把原因写进 `upgrade_hint`。
+    fn build_flow_view(
+        &self,
+        entry: Option<&str>,
+        options: &FlowOptions,
+        expanded: &BTreeSet<String>,
+        mode: SnapshotMode,
+    ) -> BusinessFlowView {
+        let Some(entry) = entry else {
+            let mut view = business_flow_view(&self.graph, None, options);
+            let snapshots = self.flow_snapshot_count();
+            if snapshots > 0 {
+                view.upgrade_hint = Some(format!(
+                    "已装载 {snapshots} 个预构 ICFG 快照;传入 entry 命中后返回 cached_snapshot"
+                ));
+            }
+            return view;
+        };
+        // 预构快照能不能用,取决于「请求口径 == 快照生成口径」且「源码没在索引后改动」。
+        let compatible = snapshot_options_compatible(options, expanded);
+        let cached = matches!(mode, SnapshotMode::Auto | SnapshotMode::Cached)
+            .then(|| self.flow_snapshot(entry))
+            .flatten();
+        // `auto` 下跳过快照的原因;必须写进 `upgrade_hint`,不让用户参数或源码刷新静默失效。
+        let mut snapshot_skip: Option<&'static str> = None;
+        if let Some(mut view) = cached {
+            view.analysis_mode = AnalysisMode::CachedSnapshot;
+            view.source_stale_warning = self.flow_stale_warning(&view);
+            let skip = snapshot_skip_reason(compatible, view.source_stale_warning.is_some());
+            if mode == SnapshotMode::Cached {
+                // 显式 `cached`:用户点名要预构快照,偏差只写进提示,不偷偷换成实时构建。
+                if let Some(reason) = skip {
+                    view.upgrade_hint = Some(format!(
+                        "{reason};显式 snapshot_mode=cached 仍返回预构快照,传 snapshot_mode=full 可现场构建"
+                    ));
+                }
+                return view;
+            }
+            if skip.is_none() {
+                return view;
+            }
+            snapshot_skip = skip;
+        }
+        let use_live = matches!(mode, SnapshotMode::Auto | SnapshotMode::Full)
+            && self
+                .cfg_extractors
+                .as_deref()
+                .is_some_and(|registry| !registry.is_empty());
+        if use_live && let Some(registry) = self.cfg_extractors.as_deref() {
+            let icfg = build_business_icfg(
+                &self.graph,
+                entry,
+                &IcfgBuildOptions {
+                    flow: options.clone(),
+                    expanded_fn_ids: expanded.clone(),
+                },
+                registry,
+                &self.source_reader,
+                &self.cfg_cache,
+            );
+            let mut view = business_flow_view_from_icfg(
+                &self.graph,
+                &entry.to_string(),
+                options,
+                icfg,
+                AnalysisMode::FullIcfg,
+            );
+            view.source_stale_warning = self.flow_stale_warning(&view);
+            if let Some(reason) = snapshot_skip {
+                view.upgrade_hint = Some(format!("本次未复用预构快照(已按请求口径构建):{reason}"));
+            }
+            return view;
+        }
+        let mut view = business_flow_view(&self.graph, Some(&entry.to_string()), options);
+        view.source_stale_warning = self.flow_stale_warning(&view);
+        if mode == SnapshotMode::Cached {
+            view.upgrade_hint = Some(
+                "没有该入口的预构快照;生成 `.karta/flow-snapshots.json` 或注入 CFG 降级器后可升级"
+                    .into(),
+            );
+        } else if let Some(reason) = snapshot_skip {
+            // 降级视图同样要说清「为什么没用快照」,否则用户会以为快照丢了。
+            view.upgrade_hint = Some(format!(
+                "本次未复用预构快照(已按请求口径构建);注入 CFG 降级器可升级为 full_icfg:{reason}"
+            ));
+        }
+        view
+    }
+
+    /// 依据 manifest 内容戳判断 ICFG 涉及的源文件是否在索引后被改动。
+    ///
+    /// 「源文件改动」这条路绝不静默:命中时把文件样本写进 `source_stale_warning`,
+    /// 让 agent 知道当前分支可能已经不是磁盘上的代码。
+    fn flow_stale_warning(&self, view: &BusinessFlowView) -> Option<String> {
+        flow_source_stale_warning(&self.manifest, &self.source_reader, view)
+    }
+
+    /// `POST /api/view/flow/batch-snapshots`:一次为多个入口生成预构快照包。
+    fn flow_batch_snapshots(&self, body: &str) -> Result<ApiResponse, ApiError> {
+        let request: Value = serde_json::from_str(body)
+            .map_err(|error| ApiError::new(400, format!("请求体不是合法 JSON: {error}")))?;
+        let entries = match request.get("entries") {
+            Some(Value::Array(values)) => values,
+            Some(_) => return Err(ApiError::new(400, "entries 必须是字符串数组")),
+            None => return Err(ApiError::new(400, "缺少参数 entries")),
+        };
+        if entries.is_empty() {
+            return Err(ApiError::new(400, "entries 不能为空"));
+        }
+        if entries.len() > MAX_BATCH_SNAPSHOT_ENTRIES {
+            return Err(ApiError::new(
+                400,
+                format!("entries 最多 {MAX_BATCH_SNAPSHOT_ENTRIES} 个"),
+            ));
+        }
+        // 快照一律按「生成口径」构建:命中缓存的判定(docs 见 `snapshot_options_compatible`)也以它为准。
+        let options = snapshot_generation_options();
+        let expanded = BTreeSet::new();
+        let mut bundle = FlowSnapshotBundle::default();
+        for value in entries {
+            let token = value
+                .as_str()
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .ok_or_else(|| ApiError::new(400, "entries 元素必须是非空字符串"))?;
+            let id = self.resolve_entry(token)?;
+            // 批量生成快照时强制现场构建(不把已有快照再抄一遍);没有降级器则降级。
+            let view = self.build_flow_view(Some(&id), &options, &expanded, SnapshotMode::Full);
+            bundle.views.insert(id, view);
+        }
+        Ok(ApiResponse::json(200, bundle))
     }
 
     fn source(&self, query: &Query) -> Result<ApiResponse, ApiError> {
@@ -1893,8 +2145,24 @@ include_globs = ["crates/b/**"]
         );
         assert_eq!(flow_status, 200);
         assert_eq!(flow["entry"]["label"], "main");
-        assert_eq!(flow["steps"][0]["line"], 2);
-        assert_eq!(flow["steps"][0]["cross_lane"], true);
+        // 没注入 CFG 降级器时必须是显式降级,并给出升级提示。
+        assert_eq!(flow["analysis_mode"], "degraded_summary_only");
+        assert!(flow["upgrade_hint"].is_string(), "{flow}");
+        assert!(
+            flow["icfg_nodes"]
+                .as_array()
+                .is_some_and(|nodes| nodes.iter().any(|node| {
+                    node["fn_id"] == "crates/b/src/lib.rs::run" || node["label"] == "run"
+                })),
+            "降级视图仍然要投影跨过程调用节点: {flow}"
+        );
+        assert!(
+            flow["icfg_edges"]
+                .as_array()
+                .is_some_and(|edges| !edges.is_empty()),
+            "降级视图要有可核实的 call 边: {flow}"
+        );
+        assert_eq!(flow["source_stale_warning"], Value::Null);
 
         let (tail_status, tail) = request(
             address,
@@ -2875,6 +3143,555 @@ reason = "a 不得依赖别人"
         if linked.is_ok() {
             let (status, _) = request(address, "GET", "/api/source?file=crates/a/src/link.rs", "");
             assert_eq!(status, 403);
+        }
+    }
+
+    /// 业务流夹具:HTTP 端点 → 处理函数 → 存取函数,外加一条事件通道。
+    ///
+    /// 清单里故意给 `handler.rs` 写错内容戳,用来验证 `source_stale_warning`。
+    fn flow_fixture_parts() -> (TempDir, Graph, IndexManifest) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("crates/api/src")).unwrap();
+        let handler_file = "crates/api/src/handler.rs";
+        let store_file = "crates/api/src/store.rs";
+        let handler_source = "pub fn handle() {\n    load();\n}\n";
+        let store_source = "pub fn load() {}\n";
+        fs::write(dir.path().join(handler_file), handler_source).unwrap();
+        fs::write(dir.path().join(store_file), store_source).unwrap();
+
+        let mut graph = Graph::new();
+        graph.add_node(Node::file_with_meta(handler_file, 3, Some("rust")));
+        graph.add_node(Node::file_with_meta(store_file, 1, Some("rust")));
+        for (id, label, kind, file, line) in [
+            (
+                "endpoint:http:GET:/api/orders",
+                "/api/orders",
+                NodeKind::ApiEndpoint,
+                handler_file,
+                1,
+            ),
+            (
+                "event:kafka:order.created",
+                "kafka:order.created",
+                NodeKind::EventChannel,
+                handler_file,
+                1,
+            ),
+            (
+                "crates/api/src/handler.rs::handle",
+                "handle",
+                NodeKind::Function,
+                handler_file,
+                1,
+            ),
+            (
+                "crates/api/src/store.rs::load",
+                "load",
+                NodeKind::Function,
+                store_file,
+                1,
+            ),
+            (
+                "crates/api/src/handler.rs::Order",
+                "Order",
+                NodeKind::Struct,
+                handler_file,
+                1,
+            ),
+        ] {
+            graph.add_node(Node {
+                id: id.into(),
+                label: label.into(),
+                kind,
+                file: file.into(),
+                line,
+                end_line: line + 1,
+                signature: Some(format!("fn {label}()")),
+                language: Some("rust".into()),
+            });
+        }
+        for (src, dst, relation, file, line) in [
+            (
+                "endpoint:http:GET:/api/orders",
+                "crates/api/src/handler.rs::handle",
+                Relation::HandledBy,
+                handler_file,
+                1,
+            ),
+            (
+                "event:kafka:order.created",
+                "crates/api/src/handler.rs::handle",
+                Relation::SubscribesEvent,
+                handler_file,
+                2,
+            ),
+            (
+                "crates/api/src/handler.rs::handle",
+                "crates/api/src/store.rs::load",
+                Relation::Calls,
+                handler_file,
+                2,
+            ),
+        ] {
+            graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
+                src: src.into(),
+                dst: dst.into(),
+                relation,
+                confidence: Confidence::Extracted,
+                file: Some(file.into()),
+                line,
+            });
+        }
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let mut manifest = IndexManifest::new(&root, "rust");
+        manifest.files.insert(
+            handler_file.into(),
+            karta_core::FileStamp {
+                size: handler_source.len() as u64,
+                mtime_ms: 1,
+                // 故意写错:磁盘内容戳一定与它不同。
+                hash: "0000000000000000".into(),
+                lines: 3,
+            },
+        );
+        manifest.files.insert(
+            store_file.into(),
+            karta_core::FileStamp {
+                size: store_source.len() as u64,
+                mtime_ms: 1,
+                hash: crate::fnv1a64_hex(store_source.as_bytes()),
+                lines: 1,
+            },
+        );
+        (dir, graph, manifest)
+    }
+
+    fn flow_fixture() -> (TempDir, Bridge) {
+        let (dir, graph, manifest) = flow_fixture_parts();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let graph_file = GraphFile::from_parts(&graph, &display_path(&root), Vec::new());
+        let bridge = Bridge::from_parts(graph_file, manifest, None).unwrap();
+        (dir, bridge)
+    }
+
+    #[test]
+    fn flow_api_serves_endpoint_event_and_function_entries() {
+        let (_dir, bridge) = flow_fixture();
+        let server = bridge.spawn(0).unwrap();
+        let address = server.local_addr();
+
+        for (path, expected_entry) in [
+            (
+                "/api/view/flow?entry=endpoint:http:GET:/api/orders",
+                "endpoint:http:GET:/api/orders",
+            ),
+            (
+                "/api/view/flow?event=event:kafka:order.created",
+                "event:kafka:order.created",
+            ),
+            (
+                "/api/view/flow?function=crates/api/src/handler.rs::handle",
+                "crates/api/src/handler.rs::handle",
+            ),
+        ] {
+            let (status, view) = request(address, "GET", path, "");
+            assert_eq!(status, 200, "{path}: {view}");
+            assert_eq!(view["entry"]["id"], expected_entry, "{path}");
+            assert_eq!(view["analysis_mode"], "degraded_summary_only");
+            assert!(
+                view["icfg_nodes"]
+                    .as_array()
+                    .is_some_and(|nodes| nodes.iter().any(|node| {
+                        node["label"] == "load"
+                            || node["fn_id"] == "crates/api/src/handler.rs::handle"
+                    })),
+                "{path} 应投影处理链: {view}"
+            );
+            assert_eq!(view["truncated"], false);
+            assert!(view["outcomes"].is_array());
+            assert!(view["sequence_events"].is_array());
+            assert!(view["side_effect_slice"]["nodes"].is_array());
+            // 清单里 handler.rs 的内容戳与磁盘不同:必须显式提示过期。
+            assert!(
+                view["source_stale_warning"]
+                    .as_str()
+                    .is_some_and(|warning| warning.contains("handler.rs")),
+                "{path} 缺少源码过期提示: {view}"
+            );
+        }
+
+        // 结构体不是业务入口:明确 400,而不是空视图。
+        let (status, invalid) = request(address, "GET", "/api/view/flow?entry=Order", "");
+        assert_eq!(status, 400, "{invalid}");
+        assert!(
+            invalid["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("HTTP/RPC/MCP")),
+            "{invalid}"
+        );
+
+        // 未知 snapshot_mode:400,不静默按 auto 处理。
+        let (status, invalid) = request(
+            address,
+            "GET",
+            "/api/view/flow?entry=crates/api/src/handler.rs::handle&snapshot_mode=bogus",
+            "",
+        );
+        assert_eq!(status, 400);
+        assert!(
+            invalid["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("snapshot_mode")),
+            "{invalid}"
+        );
+
+        // 未知入口:400 并说清是哪个 token。
+        let (status, invalid) = request(address, "GET", "/api/view/flow?entry=ghost_entry", "");
+        assert_eq!(status, 400, "{invalid}");
+    }
+
+    /// 把一份「只有一棵快照节点的视图」写进 `<root>/.karta/flow-snapshots.json`。
+    ///
+    /// 快照节点的 `file` 固定指向 `crates/api/src/handler.rs`,这样清单内容戳写错时
+    /// `source_stale_warning`(以及 `auto` 的 stale 判定)都会命中。
+    fn write_flow_snapshot(dir: &TempDir, entry: &str) {
+        let mut bundle = FlowSnapshotBundle::default();
+        let mut view = BusinessFlowView {
+            analysis_mode: AnalysisMode::FullIcfg,
+            entry: Some(karta_core::EntryCandidate {
+                id: entry.into(),
+                label: "/api/orders".into(),
+                kind: NodeKind::ApiEndpoint,
+                entry_kind: karta_core::EntryKind::HttpEndpoint,
+                file: "crates/api/src/handler.rs".into(),
+                line: 1,
+                group: "crates".into(),
+                signature: None,
+                reachable_groups: 1,
+                out_degree: 1,
+            }),
+            ..BusinessFlowView::default()
+        };
+        view.icfg_nodes.push(karta_core::IcfgNode {
+            id: "snapshot::entry".into(),
+            label: "snapshot entry".into(),
+            file: "crates/api/src/handler.rs".into(),
+            line: 1,
+            ..karta_core::IcfgNode::default()
+        });
+        view.decision_tree.push(karta_core::DecisionTreeNode {
+            id: "snapshot::entry".into(),
+            label: "snapshot entry".into(),
+            ..karta_core::DecisionTreeNode::default()
+        });
+        bundle.views.insert(entry.into(), view);
+        fs::create_dir_all(dir.path().join(".karta")).unwrap();
+        fs::write(
+            dir.path().join(".karta").join(crate::FLOW_SNAPSHOT_FILE),
+            serde_json::to_vec(&bundle).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// 用同一份图重新构造 Bridge:快照文件只在这个时刻被装载。
+    fn flow_snapshot_bridge(dir: &TempDir, graph: &Graph, manifest: IndexManifest) -> Bridge {
+        let root = fs::canonicalize(dir.path()).unwrap();
+        Bridge::from_parts(
+            GraphFile::from_parts(graph, &display_path(&root), Vec::new()),
+            manifest,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn snapshot_compatibility_tracks_every_request_option() {
+        let compatible = |query: &str| {
+            let parsed = Query::parse(query).unwrap();
+            snapshot_options_compatible(&flow_options(&parsed).unwrap(), &expanded_fn_ids(&parsed))
+        };
+        // 缺省 / 显式写回默认值:与快照生成口径一致,可以复用快照。
+        assert!(compatible(""));
+        assert!(compatible(
+            "max_depth=6&max_steps=120&max_nodes=180&max_visited=5000&include_callers=true&hide_tests=true&granularity=group&collapse_fanout_over=25"
+        ));
+        // 前端默认请求(`api/params.ts` 的 `flowParams`)逐字照抄:必须命中快照。
+        // `relations=calls`/`extracted_only=false` 不参与判定——ICFG 投影不读这些过滤位。
+        assert!(compatible(
+            "hide_tests=true&extracted_only=false&relations=calls&max_depth=6&max_nodes=180&include_callers=true&show_pure=false"
+        ));
+        // 真正会改变快照内容的参数:偏离默认就判为不兼容,改走现场构建。
+        for query in [
+            "max_depth=5",
+            "max_steps=60",
+            "max_nodes=100",
+            "max_visited=4000",
+            "include_callers=false",
+            "hide_tests=false",
+            "granularity=file",
+            "collapse_same_lane=1",
+            "collapse_fanout_over=5",
+            "expanded=crates/api/src/handler.rs::handle",
+        ] {
+            assert!(!compatible(query), "{query} 必须判为与快照口径不兼容");
+        }
+    }
+
+    #[test]
+    fn flow_api_serves_cached_snapshot_from_workspace_file() {
+        let (dir, graph, _manifest) = flow_fixture_parts();
+        let entry = "endpoint:http:GET:/api/orders";
+        write_flow_snapshot(&dir, entry);
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let bridge = flow_snapshot_bridge(&dir, &graph, IndexManifest::new(&root, "rust"));
+        assert_eq!(bridge.flow_snapshot_count(), 1);
+        let server = bridge.spawn(0).unwrap();
+        let address = server.local_addr();
+        let (status, view) = request(
+            address,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/orders",
+            "",
+        );
+        assert_eq!(status, 200, "{view}");
+        assert_eq!(view["analysis_mode"], "cached_snapshot");
+        assert_eq!(view["icfg_nodes"][0]["id"], "snapshot::entry");
+        assert_eq!(view["decision_tree"][0]["id"], "snapshot::entry");
+        // 显式要求现场 ICFG 但宿主没注入降级器:退回降级,不假装有快照。
+        let (status, live) = request(
+            address,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/orders&snapshot_mode=full",
+            "",
+        );
+        assert_eq!(status, 200);
+        assert_eq!(live["analysis_mode"], "degraded_summary_only");
+    }
+
+    #[test]
+    fn flow_auto_snapshot_yields_to_request_options() {
+        let (dir, graph, _manifest) = flow_fixture_parts();
+        let entry = "endpoint:http:GET:/api/orders";
+        write_flow_snapshot(&dir, entry);
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let bridge = flow_snapshot_bridge(&dir, &graph, IndexManifest::new(&root, "rust"));
+        let server = bridge.spawn(0).unwrap();
+        let address = server.local_addr();
+        let base = "/api/view/flow?entry=endpoint:http:GET:/api/orders";
+
+        // 缺省口径:命中快照。
+        let (status, view) = request(address, "GET", base, "");
+        assert_eq!(status, 200, "{view}");
+        assert_eq!(view["analysis_mode"], "cached_snapshot");
+
+        // 前端默认请求(`api/params.ts::flowParams` 的完整查询串):同样命中快照。
+        // 这条断言守住 P1-HOST-1 的另一半——收紧缓存条件不能把 UI 的常规路径打死。
+        let ui = "hide_tests=true&extracted_only=false&relations=calls&max_depth=6&max_nodes=180&include_callers=true&show_pure=false";
+        let (status, from_ui) = request(address, "GET", &format!("{base}&{ui}"), "");
+        assert_eq!(status, 200, "{from_ui}");
+        assert_eq!(
+            from_ui["analysis_mode"], "cached_snapshot",
+            "前端默认口径必须继续命中快照: {from_ui}"
+        );
+
+        // 用户传入任何预算/过滤/展开参数:快照不得再屏蔽它们,必须现场构建并说明原因。
+        for drift in [
+            "max_depth=3",
+            "max_steps=20",
+            "max_nodes=40",
+            "max_visited=1000",
+            "include_callers=false",
+            "hide_tests=false",
+            "expanded=crates/api/src/handler.rs::handle",
+        ] {
+            let (status, view) = request(address, "GET", &format!("{base}&{drift}"), "");
+            assert_eq!(status, 200, "{drift}: {view}");
+            assert_ne!(
+                view["analysis_mode"], "cached_snapshot",
+                "{drift} 被预构快照屏蔽了: {view}"
+            );
+            assert!(
+                !view["icfg_nodes"]
+                    .as_array()
+                    .is_some_and(|nodes| nodes.iter().any(|node| node["id"] == "snapshot::entry")),
+                "{drift} 仍是快照内容: {view}"
+            );
+            assert!(
+                view["upgrade_hint"]
+                    .as_str()
+                    .is_some_and(|hint| hint.contains("未复用预构快照")),
+                "{drift} 缺少跳过快照的原因: {view}"
+            );
+        }
+
+        // 显式 `cached` 是用户点名要预构快照:仍交付快照,但把参数偏差写进提示。
+        let (status, explicit) = request(
+            address,
+            "GET",
+            &format!("{base}&snapshot_mode=cached&max_nodes=40"),
+            "",
+        );
+        assert_eq!(status, 200, "{explicit}");
+        assert_eq!(explicit["analysis_mode"], "cached_snapshot");
+        assert!(
+            explicit["upgrade_hint"].as_str().is_some_and(
+                |hint| hint.contains("请求参数") && hint.contains("snapshot_mode=full")
+            ),
+            "{explicit}"
+        );
+    }
+
+    #[test]
+    fn flow_auto_skips_stale_snapshot_but_explicit_cached_keeps_it() {
+        let (dir, graph, manifest) = flow_fixture_parts();
+        let entry = "endpoint:http:GET:/api/orders";
+        write_flow_snapshot(&dir, entry);
+        // 夹具里的 `handler.rs` 内容戳故意写错 → 快照涉及的文件已 stale。
+        let bridge = flow_snapshot_bridge(&dir, &graph, manifest);
+        assert_eq!(bridge.flow_snapshot_count(), 1);
+        let server = bridge.spawn(0).unwrap();
+        let address = server.local_addr();
+        let base = "/api/view/flow?entry=endpoint:http:GET:/api/orders";
+
+        // `auto`:源码已改动,不能拿索引时的快照冒充磁盘现状。
+        let (status, view) = request(address, "GET", base, "");
+        assert_eq!(status, 200, "{view}");
+        assert_ne!(view["analysis_mode"], "cached_snapshot", "{view}");
+        assert!(
+            view["source_stale_warning"]
+                .as_str()
+                .is_some_and(|warning| warning.contains("handler.rs")),
+            "{view}"
+        );
+        assert!(
+            view["upgrade_hint"].as_str().is_some_and(
+                |hint| hint.contains("未复用预构快照") && hint.contains("索引后已改动")
+            ),
+            "{view}"
+        );
+
+        // 显式 `cached`:仍给快照(用户知情的降级),但过期与偏差都要留在响应里。
+        let (status, explicit) =
+            request(address, "GET", &format!("{base}&snapshot_mode=cached"), "");
+        assert_eq!(status, 200, "{explicit}");
+        assert_eq!(explicit["analysis_mode"], "cached_snapshot");
+        assert!(
+            explicit["source_stale_warning"]
+                .as_str()
+                .is_some_and(|warning| warning.contains("handler.rs")),
+            "{explicit}"
+        );
+        assert!(
+            explicit["upgrade_hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("索引后已改动")),
+            "{explicit}"
+        );
+    }
+
+    #[test]
+    fn batch_flow_snapshots_builds_bundle_and_caps_entries() {
+        let (_dir, bridge) = flow_fixture();
+        let server = bridge.spawn(0).unwrap();
+        let address = server.local_addr();
+        let (status, bundle) = request(
+            address,
+            "POST",
+            "/api/view/flow/batch-snapshots",
+            "{\"entries\":[\"endpoint:http:GET:/api/orders\",\"event:kafka:order.created\"]}",
+        );
+        assert_eq!(status, 200, "{bundle}");
+        assert_eq!(bundle["schema"], 1);
+        assert_eq!(
+            bundle["views"]["endpoint:http:GET:/api/orders"]["entry"]["id"],
+            "endpoint:http:GET:/api/orders"
+        );
+        assert_eq!(
+            bundle["views"]["event:kafka:order.created"]["entry"]["kind"],
+            "event_channel"
+        );
+
+        let too_many: Vec<String> = (0..65).map(|index| format!("entry_{index}")).collect();
+        let body = serde_json::json!({"entries": too_many}).to_string();
+        let (status, invalid) = request(address, "POST", "/api/view/flow/batch-snapshots", &body);
+        assert_eq!(status, 400);
+        assert!(
+            invalid["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("64")),
+            "{invalid}"
+        );
+
+        let (status, _) = request(
+            address,
+            "POST",
+            "/api/view/flow/batch-snapshots",
+            "{\"entries\":[]}",
+        );
+        assert_eq!(status, 400);
+        let (status, _) = request(
+            address,
+            "POST",
+            "/api/view/flow/batch-snapshots",
+            "{\"entries\":\"endpoint:http:GET:/api/orders\"}",
+        );
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn workspace_source_reader_rejects_escape_and_oversize() {
+        use karta_core::SourceReader;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let source = "pub fn run() {}\n";
+        fs::write(dir.path().join("src/a.rs"), source).unwrap();
+        let reader = crate::WorkspaceSourceReader::with_defaults(dir.path());
+        let slice = reader
+            .read_source("src/a.rs")
+            .expect("工作区内文件可读")
+            .expect("文件存在");
+        assert_eq!(slice.path, "src/a.rs");
+        assert_eq!(slice.hash, crate::fnv1a64_hex(source.as_bytes()));
+        assert_eq!(slice.language, karta_core::Language::Rust);
+        assert_eq!(slice.source, source);
+        assert_eq!(
+            reader.digest("src/a.rs").as_deref(),
+            Some(slice.hash.as_str())
+        );
+
+        for escape in [
+            "../outside.rs",
+            "src/../../outside.rs",
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "",
+        ] {
+            assert!(reader.read_source(escape).is_err(), "{escape} 必须被拒绝");
+        }
+        // 缺失文件是"没有源码",不是逃逸错误。
+        assert!(matches!(reader.read_source("src/missing.rs"), Ok(None)));
+
+        // 单个文件超过上限:跳过,绝不读完再解析。
+        let tight = crate::WorkspaceSourceReader::new(dir.path(), 4);
+        assert!(matches!(tight.read_source("src/a.rs"), Ok(None)));
+
+        // 符号链接指向工作区外:必须报错(Windows 无权限创建时跳过)。
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.rs");
+        fs::write(&outside_file, "fn secret() {}\n").unwrap();
+        let link = dir.path().join("src/link.rs");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside_file, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&outside_file, &link);
+        if linked.is_ok() {
+            assert!(
+                reader.read_source("src/link.rs").is_err(),
+                "符号链接逃逸必须被拒绝"
+            );
         }
     }
 }

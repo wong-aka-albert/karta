@@ -607,46 +607,75 @@ src — 5 files, 30 symbols
 
 ### 4.13 `entry_flow`
 
-按真实 `calls` 边恢复入口执行顺序。顺序是**源码调用行顺序 DFS**（多调用点按行、目标与位置稳定排序），
-不是拓扑层。入口先经与 `trace_path` 相同的 `resolve_target` 消歧；类型不能作为入口。
+展开业务入口的请求生命周期，返回与 Web 工作台同源的 `BusinessFlowView` 投影。
+入口先经与 `trace_path` 相同的 `resolve_target` 消歧，可以是 HTTP/RPC/MCP 端点、
+事件通道或函数/方法；类型（struct/enum 等）不能作为入口。
 
-无 `entry` 时不随机选根，只返回最多 15 个候选：
+无 `entry` 时不随机选根，按 `EntryKind` 置顶（HTTP → RPC → MCP → 事件通道 → 处理器 →
+`main` → 公共入口）返回最多 15 个候选：
 
 ```json
 {
+  "analysis_mode": "degraded_summary_only",
   "candidates": [{
-    "id": "src/main.rs::main", "label": "main", "kind": "function",
-    "entry_kind": "binary_main", "file": "src/main.rs", "line": 1,
-    "group": "src", "reachable_groups": 3, "out_degree": 4
+    "id": "endpoint:http:GET:/api/orders", "label": "/api/orders", "kind": "api_endpoint",
+    "entry_kind": "http_endpoint", "file": "crates/api/src/routes.rs", "line": 3,
+    "group": "crates/api", "reachable_groups": 3, "out_degree": 1
   }],
-  "hints": ["传入 candidates[].id 作为 entry 可展开执行流；也可用任意函数/方法 ID。"]
+  "hints": ["传入 candidates[].id 作为 entry 可展开业务流；HTTP/RPC/MCP 端点与事件通道按 EntryKind 置顶。"]
 }
 ```
 
-指定入口：
+指定入口、默认 `mode=decision_tree`（低 Token：缩进决策树 + 紧凑终态矩阵）：
 
 ```json
 {
-  "entry": { "id": "src/main.rs::main", "label": "main", "file": "src/main.rs", "line": 1 },
-  "lanes": [{ "id": "lane:group:src", "label": "src", "path": "src", "file_count": 2, "step_count": 1 }],
-  "steps": [{
-    "i": 1, "depth": 1, "src": "src/main.rs::main", "dst": "src/run.rs::run",
-    "kind": "call", "conf": "EXTRACTED", "file": "src/main.rs", "line": 3
+  "analysis_mode": "full_icfg",
+  "entry": { "id": "endpoint:http:GET:/api/orders", "label": "/api/orders",
+             "kind": "api_endpoint", "entry_kind": "http_endpoint",
+             "file": "crates/api/src/routes.rs", "line": 3 },
+  "decision_tree": "GET /api/orders\n  handle [/api/orders]\n    load\n    200 OK\n",
+  "outcome_matrix": [{
+    "status": 404, "label": "404 Not Found", "early_exit": true,
+    "guards": "order.is_none()", "reads": ["orders"], "writes": [],
+    "effects": ["db_read:orders:committed"],
+    "anchor": { "node_id": "crates/api/src/handler.rs::handle#2", "label": "order.is_none()", "hops": 1 }
   }],
-  "utility_stops": [{ "id": "src/log.rs::log", "label": "log", "file": "src/log.rs", "line": 9 }],
   "truncated": false,
   "truncate_reason": null,
+  "upgrade_hint": null,
+  "source_stale_warning": null,
   "hints": []
 }
 ```
 
-- 参数：`lane_granularity=group|file`（默认 `group`）、`max_depth=4`（1–8）、
-  `max_steps=60`（10–200）、`hide_tests=true`、`collapse_same_lane=false`、
-  `collapse_fanout_over=25`（0 关闭公共工具停展）。MCP 固定 `max_nodes=80`、`max_visited=5000`；
-- `steps.i` 从 1 连续编号；`kind` 为 `call/back_edge/revisit`。环回由活动栈判断，重复展开由全局
-  expanded 集判断；`utility_stops` 是达到高入度阈值的停展节点；
+- 参数：`mode=decision_tree`（默认）`|outcome_matrix`（只给终态矩阵）`|side_effects`
+  （只给副作用切片）`|full_json`（完整 `BusinessFlowView`）；`entry` 可选；
+  `include_callers=true`（端点入口串联前端 `calls_endpoint` 发起函数）；
+  `expanded=["<fn ID>"]` 强制展开默认折叠的纯工具函数；`lane_granularity=group|file`、
+  `max_depth=4`（1–8）、`max_steps=60`（10–200）、`hide_tests=true`、
+  `collapse_same_lane=false`、`collapse_fanout_over=25`。MCP 固定 `max_nodes=80`、`max_visited=5000`；
+- `decision_tree` 字段是**缩进文本**（`[guard]` 标守卫、`→ 状态码` 标早退、`↩ 节点` 标汇合），
+  不含坐标与完整节点 JSON；`outcome_matrix` 每行最多 6 个守卫项/读写/副作用，
+  完整数据只在 `mode=full_json` 返回；
+- `analysis_mode`：`full_icfg`（宿主注入了 CFG 降级器且源码可读）、`cached_snapshot`
+  （命中 `karta index --flow-snapshots` 的预构快照）、`degraded_summary_only`（无 CFG/快照，
+  仅管道 + 副作用摘要；`upgrade_hint` 说明如何升级）；
+- `source_stale_warning` 非空表示 ICFG 涉及的源文件在索引后被改动（与清单内容戳不一致），
+  结论可能已过期，需重跑 `karta index`；
+- `full_json` 的 `FlowEffect` 以 `status`/`consistency_risk` 表示提交、回滚与不可逆风险；
+  声明式事务可携带 `rollback_for`/`no_rollback_for`/`checked_exception_commits`/
+  `auto_commit_on_return`，节点可携带 `exception_type`。ICFG 节点与每条 Outcome 路径使用同一套
+  事务栈语义逐路径重放：`REQUIRES_NEW` 在内层出口独立结算，`NOT_SUPPORTED` 挂起外层，
+  活动性只看最近的非挂起帧；无活动事务时 `SUPPORTS` 按非事务运行，有活动事务时 `NESTED`
+  使用保存点。加入式事务传播 rollback-only，`NEVER`/`MANDATORY` 违例进入告警；兄弟分支不共享事务栈。
+  同一函数内进入 catch/finally 不视为离开事务作用域，只有真实跨函数返回或路径终态才结算；
+  finally 前的早退不能直接接回调用方。多态调用的 `callsite → gateway` 是普通 `Next`，只有
+  `gateway → callee` 是 `Call`，避免双压调用栈。预算边界只报告截断并保留副作用切片，
+  不作为 HTTP 200 终态；即使网关恰好占满预算，也必须保留真实入口或回退为明确摘要。
 - 截断时 `truncate_reason` 为 `max_depth/max_steps/max_nodes/max_visited`；不返回整图；
-- `content[0].text` 为单行紧凑 JSON。本工具不增加 MCP Apps `structuredContent`。
+- `content[0].text` 为单行紧凑 JSON（决策树文本在 JSON 字符串里，实际不含换行符）。
+  本工具不增加 MCP Apps `structuredContent`。
 
 ### 4.14 `domain_model`
 

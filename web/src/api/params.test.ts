@@ -75,7 +75,7 @@ describe("DataClient 参数投影", () => {
     expect(butterflyParams(recipe).type_only).toBe(true);
   });
 
-  it("执行流和领域视图保留独立默认值与全部预算", () => {
+  it("业务流程参数保留独立默认值：ICFG 预算 + 串联前端 + 纯工具开关", () => {
     const recipe = defaultRecipe();
     recipe.focus = "src/lib.rs::main";
     expect(flowParams(recipe)).toEqual({
@@ -83,14 +83,27 @@ describe("DataClient 参数投影", () => {
       extracted_only: false,
       relations: ["calls"],
       entry: "src/lib.rs::main",
-      granularity: "group",
-      max_depth: 5,
-      max_steps: 120,
-      max_nodes: 80,
-      max_visited: 5_000,
-      collapse_same_lane: false,
-      collapse_fanout_over: 25,
+      max_depth: 6,
+      max_nodes: 180,
+      include_callers: true,
+      show_pure: false,
     });
+    recipe.flowDepth = 3;
+    recipe.flowNodes = 42;
+    recipe.flowIncludeCallers = false;
+    recipe.flowShowPure = true;
+    recipe.flowHideTests = false;
+    expect(flowParams(recipe)).toMatchObject({
+      hide_tests: false,
+      max_depth: 3,
+      max_nodes: 42,
+      include_callers: false,
+      show_pure: true,
+    });
+    // 入口可以是端点（HTTP/RPC/MCP）或事件通道，参数层不做任何种类假设。
+    recipe.focus = "endpoint:http:GET:/api/users/{param}";
+    expect(flowParams(recipe).entry).toBe("endpoint:http:GET:/api/users/{param}");
+    expect(flowParams(recipe).relations).toEqual(["calls"]);
     expect(domainParams(recipe)).toEqual({
       hide_tests: true,
       extracted_only: false,

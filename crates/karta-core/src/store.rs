@@ -71,6 +71,9 @@ pub struct GraphFile {
     /// 可选 Git 共变快照；旧图或 `--no-git` 构建保持缺省，不改变 schema 版本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cochange: Option<CochangeSnapshot>,
+    /// 可选流程事实、请求管道与紧凑副作用摘要；不改变 schema 版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_index: Option<crate::effects::FlowIndex>,
     /// 解析器留下的**全部**引用(链接阶段的输入,增量重建要用)。
     ///
     /// 它**不是**盲区报告:里面的绝大部分已经被链接成边了。要表示"没连上的引用"
@@ -109,6 +112,7 @@ impl GraphFile {
             edges,
             hierarchy: graph.hierarchy().to_vec(),
             cochange: graph.cochange.clone(),
+            flow_index: graph.flow_index.clone(),
             unresolved,
             dropped: Vec::new(),
             warnings: Vec::new(),
@@ -150,6 +154,7 @@ impl GraphFile {
         }
         graph.set_hierarchy(self.hierarchy.clone());
         graph.set_cochange(self.cochange.clone());
+        graph.set_flow_index(self.flow_index.clone());
         Ok(graph)
     }
 
@@ -291,6 +296,7 @@ impl GraphFile {
             edges,
             hierarchy: Vec::new(),
             cochange: None,
+            flow_index: None,
             unresolved: Vec::new(),
             dropped: Vec::new(),
             warnings,

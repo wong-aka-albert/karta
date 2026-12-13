@@ -14,6 +14,7 @@ mod arch_baseline;
 mod arch_sarif;
 #[cfg(feature = "fs")]
 pub(crate) mod arch_toml;
+mod business_flow;
 mod butterfly;
 mod cluster;
 mod contracts;
@@ -25,6 +26,7 @@ mod dsm;
 mod events;
 pub mod file_graph;
 mod flow;
+pub mod outcome;
 mod overlay;
 mod reflexion;
 mod topology;
@@ -48,6 +50,10 @@ pub use arch_baseline::{
 pub use arch_baseline::{load_arch_baseline, save_arch_baseline_atomic};
 pub use arch_sarif::{
     RULE_ALLOWLIST, RULE_BASELINE, RULE_FORBID, reflexion_to_sarif, stable_fingerprint,
+};
+pub use business_flow::{
+    BusinessFlowView, DecisionTreeNode, FlowPhase, FlowSnapshotBundle, SequenceEvent,
+    business_flow_view, business_flow_view_from_icfg, decision_tree_text, is_business_entry_kind,
 };
 pub use butterfly::{ButterflyOptions, ButterflyView, butterfly_view};
 pub use cluster::{
@@ -95,8 +101,12 @@ pub use events::{
 };
 pub use file_graph::{EdgeId, FileEdgeBucket, FileGraph, FileId};
 pub use flow::{
-    EntryCandidate, EntryFlowView, EntryKind, FlowEdgeKind, FlowLane, FlowLaneGranularity,
-    FlowNode, FlowOptions, FlowStep, discover_entry_points, entry_flow_view,
+    EntryCandidate, EntryFlowView, FlowEdgeKind, FlowLane, FlowLaneGranularity, FlowNode,
+    FlowOptions, FlowStep, discover_entry_points, entry_flow_view,
+};
+pub use outcome::{
+    EarlyExitAnchor, OutcomeProjection, OutcomeRow, SideEffectSlice, outcome_projection,
+    simplify_dnf,
 };
 pub use overlay::{
     AuditOverlay, AuditSymbol, ImpactNode, ImpactOverlay, audit_overlay, impact_overlay,

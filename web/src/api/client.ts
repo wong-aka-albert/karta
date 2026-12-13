@@ -6,6 +6,7 @@ import type {
   ApplyArchResult,
   ArchitectureView,
   AuditOverlay,
+  BusinessFlowView,
   ButterflyParams,
   ButterflyView,
   ClientCapabilities,
@@ -27,12 +28,12 @@ import type {
   DsmParams,
   DsmSequencing,
   DsmView,
-  EntryFlowView,
   EventBroker,
   EventChannelHealth,
   EventsParams,
   EventsView,
   FlowParams,
+  FlowSnapshotBundle,
   GitDiff,
   HierarchyTreeMode,
   ImpactOverlay,
@@ -51,7 +52,7 @@ import type {
 } from "./types";
 import { RemoteSource, normalizeSourceTemplate, unavailableSource } from "./remoteSource";
 import { GraphWorkerClient, type GraphWorkerRuntime } from "./graphWorkerClient";
-import type { GraphProjection } from "./graphProtocol";
+import type { FlowSnapshotLoadStatus, GraphProjection } from "./graphProtocol";
 import {
   defaultDiscovery,
   parseArchSpec,
@@ -255,6 +256,28 @@ export function reflexionQuery(params: ReflexionParams): Record<string, QueryVal
   };
 }
 
+/**
+ * 业务流程参数（WASM 侧 `flow(entry, options_json)` 的 options）。
+ *
+ * 字段逐项对齐 core `FlowOptions` 里前端真正要传的部分：
+ * `{ filters, max_depth, max_nodes, include_callers }`。
+ * `show_pure` **不进网络**：Rust `FlowOptions` 没有这个字段，它是纯前端口径
+ * （是否保留 `folded_pure` 节点），由 `visibleFlowSlice` 在画布层执行。
+ */
+export function flowOptions(params: FlowParams): {
+  filters: ViewFilters;
+  max_depth: number;
+  max_nodes: number;
+  include_callers: boolean;
+} {
+  return {
+    filters: filtersOf(params),
+    max_depth: params.max_depth,
+    max_nodes: params.max_nodes,
+    include_callers: params.include_callers,
+  };
+}
+
 /** WASM 侧口径：`ArchSpec` 由宿主/前端提供，WASM 不带 TOML 解析。 */
 export function reflexionOptions(params: ReflexionParams): {
   filters: ViewFilters;
@@ -399,8 +422,17 @@ export class HttpBridgeClient implements DataClient {
     );
   }
 
-  flow(params: FlowParams): Promise<EntryFlowView> {
+  flow(params: FlowParams): Promise<BusinessFlowView> {
     return this.request(`/api/view/flow?${queryString(params)}`);
+  }
+
+  /** 一次下载多个入口的 Native 预构 ICFG，供离线 WASM 直接装载。 */
+  flowBatchSnapshots(entries: string[]): Promise<FlowSnapshotBundle> {
+    return this.request(`/api/view/flow/batch-snapshots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entries }),
+    });
   }
 
   domain(params: DomainParams): Promise<DomainModelView> {
@@ -586,10 +618,24 @@ export interface WasmLoadOptions {
   archToml?: string | null;
   /** 远端源码 URL 模板（含 `{path}`，如 raw.githubusercontent 的文件地址）；缺省表示不接源码。 */
   sourceUrl?: string | null;
+  /**
+   * 预构 ICFG 快照 URL（CLI `karta index --flow-snapshots` 产出）。
+   *
+   * 主线程只负责下载文本，随后通过 `load_flow_snapshot` 交给 worker 里的引擎；
+   * 缺省时 `flow()` 走 `degraded_summary_only` 并在视图里显式标注。
+   */
+  flowSnapshotUrl?: string | null;
 }
 
 function parse<T>(text: string): T {
   return JSON.parse(text) as T;
+}
+
+/** 抓一份纯文本资源；失败时给出带口径与状态码的可读错误（不吞原因）。 */
+async function fetchText(url: string, what: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`读取${what}失败:${url} (HTTP ${response.status})`);
+  return response.text();
 }
 
 /**
@@ -616,6 +662,8 @@ export class WasmClient implements DataClient {
     private readonly archSpecJson: string | null = null,
     private readonly archToml: string | null = null,
     sourceUrl: string | null = null,
+    /** 预构 ICFG 快照 URL；null 表示没有快照（`flow()` 走降级口径，视图横幅说明原因）。 */
+    private readonly flowSnapshotUrl: string | null = null,
   ) {
     const template = normalizeSourceTemplate(sourceUrl);
     this.remoteSource = template === null ? null : new RemoteSource(template);
@@ -647,12 +695,48 @@ export class WasmClient implements DataClient {
       archSpecJson,
       options.archToml ?? null,
       options.sourceUrl ?? null,
+      options.flowSnapshotUrl ?? null,
     );
   }
 
   /** 发一次投影，解析 core 视图 JSON；worker 侧错误按原 `name`/`message` 冒泡。 */
   private async project<T>(projection: GraphProjection): Promise<T> {
     return parse<T>(await this.graph.request(projection));
+  }
+
+  /** 快照按需懒灌一次：`flow()` 首次调用时下载并交给 worker 里的引擎。 */
+  private flowSnapshotLoad: Promise<void> | null = null;
+  /** 装载失败不阻断摘要视图，但必须把真实原因带到降级横幅。 */
+  private flowSnapshotWarning: string | null = null;
+
+  /**
+   * 装载预构 ICFG 快照（幂等）。
+   *
+   * 失败（下载失败 / 旧引擎没有 `load_flow_snapshot`）只吞掉这一次，**不阻断视图**：
+   * `flow()` 会照常发投影，返回 `degraded_summary_only`，由横幅说明缺什么。
+   */
+  private ensureFlowSnapshot(): Promise<void> {
+    const url = this.flowSnapshotUrl;
+    if (url === null) return Promise.resolve();
+    if (this.flowSnapshotLoad === null) {
+      this.flowSnapshotLoad = (async () => {
+        try {
+          const snapshot = await fetchText(url, "ICFG 快照");
+          const status = parse<FlowSnapshotLoadStatus>(
+            await this.graph.request({ method: "load_flow_snapshot", snapshot }),
+          );
+          if (status.loaded) {
+            this.flowSnapshotWarning = null;
+          } else {
+            this.flowSnapshotWarning = status.error ?? status.reason ?? "引擎未确认装载成功";
+          }
+        } catch (error) {
+          // 引擎不支持 / 快照不可达：保留摘要视图，同时向用户暴露真实失败原因。
+          this.flowSnapshotWarning = error instanceof Error ? error.message : String(error);
+        }
+      })();
+    }
+    return this.flowSnapshotLoad;
   }
 
   status(): Promise<IndexStatus> {
@@ -667,21 +751,20 @@ export class WasmClient implements DataClient {
     return this.project({ method: "arch", options: JSON.stringify(archOptions(params)) });
   }
 
-  flow(params: FlowParams): Promise<EntryFlowView> {
-    return this.project({
+  async flow(params: FlowParams): Promise<BusinessFlowView> {
+    await this.ensureFlowSnapshot();
+    const view = await this.project<BusinessFlowView>({
       method: "flow",
       entry: params.entry,
-      options: JSON.stringify({
-        filters: filtersOf(params),
-        lane_granularity: params.granularity,
-        max_depth: params.max_depth,
-        max_steps: params.max_steps,
-        max_nodes: params.max_nodes,
-        max_visited: params.max_visited,
-        collapse_same_lane: params.collapse_same_lane,
-        collapse_fanout_over: params.collapse_fanout_over,
-      }),
+      options: JSON.stringify(flowOptions(params)),
     });
+    const warning = this.flowSnapshotWarning;
+    if (warning === null || view.analysis_mode === "cached_snapshot") return view;
+    const detail = `预构快照未装载：${warning}`;
+    return {
+      ...view,
+      upgrade_hint: view.upgrade_hint === null ? detail : `${view.upgrade_hint}；${detail}`,
+    };
   }
 
   domain(params: DomainParams): Promise<DomainModelView> {
@@ -964,6 +1047,8 @@ export async function clientFromLocation(): Promise<DataClient> {
     archToml,
     // `?src=<含 {path} 的 URL 模板>`：离线 WASM 从源站读源码（需源站允许 CORS）。
     sourceUrl: params.get("src"),
+    // `?flowsnap=<url>`：CLI 产出的预构 ICFG 快照；缺省时 flow 视图走降级口径。
+    flowSnapshotUrl: params.get("flowsnap"),
   });
 }
 

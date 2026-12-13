@@ -9,17 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{FilterOptions, group_of, label_of_group};
 use crate::graph::{Confidence, Edge, Graph, Node, NodeId, NodeKind, Relation};
 
-/// 自动发现的业务入口类别（确定性启发式分级）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EntryKind {
-    /// 进程或应用显式入口。
-    BinaryMain,
-    /// 请求、命令、工具或 UI 路由处理器。
-    HandlerPattern,
-    /// 无生产调用方的公共 API 根。
-    PublicApiRoot,
-}
+pub use crate::pipeline::EntryKind;
 
 /// 入口候选条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +64,8 @@ pub struct FlowOptions {
     pub max_visited: usize,
     pub collapse_same_lane: bool,
     pub collapse_fanout_over: usize,
+    /// 端点入口默认串联 TS/JS 等前端 CallsEndpoint 调用方。
+    pub include_callers: bool,
 }
 
 impl Default for FlowOptions {
@@ -81,16 +73,22 @@ impl Default for FlowOptions {
         Self {
             filters: FilterOptions {
                 hide_tests: true,
-                relations: vec![Relation::Calls],
+                relations: vec![
+                    Relation::Calls,
+                    Relation::CallsEndpoint,
+                    Relation::HandledBy,
+                    Relation::SubscribesEvent,
+                ],
                 ..FilterOptions::default()
             },
             lane_granularity: FlowLaneGranularity::Group,
-            max_depth: 5,
+            max_depth: 6,
             max_steps: 120,
-            max_nodes: 80,
+            max_nodes: 180,
             max_visited: 5_000,
             collapse_same_lane: false,
             collapse_fanout_over: 25,
+            include_callers: true,
         }
     }
 }
@@ -100,7 +98,7 @@ impl FlowOptions {
         let mut options = self.clone();
         options.max_depth = options.max_depth.clamp(1, 8);
         options.max_steps = options.max_steps.clamp(10, 400);
-        options.max_nodes = options.max_nodes.clamp(10, 200);
+        options.max_nodes = options.max_nodes.clamp(10, 400);
         options.max_visited = options.max_visited.clamp(100, 20_000);
         options
     }
@@ -175,8 +173,10 @@ pub fn discover_entry_points(
     let adjacency = call_adjacency(graph, filters);
     let mut candidates = Vec::new();
     for node in graph.nodes() {
-        if !matches!(node.kind, NodeKind::Function | NodeKind::Method)
-            || (filters.hide_tests && node.is_test_heuristic())
+        if !matches!(
+            node.kind,
+            NodeKind::Function | NodeKind::Method | NodeKind::ApiEndpoint | NodeKind::EventChannel
+        ) || (filters.hide_tests && node.is_test_heuristic())
         {
             continue;
         }
@@ -283,7 +283,10 @@ pub fn entry_flow_view(
     let Some(node) = graph.node(entry) else {
         return EntryFlowView::default();
     };
-    if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
+    if !matches!(
+        node.kind,
+        NodeKind::Function | NodeKind::Method | NodeKind::ApiEndpoint | NodeKind::EventChannel
+    ) {
         return EntryFlowView::default();
     }
 
@@ -315,13 +318,74 @@ pub fn entry_flow_view(
     };
     traversal.ensure_node(node, 0, false);
     traversal.walk(&node.id, 0, "");
+    if options.include_callers && node.kind == NodeKind::ApiEndpoint {
+        let mut callers: Vec<Edge> = graph
+            .in_edges(&node.id)
+            .filter(|edge| {
+                edge.relation == Relation::CallsEndpoint && options.filters.allows_edge(edge)
+            })
+            .cloned()
+            .collect();
+        callers.sort_by(|left, right| {
+            left.src
+                .cmp(&right.src)
+                .then_with(|| left.line.cmp(&right.line))
+        });
+        let mut prefix = Vec::new();
+        // 前置调用方步骤同样受 `max_steps` 预算约束,不能把预算撑破。
+        let budget = options.max_steps.saturating_sub(traversal.steps.len());
+        for edge in callers {
+            let Some(caller) = graph
+                .node(&edge.src)
+                .filter(|node| options.filters.allows_node(node))
+            else {
+                continue;
+            };
+            if prefix.len() >= budget {
+                traversal.truncate("max_steps");
+                break;
+            }
+            if !traversal.ensure_node(caller, 0, false) {
+                break;
+            }
+            let src_lane = lane_id(caller, options.lane_granularity);
+            let dst_lane = lane_id(node, options.lane_granularity);
+            traversal.count_step_lanes(&src_lane, &dst_lane);
+            prefix.push(FlowStep {
+                step_index: 0,
+                call_order: format!("client.{}", prefix.len() + 1),
+                depth: 0,
+                src: caller.id.clone(),
+                dst: node.id.clone(),
+                src_lane: src_lane.clone(),
+                dst_lane: dst_lane.clone(),
+                cross_lane: src_lane != dst_lane,
+                edge_kind: FlowEdgeKind::Call,
+                confidence: edge.confidence,
+                file: edge.file.clone().unwrap_or_else(|| caller.file.clone()),
+                line: edge.line,
+            });
+        }
+        prefix.append(&mut traversal.steps);
+        traversal.steps = prefix;
+        for (index, step) in traversal.steps.iter_mut().enumerate() {
+            step.step_index = index + 1;
+        }
+    }
     traversal.finish(candidate)
 }
 
 fn call_adjacency(graph: &Graph, filters: &FilterOptions) -> OrderedMap<NodeId, Vec<Edge>> {
     let mut adjacency: OrderedMap<NodeId, Vec<Edge>> = OrderedMap::new();
     for edge in graph.edges() {
-        if edge.relation != Relation::Calls || !filters.allows_edge(edge) {
+        if !matches!(
+            edge.relation,
+            Relation::Calls
+                | Relation::CallsEndpoint
+                | Relation::HandledBy
+                | Relation::SubscribesEvent
+        ) || !filters.allows_edge(edge)
+        {
             continue;
         }
         let (Some(src), Some(dst)) = (graph.node(&edge.src), graph.node(&edge.dst)) else {
@@ -365,6 +429,20 @@ fn production_indegrees(graph: &Graph) -> OrderedMap<NodeId, usize> {
 }
 
 fn classify_entry(graph: &Graph, node: &Node, out_degree: usize) -> Option<EntryKind> {
+    if node.kind == NodeKind::ApiEndpoint {
+        if node.id.starts_with("endpoint:http:") {
+            return Some(EntryKind::HttpEndpoint);
+        }
+        if node.id.starts_with("endpoint:rpc:") {
+            return Some(EntryKind::RpcEndpoint);
+        }
+        if node.id.starts_with("endpoint:mcp:") {
+            return Some(EntryKind::McpEndpoint);
+        }
+    }
+    if node.kind == NodeKind::EventChannel {
+        return Some(EntryKind::EventChannel);
+    }
     if out_degree == 0 {
         return None;
     }
@@ -554,6 +632,21 @@ impl FlowTraversal<'_> {
         id
     }
 
+    /// 记录一步对相关泳道的步数贡献(源泳道 + 跨泳道时的目标泳道)。
+    fn count_step_lanes(&mut self, src_lane: &str, dst_lane: &str) {
+        if let Some(index) = self.lane_indices.get(src_lane).copied()
+            && let Some(lane) = self.lanes.get_mut(index)
+        {
+            lane.step_count += 1;
+        }
+        if src_lane != dst_lane
+            && let Some(index) = self.lane_indices.get(dst_lane).copied()
+            && let Some(lane) = self.lanes.get_mut(index)
+        {
+            lane.step_count += 1;
+        }
+    }
+
     fn ensure_node(&mut self, node: &Node, depth: usize, is_utility: bool) -> bool {
         if let Some(index) = self.node_indices.get(&node.id).copied() {
             if let Some(existing) = self.nodes.get_mut(index) {
@@ -649,17 +742,7 @@ impl FlowTraversal<'_> {
                 file: edge.file.clone().unwrap_or_else(|| src.file.clone()),
                 line: edge.line,
             });
-            if let Some(index) = self.lane_indices.get(&src_lane).copied()
-                && let Some(lane) = self.lanes.get_mut(index)
-            {
-                lane.step_count += 1;
-            }
-            if src_lane != dst_lane
-                && let Some(index) = self.lane_indices.get(&dst_lane).copied()
-                && let Some(lane) = self.lanes.get_mut(index)
-            {
-                lane.step_count += 1;
-            }
+            self.count_step_lanes(&src_lane, &dst_lane);
 
             if edge_kind != FlowEdgeKind::Call || is_utility {
                 continue;
@@ -763,8 +846,8 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                EntryKind::BinaryMain,
                 EntryKind::HandlerPattern,
+                EntryKind::BinaryMain,
                 EntryKind::PublicApiRoot
             ]
         );
@@ -772,6 +855,127 @@ mod tests {
         assert!(candidates.iter().all(|entry| entry.id != private));
         let again = discover_entry_points(&graph, &FlowOptions::default().filters, 15);
         assert_eq!(candidates, again);
+    }
+
+    #[test]
+    fn http_entries_are_first_and_join_frontend_to_backend() {
+        let mut graph = Graph::new();
+        let client = function(&mut graph, "web/src/api.ts", "getUser", true, 1);
+        let handler = function(&mut graph, "src/routes.rs", "get_user", true, 1);
+        let leaf = function(&mut graph, "src/store.rs", "load_user", true, 1);
+        let main = function(&mut graph, "src/main.rs", "main", true, 1);
+        call(&mut graph, &main, &leaf, 2);
+        call(&mut graph, &handler, &leaf, 2);
+        let endpoint = "endpoint:http:GET:/api/users/{param}".to_string();
+        graph.add_node(Node {
+            id: endpoint.clone(),
+            label: "GET /api/users/{param}".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: "src/routes.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: None,
+        });
+        for (src, dst, relation) in [
+            (&client, &endpoint, Relation::CallsEndpoint),
+            (&endpoint, &handler, Relation::HandledBy),
+        ] {
+            graph.add_edge(Edge {
+                src: src.clone(),
+                dst: dst.clone(),
+                relation,
+                confidence: Confidence::Extracted,
+                file: Some("src/routes.rs".into()),
+                line: 2,
+                scope: Default::default(),
+                provenance: Default::default(),
+            });
+        }
+        let candidates = discover_entry_points(&graph, &FlowOptions::default().filters, 15);
+        assert_eq!(
+            candidates.first().map(|entry| entry.entry_kind),
+            Some(EntryKind::HttpEndpoint)
+        );
+        let view = entry_flow_view(&graph, Some(&endpoint), &FlowOptions::default());
+        assert_eq!(view.entry.map(|entry| entry.id), Some(endpoint));
+        assert!(view.nodes.iter().any(|node| node.id == client));
+        assert!(view.nodes.iter().any(|node| node.id == handler));
+        assert!(view.steps.iter().any(|step| step.src == client));
+        assert!(view.steps.iter().any(|step| step.dst == handler));
+    }
+
+    #[test]
+    fn caller_prefix_respects_max_steps_and_updates_lane_step_counts() {
+        let mut graph = Graph::new();
+        let handler = function(&mut graph, "src/routes.rs", "get_user", true, 1);
+        let endpoint = "endpoint:http:GET:/api/users".to_string();
+        graph.add_node(Node {
+            id: endpoint.clone(),
+            label: "GET /api/users".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: "src/routes.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: None,
+        });
+        graph.add_edge(Edge {
+            src: endpoint.clone(),
+            dst: handler,
+            relation: Relation::HandledBy,
+            confidence: Confidence::Extracted,
+            file: Some("src/routes.rs".into()),
+            line: 1,
+            scope: Default::default(),
+            provenance: Default::default(),
+        });
+        for index in 0..12 {
+            let file = format!("web/src/caller{index}.ts");
+            let caller = function(&mut graph, &file, &format!("call{index}"), true, 1);
+            graph.add_edge(Edge {
+                src: caller,
+                dst: endpoint.clone(),
+                relation: Relation::CallsEndpoint,
+                confidence: Confidence::Extracted,
+                file: Some(file),
+                line: 2,
+                scope: Default::default(),
+                provenance: Default::default(),
+            });
+        }
+        // `max_steps` 会被夹到下限 10:前置调用方步骤不能把它撑破。
+        let view = entry_flow_view(
+            &graph,
+            Some(&endpoint),
+            &FlowOptions {
+                max_steps: 4,
+                ..FlowOptions::default()
+            },
+        );
+        assert_eq!(view.steps.len(), 10, "调用方前置步骤必须遵守 max_steps");
+        assert_eq!(view.truncate_reason.as_deref(), Some("max_steps"));
+        assert!(view.truncated);
+        for (index, step) in view.steps.iter().enumerate() {
+            assert_eq!(step.step_index, index + 1);
+            assert!(step.call_order.starts_with("client.") || step.call_order == "1");
+        }
+        // 泳道步数必须覆盖前置调用方步骤(此前只统计遍历内步骤)。
+        let mut expected: OrderedMap<String, usize> = OrderedMap::new();
+        for step in &view.steps {
+            *expected.entry(step.src_lane.clone()).or_default() += 1;
+            if step.cross_lane {
+                *expected.entry(step.dst_lane.clone()).or_default() += 1;
+            }
+        }
+        for lane in &view.lanes {
+            assert_eq!(
+                lane.step_count,
+                expected.get(&lane.id).copied().unwrap_or(0),
+                "泳道 {} 的 step_count 与步骤不一致",
+                lane.id
+            );
+        }
     }
 
     #[test]

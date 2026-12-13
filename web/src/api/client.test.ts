@@ -4,7 +4,9 @@ import type {
   ContractsView,
   DataModelParams,
   DataModelView,
+  FlowParams,
 } from "./types";
+import { emptyBusinessFlowView } from "./flowFixture";
 import {
   HttpBridgeClient,
   archOptions,
@@ -587,5 +589,82 @@ describe("HttpBridgeClient 域治理与 arch spec 写回", () => {
   it("Bridge 不提供局部 ACL Push：明确拒绝而不是伪造一份视图", async () => {
     const client = new HttpBridgeClient();
     await expect(client.recomputeDomainIncremental([], filters)).rejects.toThrow(/仅在 WASM Graph Worker/);
+  });
+});
+
+describe("HttpBridgeClient.flow：统一业务流程口径", () => {
+  it("查询串带 entry / include_callers / show_pure / 预算与共享过滤位", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify(emptyBusinessFlowView()), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = new HttpBridgeClient();
+    const params: FlowParams = {
+      hide_tests: true,
+      extracted_only: false,
+      relations: ["calls"],
+      entry: "endpoint:http:GET:/api/users/{param}",
+      max_depth: 6,
+      max_nodes: 180,
+      include_callers: false,
+      show_pure: true,
+    };
+    await expect(client.flow(params)).resolves.toEqual(emptyBusinessFlowView());
+    const url = new URL(urls[0]!, "http://localhost");
+    expect(url.pathname).toBe("/api/view/flow");
+    expect(url.searchParams.get("entry")).toBe("endpoint:http:GET:/api/users/{param}");
+    expect(url.searchParams.get("include_callers")).toBe("false");
+    expect(url.searchParams.get("show_pure")).toBe("true");
+    expect(url.searchParams.get("max_depth")).toBe("6");
+    expect(url.searchParams.get("max_nodes")).toBe("180");
+    expect(url.searchParams.get("hide_tests")).toBe("true");
+    expect(url.searchParams.get("relations")).toBe("calls");
+    // 旧口径字段不再出现在 URL 里。
+    expect(url.searchParams.get("granularity")).toBeNull();
+    expect(url.searchParams.get("max_steps")).toBeNull();
+    expect(url.searchParams.get("collapse_same_lane")).toBeNull();
+  });
+
+  it("入口为空时不写 entry（交给 Bridge 返回置顶候选）", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify(emptyBusinessFlowView()), { status: 200 });
+    });
+    const client = new HttpBridgeClient();
+    await client.flow({
+      hide_tests: true,
+      extracted_only: false,
+      relations: ["calls"],
+      entry: null,
+      max_depth: 6,
+      max_nodes: 180,
+      include_callers: true,
+      show_pure: false,
+    });
+    const url = new URL(urls[0]!, "http://localhost");
+    expect(url.searchParams.get("entry")).toBeNull();
+    expect(url.searchParams.get("include_callers")).toBe("true");
+    expect(url.searchParams.get("show_pure")).toBe("false");
+  });
+
+  it("批量快照使用同一 Bridge 契约 POST entries", async () => {
+    const requests: { url: string; init: RequestInit | undefined }[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), init });
+      return new Response(JSON.stringify({ schema: 1, views: {} }), { status: 200 });
+    });
+    const client = new HttpBridgeClient();
+    await expect(client.flowBatchSnapshots(["endpoint:http:GET:/api/users/{param}"]))
+      .resolves.toEqual({ schema: 1, views: {} });
+    expect(requests[0]!.url).toBe("/api/view/flow/batch-snapshots");
+    expect(requests[0]!.init?.method).toBe("POST");
+    expect(requests[0]!.init?.body).toBe(JSON.stringify({
+      entries: ["endpoint:http:GET:/api/users/{param}"],
+    }));
   });
 });

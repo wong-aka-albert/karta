@@ -149,7 +149,7 @@ describe("顶栏：单行 44px + 3 大核心工作台 split 按钮", () => {
       "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 蝴蝶流 / 路径追踪",
     );
     expect(html).toContain("业务领域与治理：业务域边界 / Treemap / 物理-逻辑 Alluvial / 域聚类与反射 / 领域类型下钻");
-    expect(html).toContain("业务流程与状态：执行流");
+    expect(html).toContain("业务流程与状态：业务流程");
   });
 
   it("激活工作台的主按钮提示改为开合浮层，未激活工作台仍是直达最近形态", () => {

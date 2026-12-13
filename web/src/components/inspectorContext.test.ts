@@ -18,13 +18,19 @@ function link(overrides: Partial<PathEdge> & Pick<PathEdge, "src" | "dst">): Pat
 }
 
 describe("检视器派生判据", () => {
-  it("容器与虚拟分组节点不查询符号上下文", () => {
+  it("容器、虚拟分组与合成 ICFG 节点不查询符号上下文", () => {
     expect(canQuerySymbolContext(node("group:src"))).toBe(false);
     expect(canQuerySymbolContext(node("dir:src/views"))).toBe(false);
     expect(canQuerySymbolContext(node("cluster:c1"))).toBe(false);
     expect(canQuerySymbolContext(node("module:core"))).toBe(false);
+    expect(canQuerySymbolContext(node("lane:domain"))).toBe(false);
+    expect(canQuerySymbolContext(node("pipeline:endpoint:http:GET:/api/export:RouteMatch"))).toBe(false);
+    expect(canQuerySymbolContext(node("client:post:endpoint:http:GET:/api/export:fetch:0"))).toBe(false);
+    expect(canQuerySymbolContext(node("crates/karta-cli/src/flow_cmd.rs::run#n17"))).toBe(false);
+    expect(canQuerySymbolContext(node("crates/karta-viz-server/src/api.rs::Bridge::api#entry"))).toBe(false);
     expect(canQuerySymbolContext(node("unmapped"))).toBe(false);
     expect(canQuerySymbolContext(node("src/lib.rs::run"))).toBe(true);
+    expect(canQuerySymbolContext(node("endpoint:http:GET:/api/export", "api_endpoint"))).toBe(true);
   });
 
   it("只有函数与方法可以追踪执行流", () => {

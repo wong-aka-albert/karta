@@ -3,7 +3,7 @@
 //! 本文件包含:
 //! - [`self_bootstrap_http_contract_links_client_and_server`] —把真实
 //!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api.rs` 放进临时工作区索引,
-//!   验证 26 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
+//!   验证 27 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
 //! - [`mcp_tools_of_this_repository_are_all_discovered`] —真实 `karta-mcp/src/tools.rs`
 //!   的 20 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
 //! - [`root_arch_spec_maps_the_real_repository_into_fifteen_domains`] —用生产索引器
@@ -117,6 +117,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         "endpoint:http:GET:/api/view/treemap",
         "endpoint:http:POST:/api/arch/spec/preview-diff",
         "endpoint:http:POST:/api/overlay/impact",
+        "endpoint:http:POST:/api/view/flow/batch-snapshots",
         "endpoint:http:PUT:/api/arch/spec",
     ]);
     assert_eq!(actual, expected, "服务端 /api 路由集合: {http:#?}");

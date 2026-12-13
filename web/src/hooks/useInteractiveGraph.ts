@@ -227,7 +227,7 @@ export function decorateGraph<N extends Node, E extends Edge<RoutedEdgeData>>(
     return {
       ...edge,
       selected: edgeFocused && focus?.mode === "selected",
-      zIndex: edgeFocused || nodeRelated || compareRelated || focusInternal || compareInternal || impactActive || auditActive ? 1000 : 0,
+      zIndex: edgeFocused || nodeRelated || compareRelated || focusInternal || compareInternal || impactActive || auditActive ? 1000 : (edge.zIndex ?? 0),
       className: classes(
         edge.className,
         edgeFocused && "focused-edge is-flowing",

@@ -192,30 +192,19 @@ export function LeftSidebar(props: Props) {
       )}
       {showTask && props.recipe.view === "flow" && (
         <div className="filter-section business-controls">
-          <div className="section-title">执行流切片</div>
+          <div className="section-title">业务流程范围</div>
           {props.recipe.focus && <button className="summary-pill" onClick={() => props.onRecipe({ ...props.recipe, focus: null })}>清除当前入口</button>}
-          <label className="business-control">泳道粒度
-            <select value={props.recipe.flowGranularity} onChange={(event) => props.onRecipe({ ...props.recipe, flowGranularity: event.target.value === "file" ? "file" : "group" })}>
-              <option value="group">顶层分组</option><option value="file">文件</option>
-            </select>
-          </label>
-          <label className="business-control">调用深度 <span className="tabular">{props.recipe.flowDepth}</span>
+          <label className="business-control">ICFG 深度 <span className="tabular">{props.recipe.flowDepth}</span>
             <input type="range" min="1" max="8" value={props.recipe.flowDepth} onChange={(event) => props.onRecipe({ ...props.recipe, flowDepth: Number(event.target.value) })} />
+          </label>
+          <label className="business-control">节点上限
+            <input type="number" min="10" max="400" value={props.recipe.flowNodes} onChange={(event) => props.onRecipe({ ...props.recipe, flowNodes: Number(event.target.value) })} />
           </label>
           <details className="advanced-section">
             <summary>高级参数</summary>
-            <div className="business-control-pair">
-              <label className="business-control">步数上限
-                <input type="number" min="10" max="400" value={props.recipe.flowSteps} onChange={(event) => props.onRecipe({ ...props.recipe, flowSteps: Number(event.target.value) })} />
-              </label>
-              <label className="business-control">节点上限
-                <input type="number" min="10" max="200" value={props.recipe.flowNodes} onChange={(event) => props.onRecipe({ ...props.recipe, flowNodes: Number(event.target.value) })} />
-              </label>
-            </div>
-            <label className="toggle-row"><input type="checkbox" checked={props.recipe.collapseSameLane} onChange={(event) => props.onRecipe({ ...props.recipe, collapseSameLane: event.target.checked })} />折叠纯同泳道包装</label>
-            <label className="business-control">公共工具折叠阈值（0 关闭）
-              <input type="number" min="0" max="10000" value={props.recipe.collapseFanoutOver} onChange={(event) => props.onRecipe({ ...props.recipe, collapseFanoutOver: Number(event.target.value) })} />
-            </label>
+            <label className="toggle-row"><input type="checkbox" checked={props.recipe.flowIncludeCallers} onChange={(event) => props.onRecipe({ ...props.recipe, flowIncludeCallers: event.target.checked })} />串联前端触发端（拦截器 → 端点）</label>
+            <label className="toggle-row"><input type="checkbox" checked={props.recipe.flowShowPure} onChange={(event) => props.onRecipe({ ...props.recipe, flowShowPure: event.target.checked })} />显示纯工具节点</label>
+            <label className="toggle-row"><input type="checkbox" checked={props.recipe.flowHideTests} onChange={(event) => props.onRecipe({ ...props.recipe, flowHideTests: event.target.checked })} />隐藏测试调用</label>
           </details>
         </div>
       )}

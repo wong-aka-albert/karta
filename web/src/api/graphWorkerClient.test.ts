@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   GraphInitOptions,
   GraphProjection,
@@ -16,9 +16,10 @@ import {
   isGraphWorkerClosedError,
   isSupersededError,
 } from "./graphProtocol";
-import { WasmClient, sameSpec } from "./client";
+import { WasmClient, flowOptions, sameSpec } from "./client";
 import { parseArchSpec } from "../state/archSpec";
-import type { ArchParams, ArchitectureView, ReflexionParams, ReflexionView } from "./types";
+import type { ArchParams, ArchitectureView, FlowParams, ReflexionParams, ReflexionView } from "./types";
+import { emptyBusinessFlowView } from "./flowFixture";
 
 /**
  * 假 Worker：主线程发出的消息全部落进 `sent`，测试从「worker 侧」手动回包。
@@ -564,3 +565,164 @@ pinned_files = ["src/order/legacy.rs"]
     expect(sameSpec(base, { ...base, mode: "denylist" })).toBe(false);
   });
 });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** `flow()` 是异步的（先按需灌快照），断言消息前先让微任务队列跑空。 */
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const FLOW_PARAMS: FlowParams = {
+  hide_tests: true,
+  extracted_only: false,
+  relations: ["calls"],
+  entry: "endpoint:http:GET:/api/users/{param}",
+  max_depth: 6,
+  max_nodes: 180,
+  include_callers: true,
+  show_pure: false,
+};
+
+describe("WasmClient：业务流程（BusinessFlowView）与 ICFG 快照", () => {
+  async function wasmClient(options: Parameters<typeof WasmClient.load>[0] = {}) {
+    const worker = new FakeWorker();
+    const loading = WasmClient.load(options, { workerFactory: () => worker });
+    const init = worker.last;
+    expect(init.type).toBe("init");
+    worker.respond({ type: "ready", requestId: init.requestId });
+    const client = await loading;
+    return { worker, client };
+  }
+
+  function lastProjection(worker: FakeWorker): Extract<GraphRequest, { type: "project" }> {
+    const message = worker.last;
+    if (message.type !== "project") throw new Error(`期望一条 project 消息,实际是 ${message.type}`);
+    return message;
+  }
+
+  it("没有快照时直发一条 flow 投影，options 与 Bridge 查询串同口径", async () => {
+    const { worker, client } = await wasmClient();
+    const view = emptyBusinessFlowView();
+    const pending = client.flow(FLOW_PARAMS);
+    await flush();
+    const message = lastProjection(worker);
+    expect(message.projection.method).toBe("flow");
+    if (message.projection.method !== "flow") throw new Error("unreachable");
+    expect(message.projection.entry).toBe("endpoint:http:GET:/api/users/{param}");
+    expect(JSON.parse(message.projection.options)).toEqual({
+      filters: { hide_tests: true, extracted_only: false, relations: ["calls"] },
+      max_depth: 6,
+      max_nodes: 180,
+      include_callers: true,
+    });
+    // 只有 core FlowOptions 认的字段：没有 granularity / max_steps / collapse_*，
+    // 也没有纯前端的 show_pure（它只负责画布侧折叠）。
+    expect(Object.keys(JSON.parse(message.projection.options) as object).sort()).toEqual([
+      "filters",
+      "include_callers",
+      "max_depth",
+      "max_nodes",
+    ]);
+    worker.respond({ type: "result", requestId: message.requestId, json: JSON.stringify(view) });
+    await expect(pending).resolves.toEqual(view);
+  });
+
+  it("给了 flowSnapshotUrl 时先灌快照再查 flow，且只灌一次", async () => {
+    const snapshot = "{\"entries\":{}}";
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response(snapshot, { status: 200 });
+    });
+    const { worker, client } = await wasmClient({ flowSnapshotUrl: "/flow-snapshots.json" });
+    // 懒加载：构造客户端时不抓快照，第一次 flow() 才抓。
+    expect(sentProjections(worker)).toEqual([]);
+    expect(fetched).toEqual([]);
+
+    const view = emptyBusinessFlowView();
+    const first = client.flow(FLOW_PARAMS);
+    await flush();
+    expect(fetched).toEqual(["/flow-snapshots.json"]);
+    const loadMessage = lastProjection(worker);
+    expect(loadMessage.projection).toEqual({ method: "load_flow_snapshot", snapshot });
+    worker.respond({ type: "result", requestId: loadMessage.requestId, json: "{\"loaded\":true}" });
+    await flush();
+    const flowMessage = lastProjection(worker);
+    expect(flowMessage.projection.method).toBe("flow");
+    worker.respond({ type: "result", requestId: flowMessage.requestId, json: JSON.stringify(view) });
+    await expect(first).resolves.toEqual(view);
+
+    // 第二次查询不再重复灌快照。
+    const second = client.flow(FLOW_PARAMS);
+    await flush();
+    const nextMessage = lastProjection(worker);
+    expect(nextMessage.projection.method).toBe("flow");
+    worker.respond({ type: "result", requestId: nextMessage.requestId, json: JSON.stringify(view) });
+    await expect(second).resolves.toEqual(view);
+    expect(fetched).toHaveLength(1);
+    expect(sentProjections(worker).filter((projection) => projection.method === "load_flow_snapshot")).toHaveLength(1);
+  });
+
+  it("旧引擎没有 load_flow_snapshot：装载状态是「不支持」但不阻断视图，flow 仍返回降级口径", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{\"entries\":{}}", { status: 200 }));
+    const { worker, client } = await wasmClient({ flowSnapshotUrl: "/flow-snapshots.json" });
+    const view = emptyBusinessFlowView();
+    const pending = client.flow(FLOW_PARAMS);
+    await flush();
+    const loadMessage = lastProjection(worker);
+    expect(loadMessage.projection.method).toBe("load_flow_snapshot");
+    worker.respond({
+      type: "result",
+      requestId: loadMessage.requestId,
+      json: JSON.stringify({ loaded: false, reason: "engine_without_load_flow_snapshot" }),
+    });
+    await flush();
+    const flowMessage = lastProjection(worker);
+    expect(flowMessage.projection.method).toBe("flow");
+    worker.respond({ type: "result", requestId: flowMessage.requestId, json: JSON.stringify(view) });
+    const resolved = await pending;
+    expect(resolved.analysis_mode).toBe("degraded_summary_only");
+    expect(resolved.upgrade_hint).toContain("engine_without_load_flow_snapshot");
+  });
+
+  it("快照下载失败不把工作台变成错误页：flow 照常发投影并按降级口径返回", async () => {
+    let attempts = 0;
+    vi.stubGlobal("fetch", async () => {
+      attempts += 1;
+      return new Response("boom", { status: 500 });
+    });
+    const { worker, client } = await wasmClient({ flowSnapshotUrl: "/flow-snapshots.json" });
+    const view = emptyBusinessFlowView();
+    const pending = client.flow(FLOW_PARAMS);
+    await flush();
+    // 抓取失败 → 不发 load_flow_snapshot，直接查 flow。
+    const message = lastProjection(worker);
+    expect(message.projection.method).toBe("flow");
+    expect(attempts).toBe(1);
+    worker.respond({ type: "result", requestId: message.requestId, json: JSON.stringify(view) });
+    const resolved = await pending;
+    expect(resolved.analysis_mode).toBe("degraded_summary_only");
+    expect(resolved.upgrade_hint).toContain("HTTP 500");
+  });
+
+  it("flowOptions 是唯一口径：预算与 include_callers 透传，show_pure 不上网", () => {
+    expect(flowOptions(FLOW_PARAMS)).toEqual({
+      filters: { hide_tests: true, extracted_only: false, relations: ["calls"] },
+      max_depth: 6,
+      max_nodes: 180,
+      include_callers: true,
+    });
+    const toggled = flowOptions({ ...FLOW_PARAMS, include_callers: false, show_pure: true });
+    expect(toggled.include_callers).toBe(false);
+    expect(Object.keys(toggled)).not.toContain("show_pure");
+  });
+});
+
+function sentProjections(worker: FakeWorker): GraphProjection[] {
+  return worker.sent
+    .filter((message): message is Extract<GraphRequest, { type: "project" }> => message.type === "project")
+    .map((message) => message.projection);
+}

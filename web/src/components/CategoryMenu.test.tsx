@@ -75,7 +75,9 @@ describe("工作台锚定浮层", () => {
     const entries = items(html);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toContain('aria-checked="true"');
-    expect(entries[0]).toContain("执行流");
+    // 形态名与工作台同名不冲突：子形态叫「业务流程」，工作台叫「业务流程与状态」。
+    expect(entries[0]).toContain("业务流程");
+    expect(entries[0]).toContain("四形态");
     expect((html.match(/tabindex="0"/g) ?? []).length).toBe(1);
     expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(0);
   });

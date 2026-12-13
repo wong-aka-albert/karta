@@ -71,19 +71,23 @@ export function butterflyParams(recipe: ViewRecipe): ButterflyParams {
   };
 }
 
+/**
+ * 业务流程参数。
+ *
+ * 统一口径：`entry` 可为 HTTP/RPC/MCP 端点、事件通道、Handler 或普通函数；
+ * `include_callers` 把前端发起函数（含拦截器）串到链路最前面，
+ * `show_pure` 决定是否保留被折叠的纯工具节点。
+ */
 export function flowParams(recipe: ViewRecipe): FlowParams {
   return {
     hide_tests: recipe.flowHideTests,
     extracted_only: recipe.filters.extracted_only,
     relations: ["calls"],
     entry: recipe.focus,
-    granularity: recipe.flowGranularity,
     max_depth: recipe.flowDepth,
-    max_steps: recipe.flowSteps,
     max_nodes: recipe.flowNodes,
-    max_visited: 5_000,
-    collapse_same_lane: recipe.collapseSameLane,
-    collapse_fanout_over: recipe.collapseFanoutOver,
+    include_callers: recipe.flowIncludeCallers,
+    show_pure: recipe.flowShowPure,
   };
 }
 

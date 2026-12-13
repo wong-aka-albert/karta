@@ -13,7 +13,7 @@ use crate::graph::Graph;
 use crate::store::{display_path, now_ms};
 
 /// 解析器语义版本；抽取规则变化时递增。
-pub const EXTRACTOR_VERSION: u32 = 12;
+pub const EXTRACTOR_VERSION: u32 = 13;
 
 /// 单文件戳：增量判断与真实 LOC 的最小持久化单元。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +139,9 @@ pub struct IndexManifest {
     /// 端点前缀要等全图合并后才算,所以这份事实必须跨增量复用持久化。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounts: BTreeMap<String, Vec<crate::extract::Mount>>,
+    /// 未改文件的流程事实；与 mounts 一样按路径持久化并在合并后统一派生 FlowIndex。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flow_facts: BTreeMap<String, crate::pipeline::FlowFileFacts>,
 }
 
 impl IndexManifest {
@@ -167,6 +170,7 @@ impl IndexManifest {
             excluded_files: 0,
             restored_files: 0,
             mounts: BTreeMap::new(),
+            flow_facts: BTreeMap::new(),
             warnings: Vec::new(),
         }
     }

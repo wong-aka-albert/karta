@@ -19,6 +19,31 @@ export interface InspectorDetailSection {
   items: InspectorDetailItem[];
 }
 
+/** 一条副作用的检视器投影（语义色由 `tone` 决定，不在视图里二次判断 kind）。 */
+export interface InspectorFlowEffect {
+  label: string;
+  tone: "read" | "write" | "tx" | "risk" | "muted";
+  status: "pending" | "committed" | "rolled_back";
+  /** 回滚后仍提交的一致性预警；无风险为 null。 */
+  risk: string | null;
+}
+
+/**
+ * 业务流程节点附加事实（Phase 3）。
+ *
+ * 只承载「节点自带的语义」：泳道、分支谓词、早退状态码、多态消歧等级、纯工具折叠与副作用；
+ * 渲染成什么样由检视器决定，避免把判定逻辑复制到组件里。
+ */
+export interface InspectorFlowFacts {
+  lane: string;
+  predicate: string | null;
+  httpStatus: number | null;
+  dispatchProvenance: string | null;
+  foldedPure: boolean;
+  backEdge: boolean;
+  effects: InspectorFlowEffect[];
+}
+
 export interface InspectorNode {
   id: string;
   label: string;
@@ -32,6 +57,8 @@ export interface InspectorNode {
   out_degree?: number;
   /** 结构化明细：卡片上的徽标（如「⚠ 2 错位」）必须能在这里落到实处。 */
   details?: InspectorDetailSection[];
+  /** 业务流程节点事实（仅 `flow` 视图填充）。 */
+  flow?: InspectorFlowFacts;
 }
 
 export type InspectorValue =

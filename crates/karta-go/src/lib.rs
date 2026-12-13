@@ -21,18 +21,22 @@
 //!   多义一律丢弃,receiver 类型不明的选择子直接丢;
 //! - `*_test.go` 整文件的边与引用标 `EdgeScope::Test`,默认视图据此隔离测试依赖;
 //! - 导入别名(`u "mod/pkg/util"`)与主版本目录(`/v2`)在文件内还原成包名,
-//!   让限定路径与 `包名::类型::方法` 对得上(go.work `replace` 的全图链接由索引阶段做)。
+//!   让限定路径与 `包名::类型::方法` 对得上(go.work `replace` 的全图链接由索引阶段做);
+//! - `cfg` —按需业务 CFG 降级(err 折叠、`defer` LIFO、`switch`/`select` 扇出)。
 
 #![forbid(unsafe_code)]
 
 mod builtins;
+mod cfg;
 mod paths;
 mod walk;
 
 #[cfg(test)]
 mod tests;
 
-use karta_core::{Extractor, FileFragment, Language, Result, SourceFile};
+use karta_core::{
+    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
+};
 
 /// Go 解析器。
 #[derive(Debug, Default, Clone, Copy)]
@@ -54,5 +58,19 @@ impl Extractor for GoExtractor {
         let tree =
             karta_treesitter::parse(tree_sitter_go::LANGUAGE.into(), file.path, file.source)?;
         Ok(walk::extract(file.path, file.source, &tree))
+    }
+}
+
+impl CfgExtractor for GoExtractor {
+    fn language(&self) -> Language {
+        Language::Go
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> Result<Vec<BusinessCfg>> {
+        cfg::lower(file, targets)
     }
 }

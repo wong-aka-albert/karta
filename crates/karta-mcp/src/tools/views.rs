@@ -2,7 +2,8 @@
 //!
 //! 本文件包含(按工具名):
 //! - [`architecture`] —模块/分层拓扑与两模块间精确引用证据;
-//! - [`entry_flow`] —业务入口执行顺序泳道;
+//! - [`entry_flow`] —业务入口请求生命周期(四形态:决策树/终态矩阵/副作用切片/完整 JSON),
+//!   低 Token 格式化辅助为 [`FlowMode`]、[`outcome_matrix`]、[`side_effect_rows`];
 //! - [`domain_model`] —预算化领域类型视图;
 //! - [`query_contracts`] —接口契约与两端联通/漂移;
 //! - [`query_tables`] —数据表读写所有权与外键;
@@ -17,22 +18,24 @@
 //!   `table_foreign_keys`;
 //! - 事件: `event_brokers`、`event_health`。
 //!
-//! 入口契约与分发臂留在 `tools.rs`;本文件不得读磁盘源码,也不得实现图算法
-//! (视图投影一律走 `karta_core::*_view`)。
+//! 入口契约与分发臂留在 `tools.rs`;本文件不直接读磁盘源码,也不实现图算法
+//! (视图投影一律走 `karta_core::*_view`;业务流 ICFG 的按需源码读取由
+//! [`crate::service::GraphService`] 的受控读取器完成)。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use karta_core::{
-    ArchOptions, ClusterOptions, ContractHealth, ContractOptions, ContractPartyNode,
-    ContractProtocol, ContractSide, ContributingOptions, DataModelEdge, DataModelOptions,
-    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, DomainOptions,
-    EventBroker, EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest,
-    ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions, GraphFile,
-    HierarchyTreeMode, NodeKind, ProposedCheckRequest, ProposedVerdict, ReflexionOptions,
-    ReflexionState, Relation, architecture_view_with_spec, check_proposed_dependency, cluster_view,
-    compute_domains_with_spec, contracts_view, contributing_view_with_spec, data_model_view,
-    domain_model_view, entry_flow_view, events_view, export_view, find_arch_spec, load_arch_spec,
+    ArchOptions, BusinessFlowView, ClusterOptions, ContractHealth, ContractOptions,
+    ContractPartyNode, ContractProtocol, ContractSide, ContributingOptions, DataModelEdge,
+    DataModelOptions, DataModelView, DataPartyNode, DataTableNode, DataViewMode,
+    DomainEngineOptions, DomainOptions, EventBroker, EventChannelHealth, EventSide, EventsOptions,
+    ExportFormat, ExportRequest, ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity,
+    FlowOptions, GraphFile, HierarchyTreeMode, ProposedCheckRequest, ProposedVerdict,
+    ReflexionOptions, ReflexionState, Relation, architecture_view_with_spec, business_flow_view,
+    check_proposed_dependency, cluster_view, compute_domains_with_spec, contracts_view,
+    contributing_view_with_spec, data_model_view, decision_tree_text, domain_model_view,
+    events_view, export_view, find_arch_spec, is_business_entry_kind, load_arch_spec,
     reflexion_view,
 };
 use serde_json::{Value, json};
@@ -213,7 +216,45 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
     Ok(json_enveloped(service, result))
 }
 
-pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+/// `entry_flow` 的输出形态:默认只给低 Token 决策树 + 紧凑终态矩阵。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlowMode {
+    /// 缩进决策树文本 + 紧凑 outcome matrix(默认)。
+    DecisionTree,
+    /// 只给终态矩阵。
+    OutcomeMatrix,
+    /// 只给副作用切片。
+    SideEffects,
+    /// 显式展开完整 `BusinessFlowView`(预算仍由 core 限制)。
+    FullJson,
+}
+
+/// 单条 outcome 行的守卫/读写/副作用列表上限,避免长链把上下文塞爆。
+const MAX_OUTCOME_ROWS: usize = 24;
+const MAX_OUTCOME_TERMS: usize = 6;
+const MAX_SIDE_EFFECT_NODES: usize = 60;
+const MAX_EFFECTS_PER_NODE: usize = 8;
+
+fn flow_mode(args: &Value) -> Result<FlowMode, ToolError> {
+    match args
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .unwrap_or("decision_tree")
+    {
+        "decision_tree" => Ok(FlowMode::DecisionTree),
+        "outcome_matrix" => Ok(FlowMode::OutcomeMatrix),
+        "side_effects" => Ok(FlowMode::SideEffects),
+        "full_json" => Ok(FlowMode::FullJson),
+        other => Err(ToolError::invalid(format!(
+            "mode 只接受 decision_tree/outcome_matrix/side_effects/full_json，收到 {other}"
+        ))),
+    }
+}
+
+/// 参数 → [`FlowOptions`];默认口径与 `FlowOptions::default()` 一致,只是预算更省。
+fn flow_options_from_args(args: &Value) -> Result<FlowOptions, ToolError> {
     let lane_granularity = match args
         .get("lane_granularity")
         .and_then(Value::as_str)
@@ -231,10 +272,15 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
         .get("hide_tests")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let options = FlowOptions {
+    Ok(FlowOptions {
         filters: FilterOptions {
             hide_tests,
-            relations: vec![Relation::Calls],
+            relations: vec![
+                Relation::Calls,
+                Relation::CallsEndpoint,
+                Relation::HandledBy,
+                Relation::SubscribesEvent,
+            ],
             ..Default::default()
         },
         lane_granularity,
@@ -247,7 +293,117 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
             .and_then(Value::as_bool)
             .unwrap_or(false),
         collapse_fanout_over: optional_usize(args, "collapse_fanout_over", 25),
-    };
+        include_callers: args
+            .get("include_callers")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    })
+}
+
+/// 一条副作用 → 紧凑单值 token(`kind:resource:status`),不倾倒完整结构。
+fn effect_token(effect: &karta_core::FlowEffect) -> String {
+    // 复用 core 的 serde snake_case token,避免在本层重抄一份枚举映射。
+    let value = serde_json::to_value(effect).unwrap_or(Value::Null);
+    let kind = value["kind"].as_str().unwrap_or("state_mut");
+    let status = value["status"].as_str().unwrap_or("pending");
+    let resource = value["resource"].as_str().unwrap_or("");
+    let mut token = format!("{kind}:{resource}:{status}");
+    if effect.tx_escaped {
+        token.push_str(":tx_escaped");
+    }
+    if let Some(risk) = &effect.consistency_risk {
+        token.push_str(&format!(":risk={risk}"));
+    }
+    token
+}
+
+fn effect_tokens(effects: &[karta_core::FlowEffect], max: usize) -> Vec<String> {
+    effects.iter().take(max).map(effect_token).collect()
+}
+
+/// 终态矩阵:每行一条可达终态及其守卫 DNF、读写集合与副作用签名。
+fn outcome_matrix(view: &BusinessFlowView) -> Vec<Value> {
+    view.outcomes
+        .iter()
+        .take(MAX_OUTCOME_ROWS)
+        .map(|outcome| {
+            let mut guards: Vec<String> = outcome
+                .guards
+                .iter()
+                .map(|clause| {
+                    let terms: Vec<&str> = clause
+                        .iter()
+                        .take(MAX_OUTCOME_TERMS)
+                        .map(String::as_str)
+                        .collect();
+                    let more = clause.len().saturating_sub(terms.len());
+                    format!(
+                        "{}{}",
+                        terms.join(" && "),
+                        if more > 0 {
+                            format!(" && …(+{more})")
+                        } else {
+                            String::new()
+                        }
+                    )
+                })
+                .filter(|clause| !clause.is_empty())
+                .collect();
+            guards.sort();
+            guards.dedup();
+            json!({
+                "status": outcome.http_status,
+                "label": outcome.outcome_label,
+                "early_exit": outcome.is_early_exit,
+                "guards": guards.join(" | "),
+                "reads": outcome.reads.iter().take(MAX_OUTCOME_TERMS).collect::<Vec<_>>(),
+                "writes": outcome.writes.iter().take(MAX_OUTCOME_TERMS).collect::<Vec<_>>(),
+                "effects": effect_tokens(&outcome.effects, MAX_OUTCOME_TERMS),
+                "anchor": outcome.early_exit_anchor.as_ref().map(|anchor| json!({
+                    "node_id": anchor.node_id,
+                    "label": anchor.label,
+                    "hops": anchor.hops,
+                })),
+            })
+        })
+        .collect()
+}
+
+/// 副作用切片:只列带副作用或终态的节点,坐标保留 `file:line` 便于回源码核实。
+fn side_effect_rows(view: &BusinessFlowView) -> Vec<Value> {
+    view.side_effect_slice
+        .nodes
+        .iter()
+        .filter(|node| {
+            !node.effects.is_empty()
+                || matches!(
+                    node.kind,
+                    karta_core::IcfgNodeKind::EarlyExit
+                        | karta_core::IcfgNodeKind::NormalExit
+                        | karta_core::IcfgNodeKind::ExceptionExit
+                        | karta_core::IcfgNodeKind::Truncated
+                )
+        })
+        .take(MAX_SIDE_EFFECT_NODES)
+        .map(|node| {
+            json!({
+                "id": node.id,
+                "label": node.label,
+                "kind": node.kind,
+                "file": node.file,
+                "line": node.line,
+                "status": node.http_status,
+                "predicate": node.predicate,
+                "effects": effect_tokens(&node.effects, MAX_EFFECTS_PER_NODE),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+    let mode = flow_mode(args)?;
+    let options = flow_options_from_args(args)?;
+    let expanded: BTreeSet<String> = argument_tokens(args, "expanded")?.into_iter().collect();
     let graph = graph(service)?;
     let requested = args
         .get("entry")
@@ -256,89 +412,96 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
         .filter(|value| !value.is_empty());
 
     let Some(requested) = requested else {
-        let view = entry_flow_view(&graph, None, &options);
+        let candidates = business_flow_view(&graph, None, &options).candidates;
         // 完全没有候选入口时,语言覆盖率缺口才是要解释的原因。
-        let mut hints = if view.candidates.is_empty() {
+        let mut hints = if candidates.is_empty() {
             hints(service, false, None)
         } else {
             stale_hints(service)
         };
-        hints.push("传入 candidates[].id 作为 entry 可展开执行流；也可用任意函数/方法 ID。".into());
+        hints.push(
+            "传入 candidates[].id 作为 entry 可展开业务流；HTTP/RPC/MCP 端点与事件通道按 EntryKind 置顶。".into(),
+        );
         return Ok(json_enveloped(
             service,
             json!({
-                "candidates": view.candidates,
+                "analysis_mode": "degraded_summary_only",
+                "candidates": candidates,
                 "hints": hints,
             }),
         ));
     };
 
     let target = resolve(&graph, requested)?;
-    if !matches!(
-        graph.node(&target).map(|node| node.kind),
-        Some(NodeKind::Function | NodeKind::Method)
-    ) {
-        return Err(ToolError::invalid("entry_flow 只接受函数或方法作为入口"));
+    let Some(node) = graph.node(&target) else {
+        return Err(ToolError::not_found(format!("入口不存在: {requested}")));
+    };
+    if !is_business_entry_kind(node.kind) {
+        return Err(ToolError::invalid(
+            "entry_flow 只接受 HTTP/RPC/MCP 端点、事件通道或函数/方法作为入口",
+        ));
     }
-    let target_lang = graph
-        .node(&target)
-        .and_then(|node| node.language.as_deref());
-    let view = entry_flow_view(&graph, Some(&target), &options);
-    let utility_stops: Vec<Value> = view
-        .nodes
-        .iter()
-        .filter(|node| node.is_utility)
-        .map(|node| {
-            json!({
-                "id": node.id,
-                "label": node.label,
-                "file": node.file,
-                "line": node.line,
-            })
-        })
-        .collect();
-    let steps: Vec<Value> = view
-        .steps
-        .iter()
-        .map(|step| {
-            json!({
-                "i": step.step_index,
-                "depth": step.depth,
-                "src": step.src,
-                "dst": step.dst,
-                "kind": step.edge_kind,
-                "conf": step.confidence,
-                "file": step.file,
-                "line": step.line,
-            })
-        })
-        .collect();
-    let no_steps = steps.is_empty();
-    let mut result = json!({
-        "entry": view.entry,
-        "lanes": view.lanes,
-        "steps": steps,
-        "utility_stops": utility_stops,
-        "truncated": view.truncated,
-        "truncate_reason": view.truncate_reason,
-        "hints": if view.nodes.is_empty() {
-            hints(service, false, target_lang)
-        } else {
-            stale_hints(service)
-        },
-    });
-    if no_steps && let Some(file) = graph.node(&target).map(|node| node.file.as_str()) {
-        let unresolved = service.unresolved_in_file(file);
-        if !unresolved.is_empty()
-            && let Some(values) = result["hints"].as_array_mut()
-        {
-            values.push(json!(format!(
-                "入口文件 {file} 有 {} 条未解析/多义引用；空步骤建议用 grep/read 核实",
-                unresolved.len()
-            )));
+    let target_lang = node.language.clone();
+    let view = service
+        .business_flow(Some(&target), &options, &expanded)
+        .map_err(ToolError::internal)?;
+    let mut hints = if view.icfg_nodes.is_empty() {
+        hints(service, false, target_lang.as_deref())
+    } else {
+        stale_hints(service)
+    };
+    if let Some(hint) = &view.upgrade_hint {
+        hints.push(hint.clone());
+    }
+    if let Some(warning) = &view.source_stale_warning {
+        hints.push(warning.clone());
+    }
+
+    let analysis_mode = view.analysis_mode;
+    let entry = view.entry.clone();
+    let truncated = view.truncated;
+    let truncate_reason = view.truncate_reason.clone();
+    let upgrade_hint = view.upgrade_hint.clone();
+    let source_stale_warning = view.source_stale_warning.clone();
+    let payload = match mode {
+        FlowMode::DecisionTree => json!({
+            "analysis_mode": analysis_mode,
+            "entry": entry,
+            "decision_tree": decision_tree_text(&view),
+            "outcome_matrix": outcome_matrix(&view),
+            "truncated": truncated,
+            "truncate_reason": truncate_reason,
+            "upgrade_hint": upgrade_hint,
+            "source_stale_warning": source_stale_warning,
+            "hints": hints,
+        }),
+        FlowMode::OutcomeMatrix => json!({
+            "analysis_mode": analysis_mode,
+            "entry": entry,
+            "outcome_matrix": outcome_matrix(&view),
+            "truncated": truncated,
+            "truncate_reason": truncate_reason,
+            "upgrade_hint": upgrade_hint,
+            "source_stale_warning": source_stale_warning,
+            "hints": hints,
+        }),
+        FlowMode::SideEffects => json!({
+            "analysis_mode": analysis_mode,
+            "entry": entry,
+            "side_effects": side_effect_rows(&view),
+            "truncated": truncated,
+            "truncate_reason": truncate_reason,
+            "upgrade_hint": upgrade_hint,
+            "source_stale_warning": source_stale_warning,
+            "hints": hints,
+        }),
+        FlowMode::FullJson => {
+            let mut value = serde_json::to_value(&view).unwrap_or(Value::Null);
+            add_notes(&mut value, &hints);
+            value
         }
-    }
-    Ok(json_enveloped(service, result))
+    };
+    Ok(json_enveloped(service, payload))
 }
 
 pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
