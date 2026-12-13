@@ -8,6 +8,7 @@ import type {
   HierarchyTreeMode,
   ReflexionMode,
   Relation,
+  TreemapMode,
   ViewFilters,
   ViewKind,
 } from "../api/types";
@@ -96,6 +97,8 @@ export interface ViewRecipe {
   reflexionViolationsOnly: boolean;
   /** 逻辑反射作用域（模块 ID 或文件路径前缀）。 */
   reflexionScope: string | null;
+  /** Treemap 视角：物理目录分布 / 逻辑域热点。 */
+  treemapMode: TreemapMode;
   /** 事件流协议家族筛选；空数组表示全部。 */
   eventsBrokers: Array<"kafka" | "amqp" | "nats" | "redis" | "bus">;
   /** 事件通道健康态筛选；空数组表示全部。 */
@@ -211,6 +214,7 @@ export function defaultRecipe(): ViewRecipe {
     clusterMinSize: 2,
     reflexionViolationsOnly: false,
     reflexionScope: null,
+    treemapMode: "physical",
     eventsBrokers: [],
     eventsHealth: [],
     eventsScope: null,
@@ -281,6 +285,7 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     clusterResolution: Math.max(0.4, Math.min(2.5, Number.isFinite(recipe.clusterResolution) ? recipe.clusterResolution : 1)),
     clusterMinSize: Math.max(1, Math.min(1000, Math.round(recipe.clusterMinSize))),
     reflexionScope: recipe.reflexionScope?.trim() || null,
+    treemapMode: recipe.treemapMode === "logical" ? "logical" : "physical",
     eventsBrokers: uniqueSorted(recipe.eventsBrokers),
     eventsHealth: uniqueSorted(recipe.eventsHealth),
     eventsScope: recipe.eventsScope?.trim() || null,

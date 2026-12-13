@@ -87,6 +87,7 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("erd_hops", String(normalized.dataErdHops));
   params.set("data_limit", String(normalized.dataLimit));
   params.set("data_hide_tests", normalized.dataHideTests ? "1" : "0");
+  params.set("treemap_mode", normalized.treemapMode);
   params.set("reflexion_mode", normalized.reflexionMode);
   params.set("cluster_resolution", String(normalized.clusterResolution));
   params.set("cluster_hide_isolated", normalized.clusterHideIsolated ? "1" : "0");
@@ -181,6 +182,7 @@ export function parseRecipe(hash: string): ViewRecipe {
     dataErdHops: numberValue(params.get("erd_hops"), defaults.dataErdHops),
     dataLimit: numberValue(params.get("data_limit"), defaults.dataLimit),
     dataHideTests: boolValue(params.get("data_hide_tests"), defaults.dataHideTests),
+    treemapMode: params.get("treemap_mode") === "logical" ? "logical" : defaults.treemapMode,
     reflexionMode: params.get("reflexion_mode") === "reflect" ? "reflect" : defaults.reflexionMode,
     clusterResolution: numberValue(params.get("cluster_resolution"), defaults.clusterResolution),
     clusterHideIsolated: boolValue(params.get("cluster_hide_isolated"), defaults.clusterHideIsolated),

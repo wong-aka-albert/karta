@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audit;
+pub mod cochange;
 pub mod error;
 pub mod export;
 pub mod extract;
@@ -35,6 +36,12 @@ pub mod view;
 #[cfg(feature = "fs")]
 pub use audit::audit;
 pub use audit::{AuditCounts, AuditIssue, AuditOptions, AuditReport, EdgeEvidence};
+#[cfg(feature = "fs")]
+pub use cochange::collect_cochange;
+pub use cochange::{
+    CochangePair, CochangeSnapshot, DEFAULT_COCHANGE_HALF_LIFE_DAYS, DEFAULT_COCHANGE_WINDOW_DAYS,
+    MAX_COCHANGE_WINDOW_DAYS,
+};
 pub use error::{KartaError, Result};
 pub use export::{
     ExportDocument, ExportFormat, ExportRequest, ExportView, ExportViewOptions, ViewSnapshot,
@@ -84,40 +91,53 @@ pub use route::{RouteMatch, RouteTrie, Segments};
 pub use store::{GraphFile, SCHEMA_VERSION, display_path};
 pub use view::{
     ALLOWLIST_VIOLATION_REASON, ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ARCH_SPEC_FILE,
-    ARCH_SPEC_VERSION, AbsentRule, ArchBaseline, ArchChannelCounts, ArchEdge, ArchInitOptions,
-    ArchMetrics, ArchMode, ArchModule, ArchNode, ArchNodeKind, ArchOptions, ArchRule, ArchSpec,
-    ArchitectureView, AuditOverlay, AuditSymbol, BaselineDiff, BaselineEntry, ButterflyOptions,
-    ButterflyView, ClusterEdge, ClusterFile, ClusterGroupShare, ClusterNode, ClusterOptions,
-    ClusterSummary, ClusterView, ComponentCoupling, ContainerGraph, ContractContainer,
-    ContractEdge, ContractEndpointCard, ContractHealth, ContractOptions, ContractPartyNode,
-    ContractProtocol, ContractSide, ContractSummary, ContractsView, ContributingCallSite,
-    ContributingFilePair, ContributingOptions, ContributingPackage, ContributingView,
-    CouplingMetrics, CycleCause, DEFAULT_CLUSTER_LIMIT, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT,
-    DEFAULT_ERD_HOPS, DEFAULT_EVENT_LIMIT, DEFAULT_MAX_FILES, DEFAULT_MODULE_FILES,
-    DEFAULT_REFLEXION_LIMIT, DEFAULT_RESOLUTION, DEFAULT_UNMAPPED_LIMIT, DSM_MAX_LIMIT,
-    DataContainer, DataModelEdge, DataModelOptions, DataModelSummary, DataModelView, DataPartyNode,
-    DataPartySide, DataTableNode, DataViewMode, DomainContainer, DomainEdge, DomainEdgeKind,
-    DomainModelView, DomainOptions, DomainRole, DomainTypeNode, DsmCell, DsmCycleBlock,
-    DsmDirection, DsmGranularity, DsmItem, DsmOptions, DsmSequencing, DsmView, EntryCandidate,
-    EntryFlowView, EntryKind, EventBroker, EventChannelCard, EventChannelHealth, EventContainer,
-    EventEdge, EventPartyNode, EventSide, EventSummary, EventsOptions, EventsView, FileEdgeBucket,
-    FileGraph, FileId, FilterOptions, FlowEdgeKind, FlowLane, FlowLaneGranularity, FlowNode,
-    FlowOptions, FlowStep, HierarchyTreeMode, ImpactNode, ImpactOverlay, MAX_CONTRACT_EDGES,
+    ARCH_SPEC_VERSION, AbsentRule, AlignmentRibbon, AllowedDepSpec, ArchBaseline,
+    ArchChannelCounts, ArchDomain, ArchDomainKind, ArchDomainPatch, ArchEdge, ArchInitOptions,
+    ArchMetrics, ArchMode, ArchModule, ArchNode, ArchNodeKind, ArchOptions, ArchPatchMode,
+    ArchPatchPlan, ArchRule, ArchSpec, ArchitectureView, AuditOverlay, AuditSymbol, BaselineDiff,
+    BaselineEntry, ButterflyOptions, ButterflyView, ClusterEdge, ClusterFile, ClusterGroupShare,
+    ClusterNode, ClusterOptions, ClusterSummary, ClusterView, ComponentCoupling, ContainerGraph,
+    ContractContainer, ContractEdge, ContractEndpointCard, ContractHealth, ContractOptions,
+    ContractPartyNode, ContractProtocol, ContractSide, ContractSummary, ContractsView,
+    ContributingCallSite, ContributingFilePair, ContributingOptions, ContributingPackage,
+    ContributingView, CouplingMetrics, CycleCause, DEFAULT_CLUSTER_LIMIT, DEFAULT_CONTRACT_LIMIT,
+    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_EVENT_LIMIT, DEFAULT_MAX_FILES,
+    DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_RESOLUTION, DEFAULT_UNMAPPED_LIMIT,
+    DSM_MAX_LIMIT, DataContainer, DataModelEdge, DataModelOptions, DataModelSummary, DataModelView,
+    DataPartyNode, DataPartySide, DataTableNode, DataViewMode, DiscoveryConfig,
+    DomainAlignmentNode, DomainAlignmentNodeKind, DomainAlignmentView, DomainAnchors,
+    DomainAssignment, DomainAuditItem, DomainBoundaryRole, DomainContainer, DomainDockGroup,
+    DomainDockId, DomainEdge, DomainEdgeKind, DomainEngineOptions, DomainEngineOutput,
+    DomainEvidence, DomainFile, DomainFileEdge, DomainGovernanceDomain, DomainGovernanceEdge,
+    DomainGovernanceMetrics, DomainGovernanceView, DomainModelView, DomainOptions,
+    DomainProvenanceTier, DomainRole, DomainSignalBreakdown, DomainSignalKind, DomainTypeNode,
+    DsmCell, DsmCycleBlock, DsmDirection, DsmGranularity, DsmItem, DsmOptions, DsmSequencing,
+    DsmView, EntryCandidate, EntryFlowView, EntryKind, EventBroker, EventChannelCard,
+    EventChannelHealth, EventContainer, EventEdge, EventPartyNode, EventSide, EventSummary,
+    EventsOptions, EventsView, FileEdgeBucket, FileGraph, FileId, FilterOptions, FlowEdgeKind,
+    FlowLane, FlowLaneGranularity, FlowNode, FlowOptions, FlowStep, HierarchyTreeMode, ImpactNode,
+    ImpactOverlay, IncrementalDomainCache, IncrementalStats, MAX_CONTRACT_EDGES,
     MAX_CONTRACT_LIMIT, MAX_DATA_EDGES, MAX_DATA_LIMIT, MAX_ERD_HOPS, MAX_EVENT_EDGES,
     MAX_EVENT_LIMIT, MAX_RESOLUTION, MIN_CONTRACT_LIMIT, MIN_DATA_LIMIT, MIN_ERD_HOPS,
-    MIN_EVENT_LIMIT, MIN_RESOLUTION, MfasBreakEdge, MisplacedFile, ProposedCheckRequest,
+    MIN_EVENT_LIMIT, MIN_RESOLUTION, MfasBreakEdge, MisplacedFile, PprState, ProposedCheckRequest,
     ProposedCheckResult, ProposedVerdict, RULE_ALLOWLIST, RULE_BASELINE, RULE_FORBID,
-    ReflexionEdge, ReflexionMode, ReflexionModule, ReflexionOptions, ReflexionState,
-    ReflexionSummary, ReflexionView, SccAttribution, TableOwnershipStatus, TreemapNode,
-    TreemapNodeKind, TreemapOptions, TreemapView, UnmappedFile, ViewKind, ViewRecipe, WeightedEdge,
-    arch_init_draft, architecture_view, audit_overlay, butterfly_view, check_proposed_dependency,
-    cluster_view, compare_baseline, contracts_view, contributing_view, data_model_view,
-    discover_entry_points, domain_model_view, dsm_view, entry_flow_view, events_view, glob_match,
-    group_of, impact_overlay, reflexion_to_sarif, reflexion_view, relation_token,
-    stable_fingerprint, treemap_view,
+    RecomputeMode, ReflexionEdge, ReflexionMode, ReflexionModule, ReflexionOptions, ReflexionState,
+    ReflexionSummary, ReflexionView, SccAttribution, TableOwnershipStatus, TreemapMode,
+    TreemapNode, TreemapNodeKind, TreemapOptions, TreemapView, UnmappedFile, ViewKind, ViewRecipe,
+    WeightedEdge, arch_init_draft, architecture_view, architecture_view_with_spec, audit_overlay,
+    butterfly_view, check_proposed_dependency, cluster_view, compare_baseline,
+    compress_full_assignments, compute_domains, compute_domains_with_spec, contracts_view,
+    contributing_view, contributing_view_with_spec, data_model_view, discover_entry_points,
+    domain_alignment_view, domain_governance_view, domain_model_view, dsm_view, entry_flow_view,
+    events_view, glob_match, group_of, human_patch, impact_overlay, incremental_recompute_around,
+    reflexion_to_sarif, reflexion_view, relation_token, stable_fingerprint, treemap_view,
+    treemap_view_with_domains, treemap_view_with_spec, v_measure_from_contingency,
 };
 
 #[cfg(feature = "fs")]
-pub use view::arch_toml::{find_arch_spec, load_arch_spec, parse_arch_spec};
+pub use view::arch_toml::{
+    ApplyArchResult, ArchDiffPreview, apply_arch_patch_atomic, find_arch_spec, load_arch_spec,
+    parse_arch_spec, preview_arch_patch, sha256_hex,
+};
 #[cfg(feature = "fs")]
 pub use view::{load_arch_baseline, save_arch_baseline_atomic};

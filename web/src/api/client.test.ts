@@ -509,3 +509,83 @@ describe("HttpBridgeClient.contributing：v1 证据树查询串", () => {
     vi.unstubAllGlobals();
   });
 });
+
+/** Phase 2 文件级域接口的 Bridge 契约：URL 口径、If-Match 强 ETag 与错误如实冒泡。 */
+describe("HttpBridgeClient 域治理与 arch spec 写回", () => {
+  const filters = { hide_tests: true, extracted_only: false, relations: ["calls" as const] };
+
+  function stubFetch(requests: Array<{ url: string; init: RequestInit | undefined }>, body: unknown, status = 200) {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), init });
+      return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    });
+  }
+
+  it("domains/alignment 走 GET 只读视图端点，过滤参数原样进查询串", async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    stubFetch(requests, { domains: [], dock: [], edges: [], audit_queue: [], metrics: {}, warnings: [], truncated: false });
+    const client = new HttpBridgeClient();
+    await client.domains(filters);
+    await client.alignment(filters);
+    expect(requests.map((request) => new URL(request.url, "http://localhost").pathname)).toEqual([
+      "/api/view/domains",
+      "/api/view/alignment",
+    ]);
+    for (const request of requests) {
+      expect(request.init?.method).toBeUndefined();
+      const query = new URL(request.url, "http://localhost").searchParams;
+      expect(query.get("hide_tests")).toBe("true");
+      expect(query.get("relations")).toBe("calls");
+    }
+  });
+
+  it("archSpec / preview-diff 只用 GET/POST，预览不改盘", async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    stubFetch(requests, { diff: "", next_toml: "", sha256: "abc" });
+    const client = new HttpBridgeClient();
+    await client.archSpec();
+    await client.previewArchDiff([{ file: "src/a.rs", target: "order" }]);
+    expect(requests.map((request) => new URL(request.url, "http://localhost").pathname)).toEqual([
+      "/api/arch/spec",
+      "/api/arch/spec/preview-diff",
+    ]);
+    expect(requests[0]!.init).toBeUndefined();
+    expect(requests[1]!.init?.method).toBe("POST");
+    expect(requests[1]!.init?.body).toBe(JSON.stringify({ assignments: [{ file: "src/a.rs", target: "order" }] }));
+  });
+
+  it("PUT 带强 ETag：去引号、去 W/ 前缀后重新包一层双引号", async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    stubFetch(requests, { sha256: "next", bytes: 10, spec: {} });
+    const client = new HttpBridgeClient();
+    await client.applyArchSpec([{ file: "src/a.rs", target: "billing", locked: true }], 'W/"deadbeef"');
+    const [request] = requests;
+    expect(request!.init?.method).toBe("PUT");
+    const headers = request!.init?.headers as Record<string, string>;
+    expect(headers["If-Match"]).toBe('"deadbeef"');
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(request!.init?.body).toBe(JSON.stringify({
+      assignments: [{ file: "src/a.rs", target: "billing", locked: true }],
+    }));
+  });
+
+  it("412/428 不吞掉：服务端文案原样冒泡给 UI", async () => {
+    const bodies: Array<[number, string]> = [
+      [412, JSON.stringify({ error: { message: "Precondition Failed: sha256 不匹配" } })],
+      [428, "Precondition Required: 缺少 If-Match 头"],
+      [403, JSON.stringify({ error: { message: "Forbidden: 需要以 karta viz --allow-write 启动" } })],
+    ];
+    const client = new HttpBridgeClient();
+    for (const [status, body] of bodies) {
+      vi.stubGlobal("fetch", async () => new Response(body, { status }));
+      await expect(client.applyArchSpec([], '"stale"')).rejects.toThrow(
+        status === 428 ? /缺少 If-Match/ : status === 412 ? /sha256 不匹配/ : /--allow-write/,
+      );
+    }
+  });
+
+  it("Bridge 不提供局部 ACL Push：明确拒绝而不是伪造一份视图", async () => {
+    const client = new HttpBridgeClient();
+    await expect(client.recomputeDomainIncremental([], filters)).rejects.toThrow(/仅在 WASM Graph Worker/);
+  });
+});

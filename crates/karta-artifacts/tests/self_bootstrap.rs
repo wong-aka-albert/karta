@@ -3,17 +3,24 @@
 //! 本文件包含:
 //! - [`self_bootstrap_http_contract_links_client_and_server`] —把真实
 //!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api.rs` 放进临时工作区索引,
-//!   验证 20 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
+//!   验证 26 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
 //! - [`mcp_tools_of_this_repository_are_all_discovered`] —真实 `karta-mcp/src/tools.rs`
-//!   的 18 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器。
+//!   的 20 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
+//! - [`root_arch_spec_maps_the_real_repository_into_fifteen_domains`] —用生产索引器
+//!   在进程内重建**真实本仓图**,再与工作区根 `karta.arch.toml` 做 15 域一致性对照
+//!   (未归档、域覆盖、关键文件归属、守恒与确定性)。
 //!
-//! 真实文件通过 `include_str!` 在编译期嵌入:测试不依赖当前工作目录,也不会读仓库外路径。
+//! 前两个测试的真实文件通过 `include_str!` 在编译期嵌入:不依赖当前工作目录,也不读
+//! 仓库外路径。第三个测试按 `CARGO_MANIFEST_DIR` 定位本仓根重新索引:仍然只读仓内文件,
+//! 不依赖任何预置 `target/` 图、不递归调用 cargo,缺失资源时直接失败而不是静默跳过。
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use karta_core::{
-    DEFAULT_IMPACT_RELATIONS, ExtractorRegistry, Graph, IndexOptions, NodeKind, QueryOptions,
-    Relation, impact_many, trace_paths,
+    DEFAULT_IMPACT_RELATIONS, DomainEngineOptions, ExtractorRegistry, FileGraph, FilterOptions,
+    Graph, IndexOptions, NodeKind, QueryOptions, ReflexionOptions, Relation,
+    compute_domains_with_spec, impact_many, parse_arch_spec, reflexion_view, trace_paths,
 };
 
 const CLIENT_TS: &str = include_str!("../../../web/src/api/client.ts");
@@ -80,7 +87,39 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         .copied()
         .filter(|node| node.id.starts_with("endpoint:http:"))
         .collect();
-    assert_eq!(http.len(), 21, "服务端 21 个 /api 路由: {http:#?}");
+    let actual = http
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from([
+        "endpoint:http:GET:/api/arch/draft",
+        "endpoint:http:GET:/api/arch/spec",
+        "endpoint:http:GET:/api/export",
+        "endpoint:http:GET:/api/git-diff",
+        "endpoint:http:GET:/api/overlay/audit",
+        "endpoint:http:GET:/api/search",
+        "endpoint:http:GET:/api/source",
+        "endpoint:http:GET:/api/status",
+        "endpoint:http:GET:/api/view/alignment",
+        "endpoint:http:GET:/api/view/arch",
+        "endpoint:http:GET:/api/view/butterfly",
+        "endpoint:http:GET:/api/view/cluster",
+        "endpoint:http:GET:/api/view/contracts",
+        "endpoint:http:GET:/api/view/contributing",
+        "endpoint:http:GET:/api/view/data",
+        "endpoint:http:GET:/api/view/domain",
+        "endpoint:http:GET:/api/view/domains",
+        "endpoint:http:GET:/api/view/dsm",
+        "endpoint:http:GET:/api/view/events",
+        "endpoint:http:GET:/api/view/flow",
+        "endpoint:http:GET:/api/view/path",
+        "endpoint:http:GET:/api/view/reflexion",
+        "endpoint:http:GET:/api/view/treemap",
+        "endpoint:http:POST:/api/arch/spec/preview-diff",
+        "endpoint:http:POST:/api/overlay/impact",
+        "endpoint:http:PUT:/api/arch/spec",
+    ]);
+    assert_eq!(actual, expected, "服务端 /api 路由集合: {http:#?}");
 
     // 每个端点都必须由真实 handler 处理,且没有"契约漂移"占位节点。
     let dispatcher = graph
@@ -248,4 +287,208 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
         handled.dst
     );
     assert_ne!(handled.dst, dispatcher.id);
+}
+
+/// 工作区根 `karta.arch.toml` 的 v2 单元清单(15 个领域,声明顺序无关)。
+const EXPECTED_DOMAINS: [&str; 15] = [
+    "core",
+    "treesitter",
+    "artifacts",
+    "rust",
+    "js",
+    "python",
+    "go",
+    "java",
+    "cpp",
+    "mcp",
+    "viz_server",
+    "viz_web",
+    "cli",
+    "web",
+    "tooling",
+];
+
+/// 根配置的 15 域参照;编译期嵌入,配置改动会触发测试重编译。
+const ROOT_ARCH_SPEC: &str = include_str!("../../../karta.arch.toml");
+
+/// 真实本仓图 + 根 `karta.arch.toml` 的 15 域一致性门禁。
+///
+/// 这里用生产索引器在进程内重建真实本仓图(只读仓内文件、不跑 git 共变、不递归 cargo),
+/// 因而不依赖 `target/` 里可能缺失或过期的图产物;真实文件缺失时测试直接失败,
+/// 不会退回合成夹具制造假通过。
+#[test]
+fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(
+        root.join("karta.arch.toml").is_file(),
+        "定位不到本仓根目录: {}",
+        root.display()
+    );
+    let spec =
+        parse_arch_spec(ROOT_ARCH_SPEC).expect("工作区根 karta.arch.toml 必须是合法 v2 配置");
+    assert_eq!(spec.version, 2);
+    let declared = spec
+        .domains
+        .iter()
+        .map(|domain| domain.id.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        declared,
+        EXPECTED_DOMAINS.into_iter().collect::<BTreeSet<_>>(),
+        "根配置的 15 个领域声明发生变化: {declared:?}"
+    );
+
+    // 生产索引器 + 默认排除规则(尊重 .gitignore、剪掉 target/node_modules)。
+    let options = IndexOptions {
+        threads: 1,
+        ..IndexOptions::default()
+    };
+    let (graph, _manifest) =
+        karta_artifacts::build_index(&root, &options, &language_registry()).expect("索引真实本仓");
+    let indexed_files = graph
+        .nodes()
+        .filter(|node| node.kind == NodeKind::File)
+        .filter(|node| !node.is_test_heuristic())
+        .map(|node| node.file.clone())
+        .collect::<BTreeSet<_>>();
+    assert!(
+        indexed_files.len() >= 150,
+        "真实本仓图文件数异常({}): 索引根目录可能不对",
+        indexed_files.len()
+    );
+
+    // 1) 与 `karta arch check` 同口径的未归档必须为 0(隐藏测试文件后逐文件匹配)。
+    let reflexion = reflexion_view(&graph, &spec, &ReflexionOptions::default());
+    assert!(
+        reflexion.unmapped_files.is_empty(),
+        "根配置未覆盖这些真实文件: {:#?}",
+        reflexion.unmapped_files
+    );
+    assert_eq!(reflexion.summary.module_count, EXPECTED_DOMAINS.len());
+
+    // 2) 15 个声明域各自至少命中一个真实文件,不允许空 glob 蒙混。
+    let mut per_domain = std::collections::BTreeMap::<&str, usize>::new();
+    for file in &indexed_files {
+        let domain = spec
+            .domain_of(file)
+            .unwrap_or_else(|| panic!("真实文件未归档: {file}"));
+        *per_domain.entry(domain.id.as_str()).or_insert(0) += 1;
+    }
+    for domain in EXPECTED_DOMAINS {
+        assert!(
+            per_domain.get(domain).copied().unwrap_or(0) > 0,
+            "领域 {domain} 没有命中任何真实文件: {per_domain:?}"
+        );
+    }
+
+    // 3) 关键真实文件归属:跨 crate / web / 构建脚本的声明顺序回归会在这里暴露。
+    for (file, domain) in [
+        ("crates/karta-core/src/view/reflexion.rs", "core"),
+        ("crates/karta-core/src/view/domain_engine/engine.rs", "core"),
+        ("crates/karta-artifacts/src/routes.rs", "artifacts"),
+        ("crates/karta-cli/src/main.rs", "cli"),
+        ("crates/karta-mcp/src/tools.rs", "mcp"),
+        ("crates/karta-viz-server/src/api.rs", "viz_server"),
+        ("crates/karta-viz-web/src/lib.rs", "viz_web"),
+        ("web/src/App.tsx", "web"),
+        ("web/src/api/client.ts", "web"),
+        ("web/vite.config.ts", "tooling"),
+        ("Cargo.toml", "tooling"),
+    ] {
+        assert_eq!(
+            spec.domain_of(file).map(|domain| domain.id.as_str()),
+            Some(domain),
+            "关键文件 {file} 归属错误"
+        );
+    }
+
+    // 4) 领域引擎在真实图上恰好落回 15 个声明域:无自动域、无空壳域、无 Dock 兜底。
+    // `/api/arch/*` 的处理文件已锁入 viz_server，对应自动锚点不得再留下零文件 arch 域。
+    let engine_options = DomainEngineOptions {
+        include_tests: false,
+        ..DomainEngineOptions::default()
+    };
+    let view = compute_domains_with_spec(&graph, Some(&spec), &engine_options).view;
+    assert_eq!(
+        view.domains.len(),
+        declared.len(),
+        "真实图投影不得包含未声明或零文件的自动空壳域: {:#?}",
+        view.domains
+            .iter()
+            .map(|domain| (&domain.id, domain.file_count))
+            .collect::<Vec<_>>()
+    );
+    let populated = view
+        .domains
+        .iter()
+        .filter(|domain| domain.file_count > 0)
+        .map(|domain| domain.id.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        populated, declared,
+        "真实图投影的有文件领域必须与根配置 15 域一致"
+    );
+    for domain in &view.domains {
+        if declared.contains(domain.id.as_str()) {
+            assert!(
+                domain.file_count > 0,
+                "领域 {} 在真实图里没有文件",
+                domain.id
+            );
+        }
+    }
+    assert!(
+        view.dock.iter().all(|dock| dock.files.is_empty()),
+        "真实仓不应有未归属/底座兜底文件: {:#?}",
+        view.dock
+    );
+
+    // 分母用引擎同款过滤口径推导:FileGraph 双 CSR 的文件字典剔除测试文件。
+    let file_graph = FileGraph::build(
+        &graph,
+        &FilterOptions {
+            hide_tests: false,
+            include_type_only: true,
+            include_build_dev: false,
+            ..FilterOptions::default()
+        },
+    );
+    let test_files = graph
+        .nodes()
+        .filter(|node| node.kind == NodeKind::File && node.is_test_heuristic())
+        .map(|node| node.file.clone())
+        .collect::<BTreeSet<_>>();
+    let expected = file_graph
+        .files()
+        .iter()
+        .filter(|file| !test_files.contains(*file))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let actual = view
+        .domains
+        .iter()
+        .flat_map(|domain| domain.files.iter())
+        .chain(view.dock.iter().flat_map(|dock| dock.files.iter()))
+        .map(|file| file.file.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected, "领域视图与 FileGraph 的文件集合不守恒");
+    let total = view
+        .domains
+        .iter()
+        .map(|domain| domain.file_count)
+        .sum::<usize>()
+        + view.dock.iter().map(|dock| dock.files.len()).sum::<usize>();
+    assert_eq!(
+        total,
+        expected.len(),
+        "领域 file_count 汇总与 FileGraph 文件字典不守恒"
+    );
+
+    // 5) 确定性:同一张真实图重复投影必须字节一致。
+    let second = compute_domains_with_spec(&graph, Some(&spec), &engine_options).view;
+    assert_eq!(
+        serde_json::to_string(&view).expect("序列化领域视图"),
+        serde_json::to_string(&second).expect("序列化领域视图"),
+        "真实本仓图的领域投影不稳定"
+    );
 }

@@ -11,16 +11,19 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use karta_core::{
-    ArchSpec, ClusterOptions, ContractOptions, ContributingOptions, DataModelOptions,
-    DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
-    FlowOptions, Graph, GraphFile, IndexManifest, IndexStatus, NodeKind, QueryOptions,
-    ReflexionOptions, Relation, SymbolQuery, architecture_view, audit_overlay, butterfly_view,
-    cluster_view, contracts_view, contributing_view, data_model_view, domain_model_view, dsm_view,
-    entry_flow_view, events_view, export_view, impact_overlay, reflexion_view, resolve_target,
-    search, symbol_context, trace_paths, treemap_view,
+    ArchDomain, ArchDomainKind, ArchSpec, ClusterOptions, ContractOptions, ContributingOptions,
+    DataModelOptions, DomainAssignment, DomainEngineOptions, DomainOptions, EventsOptions,
+    ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowOptions, Graph, GraphFile,
+    IncrementalDomainCache, IndexManifest, IndexStatus, NodeKind, QueryOptions, ReflexionOptions,
+    Relation, SymbolQuery, TreemapOptions, architecture_view, audit_overlay, butterfly_view,
+    cluster_view, contracts_view, contributing_view, data_model_view, domain_alignment_view,
+    domain_model_view, dsm_view, entry_flow_view, events_view, export_view, human_patch,
+    impact_overlay, reflexion_view, resolve_target, search, symbol_context, trace_paths,
+    treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -31,6 +34,11 @@ pub struct VizEngine {
     graph_file: GraphFile,
     graph: Graph,
     manifest: IndexManifest,
+    /// 领域发现的增量缓存（亲和矩阵 + PPR 稀疏状态 + 全量投影）。
+    ///
+    /// WASM 是单线程，`RefCell` 是这里唯一需要的内部可变性：`domains`/`alignment` 的
+    /// 首次全量结果建立缓存，`recomputeDomainIncremental` 只在其上做 ACL 局部更新。
+    domain_cache: RefCell<Option<IncrementalDomainCache>>,
 }
 
 #[wasm_bindgen]
@@ -51,6 +59,7 @@ impl VizEngine {
             graph_file,
             graph,
             manifest,
+            domain_cache: RefCell::new(None),
         })
     }
 
@@ -199,13 +208,83 @@ impl VizEngine {
         to_json(events_view(&self.graph, &options))
     }
 
-    /// 文件指标 Treemap。
-    pub fn treemap(&self, options_json: &str) -> Result<String, JsValue> {
-        to_json(treemap_view(
+    /// 双视角文件指标 Treemap；可选第二个参数为 ArchSpec JSON 或 `null`。
+    pub fn treemap(
+        &self,
+        options_json: &str,
+        spec_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        let spec =
+            parse_optional_arch_spec(spec_json.as_deref().unwrap_or("null")).map_err(js_error)?;
+        let options: TreemapOptions = parse_or_default(options_json)?;
+        to_json(treemap_view_with_spec(
             &self.graph,
             &self.graph_file,
-            &parse_or_default(options_json)?,
+            spec.as_ref(),
+            &options,
         ))
+    }
+
+    /// 文件级领域治理投影。
+    pub fn domains(&self, spec_json: &str, options_json: &str) -> Result<String, JsValue> {
+        let spec = parse_optional_arch_spec(spec_json).map_err(js_error)?;
+        let options = parse_domain_options(options_json)?;
+        let mut guard = self.domain_cache.borrow_mut();
+        let cache = guard.get_or_insert_with(|| {
+            IncrementalDomainCache::new(&self.graph, spec.as_ref(), &options)
+        });
+        to_json(cache.sync(&self.graph, spec.as_ref(), &options))
+    }
+
+    /// 物理—逻辑 Alluvial 投影。
+    pub fn alignment(&self, spec_json: &str, options_json: &str) -> Result<String, JsValue> {
+        let spec = parse_optional_arch_spec(spec_json).map_err(js_error)?;
+        let options = parse_domain_options(options_json)?;
+        let mut guard = self.domain_cache.borrow_mut();
+        let cache = guard.get_or_insert_with(|| {
+            IncrementalDomainCache::new(&self.graph, spec.as_ref(), &options)
+        });
+        let view = cache.sync(&self.graph, spec.as_ref(), &options);
+        to_json(domain_alignment_view(view))
+    }
+
+    /// 纯内存 MDL/人工补丁；最终 TOML Diff 由 TypeScript 渲染。
+    pub fn preview_mdl_patch(
+        &self,
+        spec_json: &str,
+        assignments_json: &str,
+    ) -> Result<String, JsValue> {
+        // 即使补丁生成不需要配置，也先校验输入，避免离线预览与 Bridge 口径分叉。
+        let _ = parse_optional_arch_spec(spec_json).map_err(js_error)?;
+        let assignments: Vec<DomainAssignment> =
+            serde_json::from_str(assignments_json).map_err(js_error)?;
+        to_json(human_patch(&assignments))
+    }
+
+    /// 审计改派后的 Worker 重算；只修改内存 ArchSpec，不触碰 localStorage 或磁盘。
+    ///
+    /// 走增量路径：命中缓存时只把改派文件的 pin/seed/locked 写回缓存 PPR 状态，跑
+    /// `incremental_recompute_around` 的 ≤3 跳残差推送，再做局部重投影；缓存不适用
+    /// （参数/结构/解锁改派/换图）时明确回退全量。
+    #[wasm_bindgen(js_name = recomputeDomainIncremental)]
+    pub fn recompute_domain_incremental(
+        &self,
+        spec_json: &str,
+        assignments_json: &str,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        let mut spec = parse_optional_arch_spec(spec_json)
+            .map_err(js_error)?
+            .unwrap_or_default();
+        let assignments: Vec<DomainAssignment> =
+            serde_json::from_str(assignments_json).map_err(js_error)?;
+        apply_assignments_to_spec(&mut spec, &assignments).map_err(js_error)?;
+        let options = parse_domain_options(options_json)?;
+        let mut guard = self.domain_cache.borrow_mut();
+        // 首次调用（此前没取过 domains/alignment）直接按改派后的 spec 建立缓存，只算一次。
+        let cache = guard
+            .get_or_insert_with(|| IncrementalDomainCache::new(&self.graph, Some(&spec), &options));
+        to_json(cache.reassign(&self.graph, &spec, &options))
     }
 
     /// 四态逻辑反射:第一个参数是宿主解析好的 `ArchSpec` JSON(TOML 解析留在宿主层)。
@@ -365,12 +444,85 @@ fn parse_or_default<T: DeserializeOwned + Default>(text: &str) -> Result<T, JsVa
     }
 }
 
+fn parse_domain_options(text: &str) -> Result<DomainEngineOptions, JsValue> {
+    if text.trim().is_empty() {
+        return Ok(DomainEngineOptions::default());
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(js_error)?;
+    let mut options: DomainEngineOptions =
+        serde_json::from_value(value.clone()).map_err(js_error)?;
+    if let Some(hide_tests) = value
+        .get("filters")
+        .and_then(|filters| filters.get("hide_tests"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.include_tests = !hide_tests;
+    }
+    Ok(options)
+}
+
+fn parse_optional_arch_spec(spec_json: &str) -> Result<Option<ArchSpec>, String> {
+    if spec_json.trim().is_empty() || spec_json.trim() == "null" {
+        Ok(None)
+    } else {
+        parse_arch_spec(spec_json).map(Some)
+    }
+}
+
+fn apply_assignments_to_spec(
+    spec: &mut ArchSpec,
+    assignments: &[DomainAssignment],
+) -> Result<(), String> {
+    for assignment in assignments {
+        let file = assignment.file.trim().replace('\\', "/");
+        let target = assignment.target.trim();
+        if file.is_empty() || target.is_empty() {
+            return Err("改派文件与目标域不能为空".to_string());
+        }
+        for domain in &mut spec.domains {
+            domain.pinned_files.retain(|pinned| pinned != &file);
+        }
+        let index = match spec.domains.iter().position(|domain| domain.id == target) {
+            Some(index) => index,
+            None => {
+                let kind = if matches!(target, "shared_kernel" | "shared_contract" | "infra") {
+                    ArchDomainKind::Open
+                } else {
+                    ArchDomainKind::Closed
+                };
+                spec.domains.push(ArchDomain {
+                    id: target.to_string(),
+                    label: target.to_string(),
+                    kind,
+                    ..ArchDomain::default()
+                });
+                spec.domains.len() - 1
+            }
+        };
+        if assignment.locked.unwrap_or(true) {
+            spec.domains[index].pinned_files.push(file);
+        } else {
+            spec.domains[index].include_globs.push(file);
+        }
+    }
+    spec.normalize();
+    spec.rebuild_allow_rules();
+    if !spec.domains.is_empty() {
+        let problems = spec.validate();
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+    }
+    Ok(())
+}
+
 /// 宿主/前端给的 `ArchSpec` JSON:先归一化再结构校验。
 ///
 /// 用纯 `String` 错误是为了能在原生 `cargo test` 里直接断言(构造 `JsValue` 只在 wasm32 可用)。
 fn parse_arch_spec(spec_json: &str) -> Result<ArchSpec, String> {
     let mut spec: ArchSpec = serde_json::from_str(spec_json).map_err(|error| error.to_string())?;
     spec.normalize();
+    spec.rebuild_allow_rules();
     let problems = spec.validate();
     if !problems.is_empty() {
         return Err(format!(
@@ -383,6 +535,25 @@ fn parse_arch_spec(spec_json: &str) -> Result<ArchSpec, String> {
 
 fn to_json<T: serde::Serialize>(value: T) -> Result<String, JsValue> {
     serde_json::to_string(&value).map_err(js_error)
+}
+
+#[cfg(test)]
+impl VizEngine {
+    /// 只测试用：读取领域增量缓存计数（不进入 WASM 导出面，也不进 JSON 合约）。
+    fn domain_cache_stats(&self) -> Option<karta_core::IncrementalStats> {
+        self.domain_cache
+            .borrow()
+            .as_ref()
+            .map(|cache| cache.stats())
+    }
+
+    /// 只测试用：最近一次领域重算走的路径。
+    fn domain_cache_mode(&self) -> Option<karta_core::RecomputeMode> {
+        self.domain_cache
+            .borrow()
+            .as_ref()
+            .map(|cache| cache.mode())
+    }
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -406,6 +577,156 @@ mod tests {
         assert!(arch["nodes"].is_array());
         let status: serde_json::Value = serde_json::from_str(&engine.status().unwrap()).unwrap();
         assert_eq!(status["state"], "ready");
+        let domains: serde_json::Value =
+            serde_json::from_str(&engine.domains("null", "").unwrap()).unwrap();
+        assert_eq!(domains["domains"].as_array().map(Vec::len), Some(0));
+        assert_eq!(domains["dock"].as_array().map(Vec::len), Some(4));
+        let alignment: serde_json::Value =
+            serde_json::from_str(&engine.alignment("null", "").unwrap()).unwrap();
+        assert_eq!(alignment["ribbons"].as_array().map(Vec::len), Some(0));
+        let treemap: serde_json::Value =
+            serde_json::from_str(&engine.treemap("", None).unwrap()).unwrap();
+        assert_eq!(treemap["total_files"], 0);
+        let patch: serde_json::Value =
+            serde_json::from_str(&engine.preview_mdl_patch("null", "[]").unwrap()).unwrap();
+        assert_eq!(patch["domains"].as_array().map(Vec::len), Some(0));
+        let recomputed: serde_json::Value = serde_json::from_str(
+            &engine
+                .recompute_domain_incremental("null", "[]", "")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(recomputed["domains"].as_array().map(Vec::len), Some(0));
+    }
+
+    /// 从治理投影 JSON 里取文件的最终归属 ID。
+    fn domain_of_json(view: &serde_json::Value, file: &str) -> Option<String> {
+        let groups = view["domains"]
+            .as_array()?
+            .iter()
+            .chain(view["dock"].as_array()?.iter());
+        for group in groups {
+            for entry in group["files"].as_array().into_iter().flatten() {
+                if entry["file"] == file {
+                    return entry["domain_id"].as_str().map(str::to_string);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn incremental_recompute_reuses_domain_cache_and_moves_reassigned_file() {
+        use karta_core::RecomputeMode;
+        use karta_core::{Confidence, Edge, Node};
+
+        // 两个域 + 一条链 + 一个孤立文件：改派孤立文件，邻域结论完全稳定。
+        let mut graph = Graph::new();
+        for path in ["alpha/a.rs", "alpha/b.rs", "alpha/c.rs", "gamma/solo.rs"] {
+            graph.add_node(Node::file_with_meta(path, 10, Some("rust")));
+            graph.add_node(Node {
+                id: format!("{path}::run"),
+                label: "run".into(),
+                kind: NodeKind::Function,
+                file: path.into(),
+                line: 1,
+                end_line: 2,
+                signature: None,
+                language: Some("rust".into()),
+            });
+        }
+        for (src, dst) in [("alpha/a.rs", "alpha/b.rs"), ("alpha/b.rs", "alpha/c.rs")] {
+            graph.add_edge(Edge {
+                src: format!("{src}::run"),
+                dst: format!("{dst}::run"),
+                relation: Relation::Calls,
+                confidence: Confidence::Extracted,
+                file: Some(src.into()),
+                line: 2,
+                scope: Default::default(),
+                provenance: Default::default(),
+            });
+        }
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+
+        let spec = r#"{"version":2,"mode":"allowlist","domains":[
+            {"id":"billing","label":"Billing","include_globs":["billing/**"],"exclude_globs":[],"pinned_files":["alpha/a.rs"]},
+            {"id":"shipping","label":"Shipping","include_globs":["shipping/**"],"exclude_globs":[]}
+        ],"forbid":[]}"#;
+
+        // 首次 domains 建立缓存；alignment 命中同一份，不再全量重算。
+        let base: serde_json::Value =
+            serde_json::from_str(&engine.domains(spec, "").unwrap()).unwrap();
+        assert_eq!(engine.domain_cache_stats().map(|stats| stats.full), Some(1));
+        let alignment: serde_json::Value =
+            serde_json::from_str(&engine.alignment(spec, "").unwrap()).unwrap();
+        assert!(alignment["ribbons"].is_array());
+        assert_eq!(
+            engine.domain_cache_stats().map(|stats| stats.full),
+            Some(1),
+            "alignment 必须复用 domains 建立的缓存"
+        );
+        assert_eq!(
+            domain_of_json(&base, "gamma/solo.rs").as_deref(),
+            Some("unassigned")
+        );
+
+        // 审计改派：根目录孤立文件 → shipping，走 ACL 局部更新。
+        let assignments = r#"[{"file":"gamma/solo.rs","target":"shipping"}]"#;
+        let recomputed: serde_json::Value = serde_json::from_str(
+            &engine
+                .recompute_domain_incremental(spec, assignments, "")
+                .unwrap(),
+        )
+        .unwrap();
+        let stats = engine.domain_cache_stats().expect("缓存必须已建立");
+        assert_eq!(stats.full, 1, "正常改派不得回退全量");
+        assert_eq!(stats.incremental, 1);
+        assert_eq!(stats.acl_files, 1);
+        assert_eq!(stats.moved_files, 1);
+        assert_eq!(engine.domain_cache_mode(), Some(RecomputeMode::Incremental));
+        assert_eq!(
+            domain_of_json(&recomputed, "gamma/solo.rs").as_deref(),
+            Some("shipping")
+        );
+        // 其余文件不受影响，总数守恒。
+        assert_eq!(
+            domain_of_json(&recomputed, "alpha/b.rs"),
+            domain_of_json(&base, "alpha/b.rs")
+        );
+        assert_eq!(
+            engine.domain_cache_mode(),
+            Some(RecomputeMode::Incremental),
+            "命中路径必须留在增量分支"
+        );
+
+        // 再用原始 spec 请求 domains：pin 与缓存不同 ⇒ 明确回退全量并回到基线。
+        let again: serde_json::Value =
+            serde_json::from_str(&engine.domains(spec, "").unwrap()).unwrap();
+        assert_eq!(
+            engine.domain_cache_stats().map(|stats| stats.full),
+            Some(2),
+            "pin 不同的请求必须全量重建"
+        );
+        assert_eq!(
+            domain_of_json(&again, "gamma/solo.rs").as_deref(),
+            Some("unassigned")
+        );
+
+        // filters/options 变化同样必须失效。
+        let filtered: serde_json::Value = serde_json::from_str(
+            &engine
+                .domains(spec, r#"{"filters":{"hide_tests":true}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(filtered["domains"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            engine.domain_cache_stats().map(|stats| stats.full),
+            Some(3),
+            "filters 变化必须失效缓存"
+        );
     }
 
     #[test]
@@ -856,10 +1177,10 @@ mod tests {
         let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
 
         // 宿主给的 ArchSpec:allowlist 下 a → b 没被允许,应判违规。
-        let spec = r#"{"version":1,"mode":"allowlist","modules":[
-            {"id":"a","label":"A","include":["a/**"],"exclude":[]},
-            {"id":"b","label":"B","include":["b/**"],"exclude":[]}
-        ],"allow":[],"forbid":[]}"#;
+        let spec = r#"{"version":2,"mode":"allowlist","domains":[
+            {"id":"a","label":"A","include_globs":["a/**"],"exclude_globs":[]},
+            {"id":"b","label":"B","include_globs":["b/**"],"exclude_globs":[]}
+        ],"forbid":[]}"#;
         let view: serde_json::Value =
             serde_json::from_str(&engine.reflexion(spec, "").unwrap()).unwrap();
         assert_eq!(view["summary"]["divergent_count"], 1);
@@ -867,10 +1188,10 @@ mod tests {
         assert_eq!(view["modules"].as_array().map(Vec::len), Some(2));
 
         // 大写关系名先归一化再判定(宿主与前端粘贴的 TOML 都可能带大小写)。
-        let allowed = r#"{"version":1,"mode":"allowlist","modules":[
-            {"id":"a","label":"A","include":["a/**"],"exclude":[]},
-            {"id":"b","label":"B","include":["b/**"],"exclude":[]}
-        ],"allow":[{"from":"a","to":"b","relations":["CALLS"]}],"forbid":[]}"#;
+        let allowed = r#"{"version":2,"mode":"allowlist","domains":[
+            {"id":"a","label":"A","include_globs":["a/**"],"exclude_globs":[],"allowed_dependencies":[{"target":"b","relations":["CALLS"]}]},
+            {"id":"b","label":"B","include_globs":["b/**"],"exclude_globs":[]}
+        ],"forbid":[]}"#;
         let parsed = parse_arch_spec(allowed).unwrap();
         assert_eq!(parsed.allow[0].relations, vec!["calls".to_string()]);
         let view: serde_json::Value =
@@ -878,7 +1199,7 @@ mod tests {
         assert_eq!(view["summary"]["divergent_count"], 0);
 
         // 结构错误的配置在入口就被拒(未声明模块的规则),不会带病算出一张图。
-        let broken = allowed.replace("\"to\":\"b\"", "\"to\":\"missing\"");
+        let broken = allowed.replace("\"target\":\"b\"", "\"target\":\"missing\"");
         let error = parse_arch_spec(&broken).expect_err("未声明模块必须报错");
         assert!(error.contains("missing"), "{error}");
 

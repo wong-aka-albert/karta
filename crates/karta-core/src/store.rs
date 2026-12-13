@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cochange::CochangeSnapshot;
 use crate::error::{KartaError, Result};
 use crate::extract::UnresolvedRef;
 use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
@@ -67,6 +68,9 @@ pub struct GraphFile {
     /// 单仓包/目录/文件物理层级；空数组由视图按图回退构建。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hierarchy: Vec<PhysicalUnit>,
+    /// 可选 Git 共变快照；旧图或 `--no-git` 构建保持缺省，不改变 schema 版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cochange: Option<CochangeSnapshot>,
     /// 解析器留下的**全部**引用(链接阶段的输入,增量重建要用)。
     ///
     /// 它**不是**盲区报告:里面的绝大部分已经被链接成边了。要表示"没连上的引用"
@@ -104,6 +108,7 @@ impl GraphFile {
             nodes,
             edges,
             hierarchy: graph.hierarchy().to_vec(),
+            cochange: graph.cochange.clone(),
             unresolved,
             dropped: Vec::new(),
             warnings: Vec::new(),
@@ -144,6 +149,7 @@ impl GraphFile {
             )));
         }
         graph.set_hierarchy(self.hierarchy.clone());
+        graph.set_cochange(self.cochange.clone());
         Ok(graph)
     }
 
@@ -284,6 +290,7 @@ impl GraphFile {
             nodes,
             edges,
             hierarchy: Vec::new(),
+            cochange: None,
             unresolved: Vec::new(),
             dropped: Vec::new(),
             warnings,

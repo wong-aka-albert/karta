@@ -1,0 +1,197 @@
+/**
+ * 三个新增形态的静态渲染冒烟测试（`renderToStaticMarkup`，不跑 effect）。
+ *
+ * 覆盖:
+ * - 加载中给进度提示而不是空白画布或假的 ReactFlow;
+ * - 工具栏始终给出视角/四态叠加开关，用户能确认自己在哪个形态;
+ * - 审计队列按优先级顺序渲染，并且在预览前**没有**任何写盘动作;
+ * - 只读状态下写回按钮不出现（不是先渲染再禁用）。
+ */
+
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type {
+  DataClient,
+  DomainAuditItem,
+  DomainGovernanceView as DomainGovernanceProjection,
+  DomainFile,
+} from "../api/types";
+import { defaultRecipe } from "../state/recipe";
+import { DomainAlignmentView } from "./DomainAlignmentView";
+import { DomainGovernanceView } from "./DomainGovernanceView";
+import { TreemapView } from "./TreemapView";
+import { DomainAuditQueue } from "../components/DomainAuditQueue";
+
+const noop = () => {};
+
+function file(overrides: Partial<DomainFile> = {}): DomainFile {
+  return {
+    file: "src/order/service.rs",
+    domain_id: "order",
+    domain_label: "订单",
+    boundary_role: "internal",
+    confidence: 0.62,
+    entropy: 0.4,
+    churn_score: 0.3,
+    revision_count: 12,
+    loc: 240,
+    margin: 0.1,
+    provenance_tier: "unsupervised_cluster",
+    conflict: false,
+    signals: [{ kind: "lexical", contribution: 0.4, evidence: ["orders", "route_hash:9f2a"] }],
+    secondary_roles: [],
+    encapsulation_leak: false,
+    leak_evidence: [],
+    mixed_direct_db_access: false,
+    ...overrides,
+  };
+}
+
+function queueItem(overrides: Partial<DomainAuditItem> = {}): DomainAuditItem {
+  return { ...file(), ...overrides };
+}
+
+const PROJECTION: DomainGovernanceProjection = {
+  domains: [
+    {
+      id: "order",
+      label: "订单",
+      kind: "closed",
+      file_count: 1,
+      loc: 240,
+      files: [file()],
+      smells: [],
+    },
+  ],
+  dock: [{ id: "shared_kernel", label: "SharedKernel", files: [] }],
+  edges: [],
+  audit_queue: [
+    queueItem({ file: "z/low.rs", confidence: 0.4 }),
+    queueItem({ file: "b/conflict.rs", conflict: true, confidence: 0.9 }),
+    queueItem({ file: "a/orphan.rs", domain_id: "unassigned", confidence: 0.3 }),
+  ],
+  metrics: {
+    v_measure: 0.84,
+    homogeneity: 0.8,
+    completeness: 0.9,
+    mean_dos: 1.2,
+    mean_dof: 0.2,
+    directory_purity: 0.75,
+  },
+  warnings: [],
+  truncated: false,
+};
+
+/** 只提供渲染所需的三个异步方法：其余能力在加载期不会被调用。 */
+function fakeClient(overrides: Partial<DataClient> = {}): DataClient {
+  return {
+    domains: async () => PROJECTION,
+    alignment: async () => ({
+      left_nodes: [],
+      right_nodes: [],
+      ribbons: [],
+      v_measure: 0,
+      homogeneity: 0,
+      completeness: 0,
+      mean_dos: 0,
+      mean_dof: 0,
+      directory_purity: 0,
+    }),
+    treemap: async () => ({ roots: [], total_files: 0, total_loc: 0, truncated: false }),
+    ...overrides,
+  } as unknown as DataClient;
+}
+
+describe("形态 1：四角色边界图渲染", () => {
+  it("加载中只给进度提示，工具栏与四态开关已在位", () => {
+    const html = renderToStaticMarkup(
+      <DomainGovernanceView
+        client={fakeClient()}
+        recipe={{ ...defaultRecipe(), view: "domain_governance" }}
+        filters={defaultRecipe().filters}
+        onRecipe={noop}
+        onNode={noop}
+        onEdge={noop}
+        onView={noop}
+        onBusinessEmpty={noop}
+      />,
+    );
+    expect(html).toContain("domain-governance-view");
+    expect(html).toContain("四角色域边界");
+    expect(html).toContain("四态叠加");
+    expect(html).toContain("共享 Dock");
+    expect(html).toContain("正在投影文件级业务域");
+    // 布局与 ELK 都在 Worker 里：加载期不可能有 ReactFlow 画布。
+    expect(html).not.toContain("react-flow");
+  });
+});
+
+describe("形态 3：物理-逻辑对齐渲染", () => {
+  it("加载中给出对齐进度，工具栏常驻指标口径", () => {
+    const html = renderToStaticMarkup(
+      <DomainAlignmentView
+        client={fakeClient()}
+        filters={defaultRecipe().filters}
+        onNode={noop}
+        onBusinessEmpty={noop}
+      />,
+    );
+    expect(html).toContain("domain-alignment-view");
+    expect(html).toContain("物理-逻辑对齐");
+    expect(html).toContain("只看错放");
+    expect(html).toContain("正在计算物理-逻辑对齐");
+  });
+});
+
+describe("形态 2：双视角 Treemap 工具栏", () => {
+  it("两个视角按钮都在位，默认高亮物理视角", () => {
+    const html = renderToStaticMarkup(
+      <TreemapView
+        client={fakeClient()}
+        theme="light"
+        filters={defaultRecipe().filters}
+        mode="physical"
+        onMode={noop}
+        audit={null}
+        impact={null}
+        onNode={noop}
+        onDrill={noop}
+      />,
+    );
+    expect(html).toContain("视角 A · 物理目录");
+    expect(html).toContain("视角 B · 逻辑域");
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("正在计算文件指标");
+  });
+});
+
+describe("审计队列渲染", () => {
+  it("按优先级排出冲突 → 低置信 → 未归属，并显示理由角标", () => {
+    const html = renderToStaticMarkup(
+      <DomainAuditQueue
+        client={fakeClient()}
+        view={PROJECTION}
+        filters={defaultRecipe().filters}
+        selectedFile={null}
+        onSelectFile={noop}
+        onSource={noop}
+        onNode={noop}
+        onApplied={noop}
+      />,
+    );
+    expect(html).toContain("域审计队列");
+    expect(html).toContain("3 条");
+    const order = ["归属冲突", "低置信", "未归属"].map((label) => html.indexOf(label));
+    expect(order[0]).toBeGreaterThan(-1);
+    expect(order[0]).toBeLessThan(order[1]!);
+    expect(order[1]).toBeLessThan(order[2]!);
+    // 五行信号名必须齐全（缺项补 0 也要能看出来）。
+    for (const label of ["结构", "锚点", "词法", "共变", "P0 规则"]) {
+      expect(html).toContain(label);
+    }
+    // 未预览前不应出现写盘按钮。
+    expect(html).not.toContain("写入 karta.arch.toml");
+    // 有暂存时才应启用「预览并应用」。
+    expect(html).toContain("先确认/改派至少一个文件");
+  });
+});

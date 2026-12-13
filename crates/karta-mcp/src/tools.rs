@@ -362,6 +362,20 @@ pub fn definitions() -> Value {
             }
         },
         {
+            "name": "query_domain_files",
+            "description": "查询图 2 业务领域文件。传 domain 返回该域预算化文件列表、四边界角色、置信度、五信号 Provenance、封装泄露与推荐读入口；不传 domain 返回全域摘要、V-measure/DoS/DoF 和低置信统计。include_shared=true 时才展开 SharedKernel/SharedContract/Infra/Unassigned。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string", "description": "可选:业务域 ID；include_shared=true 时也接受 dock ID" },
+                    "include_roles": { "type": "boolean", "default": true },
+                    "include_shared": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40 }
+                },
+                "required": []
+            }
+        },
+        {
             "name": "query_architecture_check",
             "description": "架构红线与业务域聚类。mode=cluster 返回确定性加权 Leiden 业务域(内聚度/耦合边/物理目录错位候选与真实 file:line 证据);mode=reflexion 读取工作区 karta.arch.toml,按 allowlist/denylist 规则做四态校验(一致/违规/缺失/未归档),每条违规带原因与调用处;mode=proposed 是动笔前的拟议依赖预检:判定是否违背规则、是否会在模块级成环,并推荐最多 3 个合法中转模块。",
             "inputSchema": {
@@ -433,7 +447,7 @@ pub fn definitions() -> Value {
             if ui_tool {
                 object.insert("_meta".into(), micro::definition_meta());
             }
-            // 19 个工具都不写工作区源码:`refresh` 只把磁盘图文件重载进内存,
+            // 20 个工具都不写工作区源码:`refresh` 只把磁盘图文件重载进内存,
             // 所以统一标只读 + 幂等 + 非破坏 + 不开外部世界。
             object.insert(
                 "annotations".into(),
@@ -449,8 +463,8 @@ pub fn definitions() -> Value {
     definitions
 }
 
-/// 首轮精简核心面暴露的 9 个高正交工具名。
-pub const CORE_TOOLS: [&str; 9] = [
+/// 首轮精简核心面暴露的 10 个高正交工具名。
+pub const CORE_TOOLS: [&str; 10] = [
     "find_symbol",
     "symbol_context",
     "impact",
@@ -458,6 +472,7 @@ pub const CORE_TOOLS: [&str; 9] = [
     "code_map",
     "query_contracts",
     "query_tables",
+    "query_domain_files",
     "query_architecture_check",
     "status",
 ];
@@ -465,9 +480,9 @@ pub const CORE_TOOLS: [&str; 9] = [
 /// MCP `tools/list` 暴露的工具档位。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Toolset {
-    /// 首轮精简核心面(9 个高正交工具,控 Schema token 预算)。
+    /// 首轮精简核心面(10 个高正交工具,控 Schema token 预算)。
     Core,
-    /// 全量 19 个工具(默认库行为,兼容历史客户端)。
+    /// 全量 20 个工具(默认库行为,兼容历史客户端)。
     #[default]
     Full,
 }
@@ -563,6 +578,7 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
         "domain_model" => domain_model_tool(service, args),
         "query_contracts" => query_contracts_tool(service, args),
         "query_tables" => query_tables_tool(service, args),
+        "query_domain_files" => query_domain_files_tool(service, args),
         "query_architecture_check" => query_architecture_check_tool(service, args),
         "query_events" => query_events_tool(service, args),
         "export_diagram" => export_diagram_tool(service, args),
@@ -874,6 +890,11 @@ fn query_contracts_tool(service: &GraphService, args: &Value) -> Result<Value, T
 /// `query_tables` 契约入口。
 fn query_tables_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
     views::query_tables(service, args)
+}
+
+/// `query_domain_files` 契约入口。
+fn query_domain_files_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+    views::query_domain_files(service, args)
 }
 
 /// `query_architecture_check` 契约入口。

@@ -31,7 +31,7 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    /// 绑定图服务;默认暴露全量 19 个工具。
+    /// 绑定图服务;默认暴露全量 20 个工具。
     pub fn new(service: Arc<GraphService>) -> Self {
         Self {
             service,
@@ -41,7 +41,7 @@ impl McpServer {
 
     /// 绑定图服务并按档位收敛 `tools/list`。
     ///
-    /// 档位只影响首轮暴露的工具数组;`tools/call` 仍允许调度全部 19 个工具,
+    /// 档位只影响首轮暴露的工具数组;`tools/call` 仍允许调度全部 20 个工具,
     /// 保护旧 Prompt 与内嵌微视图的内部调用。
     pub fn with_toolset(service: Arc<GraphService>, toolset: Toolset) -> Self {
         Self { service, toolset }
@@ -375,9 +375,9 @@ mod tests {
         let listed = server
             .handle_value(&json!({"jsonrpc": "2.0", "id": 30, "method": "tools/list"}))
             .expect("tools/list 有响应");
-        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(9));
+        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(10));
 
-        // core 档位只收敛 tools/list,调用面仍是全部 19 个工具。
+        // core 档位只收敛 tools/list,调用面仍是全部 20 个工具。
         for (name, arguments) in [
             ("graph_stats", json!({})),
             ("architecture", json!({"limit": 5})),

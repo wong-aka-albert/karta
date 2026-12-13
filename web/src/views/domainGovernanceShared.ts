@@ -1,0 +1,411 @@
+/**
+ * 形态 1/3（四角色域边界、物理-逻辑对齐）与审计队列共用的纯函数口径。
+ *
+ * 本文件包含:
+ * - [`DOMAIN_ROLE_LABELS`]/[`PROVENANCE_BADGES`]/[`SIGNAL_LABELS`] —卡片角标与信号名;
+ * - [`confidencePercent`]/[`confidenceTone`]/[`roleDistribution`] —置信度与角色分布条;
+ * - [`signalBars`] —五信号逐项贡献（结构 / 锚点 / 词法 / 共变 / P0 规则），缺项补 0;
+ * - [`auditPriority`]/[`sortAuditQueue`]/[`auditReasonLabels`] —审计队列排序与理由文案;
+ * - [`inspectorFromDomainFile`]/[`inspectorFromDomain`]/[`inspectorFromAlignmentRibbon`] —检视器映射;
+ * - [`assignmentTargets`]/[`isDockId`]/[`stageAssignment`] —人工改派决策的纯数据构造。
+ *
+ * 口径：这里只做格式化与排序，**不重新判定归属**。置信度、来源层级、泄露标记全部来自
+ * core 投影；人工动作只生成 [`DomainAssignment`]，真正改配置由 `archSpec.ts` 或 Bridge 完成。
+ */
+
+import type {
+  AlignmentRibbon,
+  DomainAlignmentNode,
+  DomainAuditItem,
+  DomainBoundaryRole,
+  DomainDockGroup,
+  DomainDockId,
+  DomainFile,
+  DomainGovernanceDomain,
+  DomainGovernanceMetrics,
+  DomainProvenanceTier,
+  DomainSignalKind,
+} from "../api/types";
+import type { DomainAssignment } from "../state/archSpec";
+import type { InspectorDetailSection, InspectorNode } from "../components/ui";
+import type { ViewRecipe } from "../state/recipe";
+
+/** `unassigned` 是「没有归属」的稳定 id，不是业务域。 */
+export const UNASSIGNED_ID = "unassigned";
+
+export const DOMAIN_ROLE_LABELS: Record<DomainBoundaryRole, string> = {
+  entrypoint: "Entrypoint",
+  exported_api: "ExportedApi",
+  internal: "Internal",
+  data_access: "DataAccess",
+};
+
+/** 角色顺序：与分区列一致，UI 的角色分布条也按这个顺序画。 */
+export const DOMAIN_ROLE_ORDER: readonly DomainBoundaryRole[] = [
+  "entrypoint",
+  "exported_api",
+  "internal",
+  "data_access",
+];
+
+/**
+ * 来源微徽章。
+ *
+ * 文案用短词（`explicit` / `anchor` …），完整解释放 `title`：卡片只有 78px 高，
+ * 长句会把置信度条挤掉；但鼠标悬停必须能读全，不牺牲可解释性。
+ */
+export const PROVENANCE_BADGES: Record<DomainProvenanceTier, { short: string; label: string }> = {
+  explicit_rule: { short: "explicit", label: "P0 显式规则（glob / pinned_files）" },
+  anchor_direct: { short: "anchor", label: "业务锚点直接命中（表 / 路由 / 主题）" },
+  multi_signal_consensus: { short: "multi", label: "结构 / 词法 / 共变多信号共识" },
+  single_signal_propagated: { short: "cochange", label: "单信号 + 图传播（含 Git 共变）" },
+  unsupervised_cluster: { short: "leiden", label: "仅 Leiden 无监督聚类，无业务信号" },
+};
+
+export const SIGNAL_LABELS: Record<DomainSignalKind, string> = {
+  struct: "结构",
+  anchor: "锚点",
+  lexical: "词法",
+  cochange: "共变",
+  p0: "P0 规则",
+};
+
+/** 五信号固定顺序：与规格里的“结构 / 锚点 / 词法 / 共变 / P0 规则”一致。 */
+export const SIGNAL_ORDER: readonly DomainSignalKind[] = ["struct", "anchor", "lexical", "cochange", "p0"];
+
+const DOCK_IDS: readonly string[] = ["shared_kernel", "shared_contract", "infra", UNASSIGNED_ID];
+
+export function isDockId(id: string): id is DomainDockId {
+  return DOCK_IDS.includes(id);
+}
+
+export const DOCK_LABELS: Record<DomainDockId, string> = {
+  shared_kernel: "SharedKernel",
+  shared_contract: "SharedContract",
+  infra: "Infra",
+  unassigned: "Unassigned",
+};
+
+/** 置信度百分比（四舍五入到整百分比；`0.695` 显示 70%，不显示 69%）。 */
+export function confidencePercent(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+}
+
+/** 置信度色阶：≥0.85 高、≥0.70 中、其余低（与审计队列的 0.70 门槛同口径）。 */
+export function confidenceTone(value: number): "high" | "medium" | "low" {
+  if (!Number.isFinite(value)) return "low";
+  if (value >= 0.85) return "high";
+  if (value >= 0.7) return "medium";
+  return "low";
+}
+
+/** 领域归属熵 → 0..1 的展示值（后端已归一化，这里只钳制）。 */
+export function entropyPercent(value: number): string {
+  return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+}
+
+/** 角色分布：按固定顺序给出段与百分比，和为 ~100%。 */
+export function roleDistribution(
+  files: readonly Pick<DomainFile, "boundary_role">[],
+): Array<{ role: DomainBoundaryRole; count: number; ratio: number }> {
+  const total = files.length;
+  return DOMAIN_ROLE_ORDER.map((role) => {
+    const count = files.filter((file) => file.boundary_role === role).length;
+    return { role, count, ratio: total === 0 ? 0 : count / total };
+  });
+}
+
+export interface SignalBar {
+  kind: DomainSignalKind;
+  label: string;
+  /** 0..=1，缺项补 0。 */
+  value: number;
+  /** 该信号的 Top-3 证据（表/路由/短哈希）。 */
+  evidence: string[];
+  /** 是否为本文件贡献最大的一项。 */
+  dominant: boolean;
+}
+
+/**
+ * 五信号逐项贡献条。
+ *
+ * 后端可能只给部分信号（例如没有 Git 快照时没有 `cochange`）：缺项补 0 而不是隐藏，
+ * 这样“为什么这个文件只有 0.62”能一眼看出是缺了哪一路证据。
+ */
+export function signalBars(file: Pick<DomainFile, "signals">): SignalBar[] {
+  const byKind = new Map(file.signals.map((signal) => [signal.kind, signal]));
+  const values = SIGNAL_ORDER.map((kind) => Math.max(0, Math.min(1, byKind.get(kind)?.contribution ?? 0)));
+  const top = Math.max(0, ...values);
+  return SIGNAL_ORDER.map((kind, index) => ({
+    kind,
+    label: SIGNAL_LABELS[kind],
+    value: values[index]!,
+    evidence: [...(byKind.get(kind)?.evidence ?? [])],
+    dominant: top > 0 && values[index] === top,
+  }));
+}
+
+/** 审计队列优先级：conflict > 泄露 > 低置信 > 未归属。 */
+export function auditPriority(item: Pick<DomainAuditItem, "conflict" | "encapsulation_leak" | "confidence" | "domain_id">): number {
+  if (item.conflict) return 0;
+  if (item.encapsulation_leak) return 1;
+  if (item.domain_id === UNASSIGNED_ID) return 3;
+  if (!Number.isFinite(item.confidence) || item.confidence < 0.7) return 2;
+  return 4;
+}
+
+export const AUDIT_PRIORITY_LABELS: Record<number, string> = {
+  0: "归属冲突",
+  1: "封装泄露",
+  2: "低置信",
+  3: "未归属",
+  4: "其它",
+};
+
+/** 排序确定：优先级 → 置信度升序 → 路径。 */
+export function sortAuditQueue<T extends Pick<DomainAuditItem, "conflict" | "encapsulation_leak" | "confidence" | "domain_id" | "file">>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort((left, right) => (
+    auditPriority(left) - auditPriority(right)
+    || (Number.isFinite(left.confidence) ? left.confidence : 1)
+      - (Number.isFinite(right.confidence) ? right.confidence : 1)
+    || left.file.localeCompare(right.file)
+  ));
+}
+
+/** 理由角标：后端 `reasons` 为主，缺失时按本地可复算的事实补。 */
+export function auditReasonLabels(item: DomainAuditItem): string[] {
+  if (item.reasons && item.reasons.length > 0) return [...item.reasons];
+  const labels: string[] = [];
+  if (item.conflict) labels.push(`归属冲突${item.secondary_domain ? `（${item.secondary_domain}）` : ""}`);
+  if (item.encapsulation_leak) labels.push("封装泄露");
+  if (item.mixed_direct_db_access) labels.push("直连数据库");
+  if (item.confidence < 0.7) labels.push(`低置信 ${confidencePercent(item.confidence)}`);
+  if (item.domain_id === UNASSIGNED_ID) labels.push("未归属");
+  return labels;
+}
+
+/** 文件卡片标题右侧的次标签：胖控制器（多角色）与泄露。 */
+export function secondaryLabels(file: Pick<DomainFile, "secondary_roles" | "encapsulation_leak">): string[] {
+  const labels: string[] = [];
+  if (file.secondary_roles.length > 0) labels.push(`次角色 ${file.secondary_roles.join("/")}`);
+  if (file.encapsulation_leak) labels.push("EncapsulationLeak");
+  return labels;
+}
+
+function signalDetail(file: DomainFile): InspectorDetailSection {
+  return {
+    title: "五信号贡献",
+    hint: "结构 / 锚点 / 词法 / 共变 / P0 规则，逐项归一化后加权",
+    items: signalBars(file).map((bar) => ({
+      label: `${bar.label} ${(bar.value * 100).toFixed(0)}%`,
+      ...(bar.evidence.length > 0 ? { note: bar.evidence.slice(0, 3).join(" · ") } : {}),
+    })),
+  };
+}
+
+function leakDetail(file: DomainFile): InspectorDetailSection | null {
+  if (file.leak_evidence.length === 0) return null;
+  return {
+    title: "封装泄露证据",
+    hint: "跨域直接引用内部实现（非 ExportedApi 门面）",
+    items: file.leak_evidence.slice(0, 12).map((evidence) => ({
+      label: `${evidence.file}:${evidence.line}`,
+      ...(evidence.label ?? evidence.target ? { note: evidence.label ?? evidence.target } : {}),
+    })),
+  };
+}
+
+/** 文件卡片 → 检视器节点（含五信号与泄露证据明细）。 */
+export function inspectorFromDomainFile(file: DomainFile): InspectorNode {
+  const details: InspectorDetailSection[] = [signalDetail(file)];
+  const leak = leakDetail(file);
+  if (leak) details.push(leak);
+  if (file.secondary_roles.length > 0) {
+    details.push({
+      title: "次角色",
+      hint: "同一文件同时承担多个边界角色（胖控制器信号）",
+      items: file.secondary_roles.map((role) => ({ label: role })),
+    });
+  }
+  return {
+    id: `file:${file.file}`,
+    label: file.file,
+    kind: "file",
+    file: file.file,
+    line: 1,
+    end_line: Math.max(1, file.loc),
+    in_degree: file.revision_count,
+    out_degree: file.loc,
+    details,
+  };
+}
+
+/** 域卡片 → 检视器节点。 */
+export function inspectorFromDomain(domain: DomainGovernanceDomain): InspectorNode {
+  const distribution = roleDistribution(domain.files);
+  return {
+    id: `domain:${domain.id}`,
+    label: domain.label,
+    kind: "domain",
+    file: null,
+    line: 0,
+    end_line: domain.loc,
+    in_degree: domain.file_count,
+    out_degree: domain.loc,
+    details: [{
+      title: "四角色分布",
+      hint: "同一业务域内的边界角色占比",
+      items: distribution.map((segment) => ({
+        label: `${DOMAIN_ROLE_LABELS[segment.role]} ${segment.count}`,
+        note: `${(segment.ratio * 100).toFixed(0)}%`,
+      })),
+    }],
+  };
+}
+
+/** 对齐流带 → 检视器节点（错放文件可点进源码）。 */
+export function inspectorFromAlignmentRibbon(
+  ribbon: AlignmentRibbon,
+  left: DomainAlignmentNode | undefined,
+  right: DomainAlignmentNode | undefined,
+): InspectorNode {
+  return {
+    id: `ribbon:${ribbon.left_id}->${ribbon.right_id}`,
+    label: `${left?.label ?? ribbon.left_id} → ${right?.label ?? ribbon.right_id}`,
+    kind: "domain",
+    file: null,
+    line: 0,
+    end_line: ribbon.loc,
+    in_degree: ribbon.file_count,
+    out_degree: ribbon.loc,
+    details: [{
+      title: ribbon.is_misplaced ? "错放文件（物理 ≠ 逻辑）" : "流带样本",
+      hint: `${ribbon.file_count} 文件 · ${ribbon.loc} LOC`,
+      items: ribbon.sample_files.slice(0, 20).map((file) => ({ label: file })),
+    }],
+  };
+}
+
+/** 共享底座分组 → 检视器节点（铺开文件名，便于逐条点开）。 */
+export function inspectorFromDock(group: DomainDockGroup): InspectorNode {
+  return {
+    id: `dock:${group.id}`,
+    label: group.label,
+    kind: "group",
+    file: null,
+    line: 0,
+    end_line: group.files.reduce((sum, file) => sum + file.loc, 0),
+    in_degree: group.files.length,
+    out_degree: group.files.reduce((sum, file) => sum + file.revision_count, 0),
+    details: [{
+      title: "底座文件",
+      hint: "高扇入公共实现：允许被任何业务域依赖",
+      items: [...group.files]
+        .sort((left, right) => right.loc - left.loc || left.file.localeCompare(right.file))
+        .slice(0, 40)
+        .map((file) => ({ label: file.file, note: `${file.loc} LOC · ${DOMAIN_ROLE_LABELS[file.boundary_role]}` })),
+    }],
+  };
+}
+
+/** 对齐图里的单侧节点（物理目录 / 逻辑域 / 底座）→ 检视器节点。 */
+export function inspectorFromAlignmentNode(node: DomainAlignmentNode): InspectorNode {
+  return {
+    id: `alignment:${node.id}`,
+    label: node.label,
+    kind: node.kind === "domain" ? "domain" : "group",
+    file: null,
+    line: 0,
+    end_line: node.loc,
+    in_degree: node.file_count,
+    out_degree: node.loc,
+  };
+}
+
+/** 人工动作的目标域下拉：业务域 + 四个底座。 */
+export function assignmentTargets(
+  domains: readonly Pick<DomainGovernanceDomain, "id" | "label">[],
+): Array<{ id: string; label: string }> {
+  return [
+    ...domains.map((domain) => ({ id: domain.id, label: domain.label })),
+    { id: "shared_kernel", label: DOCK_LABELS.shared_kernel },
+    { id: "shared_contract", label: DOCK_LABELS.shared_contract },
+    { id: "infra", label: DOCK_LABELS.infra },
+  ];
+}
+
+/**
+ * 暂存/覆盖一条人工决策。
+ *
+ * 同一文件重复改派时只保留最后一次：否则补丁会出现“先加到 A 又加到 B”，
+ * 让用户看到的 diff 与实际意图不一致。`locked` 默认 true（人工决定即 P0）。
+ */
+export function stageAssignment(
+  assignments: readonly DomainAssignment[],
+  file: string,
+  target: string,
+  locked = true,
+): DomainAssignment[] {
+  const rest = assignments.filter((assignment) => assignment.file !== file);
+  return [...rest, { file, target, locked }];
+}
+
+/** 「确认当前归属」= 锁定到文件当前所属域（未归属时不可确认）。 */
+export function confirmAssignment(
+  assignments: readonly DomainAssignment[],
+  file: Pick<DomainFile, "file" | "domain_id">,
+): DomainAssignment[] {
+  if (file.domain_id === UNASSIGNED_ID) return [...assignments];
+  return stageAssignment(assignments, file.file, file.domain_id, true);
+}
+
+/** 待应用的决策数（0 表示“应用”按钮应禁用）。 */
+export function pendingCount(assignments: readonly DomainAssignment[]): number {
+  return assignments.length;
+}
+
+/**
+ * 一组文件的公共目录前缀（用于把「域内类型模型」收敛到该域的真实目录）。
+ *
+ * 只按路径段求交集，返回不带尾部 `/` 的目录；完全没有公共目录时返回 null，
+ * 而不是退化成某一个文件的目录（那会让下钻看起来“已经筛过了”，其实没有）。
+ */
+export function commonModulePrefix(files: readonly string[]): string | null {
+  if (files.length === 0) return null;
+  const segments = files
+    .map((file) => file.split("\\").join("/").split("/"))
+    .map((parts) => parts.slice(0, -1));
+  if (segments.some((parts) => parts.length === 0)) return null;
+  const [first, ...rest] = segments;
+  let shared = first!;
+  for (const parts of rest) {
+    let index = 0;
+    while (index < shared.length && index < parts.length && shared[index] === parts[index]) index += 1;
+    shared = shared.slice(0, index);
+    if (shared.length === 0) return null;
+  }
+  return shared.join("/");
+}
+
+/** 视图配方里 `focus` 存的是业务域 id；导航时用它记录“当前聚焦域”。 */
+export function focusedDomain(recipe: Pick<ViewRecipe, "focus">, domains: readonly DomainGovernanceDomain[]): DomainGovernanceDomain | null {
+  if (!recipe.focus) return null;
+  const id = recipe.focus.startsWith("domain:") ? recipe.focus.slice("domain:".length) : recipe.focus;
+  return domains.find((domain) => domain.id === id) ?? null;
+}
+
+/** 指标栏文案：只在有真实数值时给出，缺省由调用方显示“—”。 */
+export function metricRows(metrics: DomainGovernanceMetrics): Array<{ key: string; label: string; value: string; hint: string }> {
+  const percent = (value: number) => `${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%`;
+  return [
+    { key: "v_measure", label: "V-measure", value: percent(metrics.v_measure), hint: "物理目录与逻辑域的一致度" },
+    { key: "homogeneity", label: "同质度", value: percent(metrics.homogeneity), hint: "每个物理目录是否只属于一个域" },
+    { key: "completeness", label: "完整度", value: percent(metrics.completeness), hint: "每个域的文件是否集中在一个目录" },
+    { key: "mean_dos", label: "Mean DoS", value: metrics.mean_dos.toFixed(2), hint: "Eaddy 关注点散布度" },
+    { key: "mean_dof", label: "Mean DoF", value: metrics.mean_dof.toFixed(2), hint: "Eaddy 关注点碎片度" },
+    { key: "directory_purity", label: "目录纯度", value: percent(metrics.directory_purity), hint: "目录内文件同域比例" },
+  ];
+}

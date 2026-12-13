@@ -226,3 +226,41 @@ describe("右侧检视器：v1 证据树（Package → FilePair → file:line）
     expect(html).toContain("此耦合没有文件级证据");
   });
 });
+
+/** Phase 2：域审计队列通过 `auditPanel` 槽位挂在检视器顶部，不影响原有源码/引用面板。 */
+describe("检视器插槽：域审计队列", () => {
+  it("传入 auditPanel 时渲染在空态之前；不传时不出现任何审计节点", () => {
+    const panelClient = {
+      mode: "http",
+      capabilities: { source: false, gitDiff: false },
+      source: async () => ({ file: "a.rs", start: 1, end: 1, total_lines: 1, lines: [], available: true, truncated: false }),
+      butterfly: async () => ({ edges: [] }),
+    } as unknown as DataClient;
+    const withPanel = renderToStaticMarkup(
+      <RightInspector
+        client={panelClient}
+        root="/repo"
+        value={null}
+        sourceRequest={null}
+        onSource={() => undefined}
+        onClose={() => undefined}
+        auditPanel={<section className="domain-audit-queue">审计队列占位</section>}
+      />,
+    );
+    expect(withPanel).toContain("审计队列占位");
+    expect(withPanel.indexOf("审计队列占位")).toBeLessThan(withPanel.indexOf("inspector-empty"));
+
+    const withoutPanel = renderToStaticMarkup(
+      <RightInspector
+        client={panelClient}
+        root="/repo"
+        value={null}
+        sourceRequest={null}
+        onSource={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(withoutPanel).not.toContain("domain-audit-queue");
+    expect(withoutPanel).toContain("inspector-empty");
+  });
+});

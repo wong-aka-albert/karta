@@ -357,32 +357,37 @@ fn container_for_file(
         .map(|(segment, _)| format!("{scope}/{segment}"))
 }
 
-/// 逻辑树未配置业务规则时，复用确定性聚类结果；未覆盖文件回退到物理分组。
+/// 逻辑树与图 2 共用 `domain_engine` 输出，不再维护第二套聚类归属。
 fn logical_domains(
     graph: &Graph,
+    spec: Option<&super::ArchSpec>,
     options: &ArchOptions,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     if options.tree_mode != HierarchyTreeMode::LogicalDomain {
         return (BTreeMap::new(), BTreeMap::new());
     }
-    let clustered = super::cluster::cluster_view(
+    let output = super::domain_engine::compute_domains_with_spec(
         graph,
-        &super::cluster::ClusterOptions {
-            filters: options.filters.clone(),
-            hide_isolated: false,
-            min_cluster_size: 1,
-            max_files: usize::MAX,
-            limit: usize::MAX,
-            ..super::cluster::ClusterOptions::default()
+        spec,
+        &super::DomainEngineOptions {
+            include_tests: !options.filters.hide_tests,
+            ..super::DomainEngineOptions::default()
         },
     );
     let mut files = BTreeMap::new();
     let mut labels = BTreeMap::new();
-    for cluster in clustered.clusters {
-        let container = format!("domain:{}", cluster.id);
-        labels.insert(container.clone(), cluster.label);
-        for file in cluster.files {
-            files.insert(file.file, container.clone());
+    for domain in &output.view.domains {
+        let container = format!("domain:{}", domain.id);
+        labels.insert(container.clone(), domain.label.clone());
+        for file in &domain.files {
+            files.insert(file.file.clone(), container.clone());
+        }
+    }
+    for dock in &output.view.dock {
+        let container = format!("dock:{}", dock.id.as_str());
+        labels.insert(container.clone(), dock.label.clone());
+        for file in &dock.files {
+            files.insert(file.file.clone(), container.clone());
         }
     }
     (files, labels)
@@ -390,11 +395,20 @@ fn logical_domains(
 
 /// 投影分层架构图：统一逐级一层展开，支持目录作用域与 `dir:` 端点证据。
 pub fn architecture_view(graph: &Graph, options: &ArchOptions) -> ArchitectureView {
+    architecture_view_with_spec(graph, None, options)
+}
+
+/// 宿主提供 v2 配置时，逻辑树与图 2 共用同一份领域事实。
+pub fn architecture_view_with_spec(
+    graph: &Graph,
+    spec: Option<&super::ArchSpec>,
+    options: &ArchOptions,
+) -> ArchitectureView {
     let canonical = canonical_graph(graph);
     let graph = &canonical;
     let scope = normalize_scope(options.scope.as_deref());
     let scope_ref = scope.as_deref();
-    let (logical_files, logical_labels) = logical_domains(graph, options);
+    let (logical_files, logical_labels) = logical_domains(graph, spec, options);
     let links: Vec<DependencyLink> = dependency_links(graph, &options.filters)
         .into_iter()
         .filter(|link| {
@@ -1172,6 +1186,17 @@ pub fn contributing_view(
     dst: &str,
     options: &ContributingOptions,
 ) -> ContributingView {
+    contributing_view_with_spec(graph, None, src, dst, options)
+}
+
+/// 带 v2 领域配置的无损证据下钻。
+pub fn contributing_view_with_spec(
+    graph: &Graph,
+    spec: Option<&super::ArchSpec>,
+    src: &str,
+    dst: &str,
+    options: &ContributingOptions,
+) -> ContributingView {
     let canonical = canonical_graph(graph);
     let graph = &canonical;
     let scope = normalize_scope(options.scope.as_deref());
@@ -1185,7 +1210,7 @@ pub fn contributing_view(
         inline_samples: false,
         ..ArchOptions::default()
     };
-    let (logical, _) = logical_domains(graph, &arch_options);
+    let (logical, _) = logical_domains(graph, spec, &arch_options);
     let package_of = |file: &str| logical.get(file).cloned().unwrap_or_else(|| group_of(file));
     let mut records: Vec<(String, String, String, ContributingCallSite)> = Vec::new();
     let mut seen = BTreeSet::new();

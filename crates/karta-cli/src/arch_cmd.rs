@@ -506,12 +506,12 @@ fn touched_modules(spec: &karta_core::ArchSpec, paths: &[String]) -> BTreeSet<St
         if path == ARCH_SPEC_FILE {
             // 规则变了:范围内所有模块都要重新评估,否则会漏抓"新加一条越界依赖"。
             return spec
-                .modules
+                .domains
                 .iter()
-                .map(|module| module.id.clone())
+                .map(|domain| domain.id.clone())
                 .collect();
         }
-        if let Some(module) = spec.matching_modules(path).first() {
+        if let Some(module) = spec.domain_of(path) {
             touched.insert(module.id.clone());
         }
     }
@@ -536,47 +536,16 @@ fn arch_spec(
         })?,
     };
     let spec = load_arch_spec(&path)?;
-    // `ArchSpec` 只实现 Deserialize(输入型),这里按 WASM 绑定需要的字段显式序列化。
-    let modules: Vec<serde_json::Value> = spec
-        .modules
-        .iter()
-        .map(|module| {
-            serde_json::json!({
-                "id": module.id,
-                "label": module.label,
-                "include": module.include,
-                "exclude": module.exclude,
-            })
-        })
-        .collect();
-    let rules = |rules: &[karta_core::ArchRule]| -> Vec<serde_json::Value> {
-        rules
-            .iter()
-            .map(|rule| {
-                serde_json::json!({
-                    "from": rule.from,
-                    "to": rule.to,
-                    "relations": rule.relations,
-                    "reason": rule.reason,
-                })
-            })
-            .collect()
-    };
-    let json = serde_json::to_string_pretty(&serde_json::json!({
-        "version": spec.version,
-        "mode": if matches!(spec.mode, karta_core::ArchMode::Denylist) { "denylist" } else { "allowlist" },
-        "modules": modules,
-        "allow": rules(&spec.allow),
-        "forbid": rules(&spec.forbid),
-    }))?;
+    // 核心纯数据模型直接序列化，WASM 与 HTTP 使用同一份 v2 合约。
+    let json = serde_json::to_string_pretty(&spec)?;
     match out {
         Some(path) => {
             std::fs::write(path, json.as_bytes())?;
             println!(
-                "已写出 ArchSpec JSON → {}({} 模块 / {} allow / {} forbid)",
+                "已写出 ArchSpec JSON → {}({} 领域 / {} 条授权 / {} forbid)",
                 display_path(path),
-                spec.modules.len(),
-                spec.allow.len(),
+                spec.domains.len(),
+                spec.explicit_rules().len(),
                 spec.forbid.len()
             );
         }
@@ -609,7 +578,7 @@ fn arch_init(
         "已生成 {}({} 行,{} 个模块);下一步: `karta arch check`",
         display_path(out),
         draft.lines().count(),
-        draft.matches("[[modules]]").count()
+        draft.matches("[domains.").count()
     );
     Ok(())
 }
@@ -634,7 +603,7 @@ mod tests {
             std::fs::create_dir_all(root.join(".karta")).expect(".karta");
             std::fs::write(
                 root.join("karta.arch.toml"),
-                "version = 1\nmode = \"allowlist\"\n\n[[modules]]\nid = \"web\"\ninclude = [\"web/**\"]\n\n[[modules]]\nid = \"core\"\ninclude = [\"core/**\"]\n",
+                "version = 2\nmode = \"allowlist\"\n\n[domains.web]\ninclude_globs = [\"web/**\"]\n\n[domains.core]\ninclude_globs = [\"core/**\"]\n",
             )
             .expect("规则文件");
             let graph_path = root.join(".karta/graph.json");
@@ -738,7 +707,7 @@ mod tests {
         };
         std::fs::write(
             fixture.config.clone(),
-            "version = 1\nmode = \"allowlist\"\n\n[[modules]]\nid = \"web\"\ninclude = [\"web/**\"]\n\n[[modules]]\nid = \"core\"\ninclude = [\"core/**\"]\n\n[[allow]]\nfrom = \"web\"\nto = \"core\"\n",
+            "version = 2\nmode = \"allowlist\"\n\n[domains.web]\ninclude_globs = [\"web/**\"]\nallowed_dependencies = [\"core\"]\n\n[domains.core]\ninclude_globs = [\"core/**\"]\n",
         )
         .expect("放行规则");
         let outcome = evaluate(&clean).expect("可计算");
@@ -845,6 +814,28 @@ mod tests {
     }
 
     #[test]
+    fn touched_modules_respect_global_pin_priority() {
+        let spec = karta_core::ArchSpec {
+            domains: vec![
+                karta_core::ArchDomain {
+                    id: "first".into(),
+                    include_globs: vec!["src/**".into()],
+                    ..karta_core::ArchDomain::default()
+                },
+                karta_core::ArchDomain {
+                    id: "second".into(),
+                    include_globs: vec!["other/**".into()],
+                    pinned_files: vec!["src/pinned.rs".into()],
+                    ..karta_core::ArchDomain::default()
+                },
+            ],
+            ..karta_core::ArchSpec::default()
+        };
+        let touched = touched_modules(&spec, &["src/pinned.rs".to_string()]);
+        assert_eq!(touched, BTreeSet::from(["second".to_string()]));
+    }
+
+    #[test]
     fn changed_module_filter_scopes_divergences_to_touched_modules() {
         let fixture = Fixture::new();
         let root = fixture.root();
@@ -932,7 +923,7 @@ mod tests {
             std::fs::create_dir_all(root.join(".karta")).expect(".karta");
             std::fs::write(
                 root.join("karta.arch.toml"),
-                "version = 1\nmode = \"allowlist\"\n\n[[modules]]\nid = \"web\"\ninclude = [\"web/**\"]\n\n[[modules]]\nid = \"core\"\ninclude = [\"core/**\"]\n\n[[modules]]\nid = \"cli\"\ninclude = [\"cli/**\"]\n",
+                "version = 2\nmode = \"allowlist\"\n\n[domains.web]\ninclude_globs = [\"web/**\"]\n\n[domains.core]\ninclude_globs = [\"core/**\"]\n\n[domains.cli]\ninclude_globs = [\"cli/**\"]\n",
             )
             .expect("规则文件");
             let graph_path = root.join(".karta/graph.json");

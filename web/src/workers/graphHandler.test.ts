@@ -5,7 +5,7 @@ import type {
   GraphRequest,
   GraphResponse,
 } from "../api/graphProtocol";
-import { createGraphHandler } from "./graphHandler";
+import { createGraphHandler, domainCacheKey } from "./graphHandler";
 import type { WasmEngine } from "./wasmProjection";
 
 const OPTIONS: GraphInitOptions = {
@@ -184,5 +184,95 @@ describe("Graph Worker 请求处理器", () => {
       { type: "ready", requestId: 2 },
       { type: "superseded", requestId: 1 },
     ]);
+  });
+});
+/** Phase 2：域治理/对齐投影的 Worker 侧缓存（同一输入不重复算，换引擎即失效）。 */
+describe("域治理投影缓存", () => {
+  const DOMAIN_VIEW = JSON.stringify({ domains: [], dock: [], edges: [], audit_queue: [] });
+
+  function countingEngine(): { engine: WasmEngine; calls: string[] } {
+    const calls: string[] = [];
+    const engine = fakeEngine({
+      domains: (...args: unknown[]) => {
+        calls.push(`domains:${String(args[0])}:${String(args[1])}`);
+        return DOMAIN_VIEW;
+      },
+      alignment: (...args: unknown[]) => {
+        calls.push(`alignment:${String(args[0])}:${String(args[1])}`);
+        return DOMAIN_VIEW;
+      },
+      recomputeDomainIncremental: (...args: unknown[]) => {
+        calls.push(`recompute:${String(args[1])}`);
+        return DOMAIN_VIEW;
+      },
+    });
+    return { engine, calls };
+  }
+
+  it("同一 spec+options 只调一次引擎，不同过滤各算一次", async () => {
+    const { engine, calls } = countingEngine();
+    const { responses, handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    const domains = (requestId: number, options: string): GraphRequest => project(requestId, {
+      method: "domains",
+      spec: "{\"version\":2}",
+      options,
+    });
+    // 同一泳道里连续两条会互相取代（既有语义），因此逐条 flush 才能验证缓存命中。
+    handler.handle(domains(2, "{\"filters\":{\"hide_tests\":true}}"));
+    await flush();
+    handler.handle(domains(3, "{\"filters\":{\"hide_tests\":true}}"));
+    await flush();
+    handler.handle(domains(4, "{\"filters\":{\"hide_tests\":false}}"));
+    await flush();
+    expect(calls).toEqual([
+      "domains:{\"version\":2}:{\"filters\":{\"hide_tests\":true}}",
+      "domains:{\"version\":2}:{\"filters\":{\"hide_tests\":false}}",
+    ]);
+    // 三次请求都拿到结果（第 2 次来自缓存，不是空响应）。
+    expect(responses.filter((response) => response.type === "result")).toHaveLength(3);
+    expect(responses.filter((response) => response.type === "result").every(
+      (response) => response.type === "result" && response.json === DOMAIN_VIEW,
+    )).toBe(true);
+  });
+
+  it("换引擎（新 init）后缓存整表失效，不拿旧图结果冒充新图", async () => {
+    const first = countingEngine();
+    const second = countingEngine();
+    const engines = [first.engine, second.engine];
+    let index = 0;
+    const { handler } = harness(() => Promise.resolve(engines[index++]!));
+    handler.handle(INIT);
+    await flush();
+    handler.handle(project(2, { method: "domains", spec: "null", options: "{}" }));
+    await flush();
+    // 同一个 init 内再问一次：命中缓存，不再调引擎。
+    handler.handle(project(3, { method: "domains", spec: "null", options: "{}" }));
+    await flush();
+    expect(first.calls).toHaveLength(1);
+    // 换引擎后必须重算，而不是回放上一张图的结果。
+    handler.handle({ ...INIT, requestId: 4 });
+    await flush();
+    handler.handle(project(5, { method: "domains", spec: "null", options: "{}" }));
+    await flush();
+    expect(first.calls).toHaveLength(1);
+    expect(second.calls).toHaveLength(1);
+  });
+
+  it("其它投影与交互式 recompute 不进缓存", async () => {
+    const { engine, calls } = countingEngine();
+    const { handler } = harness(() => Promise.resolve(engine));
+    handler.handle(INIT);
+    await flush();
+    handler.handle(project(2, { method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" }));
+    await flush();
+    handler.handle(project(3, { method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" }));
+    await flush();
+    expect(calls.filter((call) => call.startsWith("recompute"))).toHaveLength(2);
+    expect(domainCacheKey({ method: "status" })).toBeNull();
+    expect(domainCacheKey({ method: "recomputeDomainIncremental", spec: "null", assignments: "[]", options: "{}" })).toBeNull();
+    expect(domainCacheKey({ method: "domains", spec: "s", options: "o" })).toBe(
+      JSON.stringify(["domains", "s", "o"]),
+    );
   });
 });

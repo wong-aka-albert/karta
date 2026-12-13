@@ -77,19 +77,19 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 
 ## 4. 工具
 
-共 **19 个**工具：`find_symbol`、`callers`、`callees`、`trace_path`、`impact`、`symbol_context`、
-`architecture`、`entry_flow`、`domain_model`、`query_contracts`、`query_tables`、
+共 **20 个**工具：`find_symbol`、`callers`、`callees`、`trace_path`、`impact`、`symbol_context`、
+`architecture`、`entry_flow`、`domain_model`、`query_contracts`、`query_tables`、`query_domain_files`、
 `query_architecture_check`、`query_events`、`export_diagram`、`code_map`、`graph_stats`、
 `import_cycles`、`status`、`refresh`。
 除 `code_map` 返回文本外，其余都是 `content[0].text` 里的 JSON。
 
 `tools/list` 分档（`karta mcp --toolset core|full`，CLI 默认 `core`）：
 
-- `core`（9 个高正交工具）：`find_symbol`、`symbol_context`、`impact`、`trace_path`、
-  `code_map`、`query_contracts`、`query_tables`、`query_architecture_check`、`status`；
-- `full`：上面全量 19 个（库 API `McpServer::new` 的默认值）。
+- `core`（10 个高正交工具）：`find_symbol`、`symbol_context`、`impact`、`trace_path`、
+  `code_map`、`query_contracts`、`query_tables`、`query_domain_files`、`query_architecture_check`、`status`；
+- `full`：上面全量 20 个（库 API `McpServer::new` 的默认值）。
 
-档位只收敛 `tools/list`；`tools/call` 在任何档位下都能调度全部 19 个工具，
+档位只收敛 `tools/list`；`tools/call` 在任何档位下都能调度全部 20 个工具，
 内嵌微视图也走同一调度入口。每个工具定义都带标准只读标记：
 `annotations:{readOnlyHint:true,idempotentHint:true,destructiveHint:false,openWorldHint:false}`。
 
@@ -904,15 +904,55 @@ src — 5 files, 30 symbols
 - 索引里完全没有表时返回全 0 + 说明支持的数据源（`.sql`/Diesel/Prisma/SQLAlchemy/嵌入式 SQL），
   不是错误；本工具同样不返回 `structuredContent`。
 
-### 4.17 `query_architecture_check`
+### 4.17 `query_domain_files`
+
+读取与图 1 逻辑树、图 2 工作台完全相同的文件级领域事实，不返回整图。无 `domain` 时返回
+业务域摘要、V-measure/DoS/DoF、低置信与泄露计数；传 `domain` 时返回该域文件、四边界角色、
+置信度/margin、五信号 Provenance、封装泄露证据与推荐读入口。
+
+请求：
+
+```json
+{
+  "name": "query_domain_files",
+  "arguments": { "domain": "order", "include_roles": true, "include_shared": false, "limit": 40 }
+}
+```
+
+响应（节选）：
+
+```json
+{
+  "domain": {"id":"order","label":"Order","file_count":2},
+  "files": [{
+    "file":"src/order/api.rs","line":12,"loc":80,"domain_id":"order",
+    "confidence":0.96,"margin":0.82,"provenance_tier":"anchor_direct",
+    "boundary_role":"entrypoint","secondary_roles":[],
+    "signals":[{"kind":"anchor","contribution":0.35,"evidence":["http:/api/order"]}],
+    "encapsulation_leak":false,"leak_evidence":[]
+  }],
+  "recommended_entries":[{"file":"src/order/api.rs","line":12,"role":"entrypoint"}],
+  "metrics":{"v_measure":0.91,"homogeneity":0.93,"completeness":0.89,"mean_dos":0.08,"mean_dof":0.94,"directory_purity":0.95},
+  "truncated":false,"warnings":[]
+}
+```
+
+- `include_roles` 默认 `true`；关闭时省略角色与次角色字段，保留定位、置信度与信号；
+- `include_shared` 默认 `false`；开启后无域请求增加四类 Dock 摘要，也允许 `domain` 传
+  `shared_kernel` / `shared_contract` / `infra` / `unassigned`；
+- `limit` 默认 40，夹到 1–500；`truncated` 按限量前数量计算；未知域返回可恢复 `NOT_FOUND`。
+
+### 4.18 `query_architecture_check`
 
 架构治理的工具入口，三种模式共用一次调用：
 
 - `mode: "cluster"`（默认）——确定性加权 Leiden 业务域聚类：每个域给出内聚度、跨域耦合边、
   占优物理分组、**物理目录错位候选**（附真实 `file:line` 调用证据）与孤立文件；
-- `mode: "reflexion"` ——读取工作区根的 `karta.arch.toml`，把跨逻辑模块依赖归入四态：
+- `mode: "reflexion"` ——读取工作区根的 **Schema v2** `karta.arch.toml`（仅 `[domains.<id>]`、
+  `allowed_dependencies`、`[[forbid]]`，不兼容 v1），把跨逻辑域依赖归入四态：
   `convergent`（一致）/ `divergent`（违规越界，带 `reason` 与调用处）/ `absent`（规则允许但
-  代码里没有）/ `unmapped`（未归档文件）；
+  代码里没有）/ `unmapped`（未归档文件）；并返回 `encapsulation_leaks`、`low_confidence`
+  与 `domain_metrics`，可直接转交 `query_domain_files` 审计；
 - `mode: "proposed"` ——**动笔前**的拟议依赖预检：`from`/`to` 传模块 ID 或工作区相对路径
   （可选 `relation`），返回 `verdict`（`allowed` / `denied_by_forbid` / `denied_by_allowlist` /
   `same_module` / `unmapped_endpoint`）、`reason`、`creates_module_cycle`、
@@ -1012,6 +1052,9 @@ src — 5 files, 30 symbols
   ],
   "absent": [{ "from": "cli", "to": "artifacts", "relations": [] }],
   "unmapped": [{ "file": "docs/tool.rs", "group": "docs", "link_count": 3 }],
+  "encapsulation_leaks": [{"file":"order/internal/store.go","domain":"order","evidence":[]}],
+  "low_confidence": [{"file":"order/workflow.ts","domain":"order","confidence":0.62,"margin":0.08,"conflict":true}],
+  "domain_metrics": {"v_measure":0.81,"homogeneity":0.84,"completeness":0.79,"mean_dos":0.12,"mean_dof":0.88,"directory_purity":0.86},
   "truncated": false,
   "hints": []
 }
@@ -1021,7 +1064,7 @@ src — 5 files, 30 symbols
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `mode` | `cluster` | `cluster` / `reflexion`；其它值 → `INVALID_ARGUMENT` |
+| `mode` | `cluster` | `cluster` / `reflexion` / `proposed`；其它值 → `INVALID_ARGUMENT` |
 | `resolution` | 1.0 | 聚类分辨率 γ，夹到 0.4–2.5；越大越倾向细粒度子域 |
 | `hide_isolated` | `true` | 聚类是否隐藏零连边文件 |
 | `min_cluster_size` | 2 | 聚类最小域文件数（1–1000） |
@@ -1040,7 +1083,7 @@ src — 5 files, 30 symbols
   不足 60%（横跨多个 crate），此时不做错位诊断；
 - 错位候选只是「连向该域的权重严格大于连向自身物理分组」的提示，重构前请核对 `evidence`。
 
-### 4.18 `query_events`
+### 4.19 `query_events`
 
 异步事件流的三段投影:发布方 → 事件通道 → 消费方。事实来自 `publishes_event`
 (生产者 → 通道)与 `subscribes_event`(通道 → 消费者)两条边;通道身份是规范 ID
@@ -1104,7 +1147,7 @@ src — 5 files, 30 symbols
 - 没有任何事件来源时返回全 0 + 说明支持的来源(AsyncAPI JSON、Kafka、RabbitMQ、NATS、
   Redis Pub/Sub、显式事件总线),不是错误;本工具同样不返回 `structuredContent`。
 
-### 4.19 `export_diagram`
+### 4.20 `export_diagram`
 
 把任一视图导出成工程图 DSL，供 agent 写设计文档 / PR 总结时直接粘贴。视图口径与工作台
 完全一致：导出器只消费**已算好的视图投影**，不重新过滤、不重排、不补边。
@@ -1164,7 +1207,35 @@ flowchart LR
 - `reflexion` 需要工作区有 `karta.arch.toml`，否则返回 `INVALID_ARGUMENT` 并提示
   `karta arch init`——不返回空图；本工具同样不返回 `structuredContent`。
 
-## 5. 错误示例
+## 5. 本地 Bridge 的领域与受控回写接口
+
+Bridge 只绑定 `127.0.0.1`，默认只读。`karta viz --allow-write` 只开放固定工作区根
+`karta.arch.toml` 的局部写回，不接受任意写路径，也不改变 MCP 工具的只读属性。
+
+| 方法与路径 | 响应 / 说明 |
+|---|---|
+| `GET /api/view/domains` | `DomainGovernanceView`：业务域、四角色文件、Dock、审计队列、五信号、反射叠加与对齐指标 |
+| `GET /api/view/alignment` | `DomainAlignmentView`：物理组 ↔ 逻辑域 Ribbon 与扁平 V-measure/DoS/DoF 字段 |
+| `GET /api/view/treemap?mode=physical|logical` | 双视角 Treemap；文件叶子携带领域、置信度、熵、共变热点和角色 |
+| `GET /api/arch/spec` | `{toml,spec,sha256,writable}`；只接受 ArchSpec v2 |
+| `POST /api/arch/spec/preview-diff` | 请求 `{assignments:[{file,target,locked?}]}`；只读返回 `{diff,next_toml,sha256,patch}`，不写盘 |
+| `PUT /api/arch/spec` | 同一 assignments 请求体 + `If-Match`；成功返回 `{sha256,bytes,spec}` 并立即刷新运行时配置 |
+
+`domains` / `alignment` 与其它视图一样消费 `hide_tests` 查询参数，Bridge 与 WASM 的测试文件过滤口径一致。
+预览结果中的 `patch.mode` 为 `incremental`：本批改派文件会先从所有域的旧 `pinned_files` 摘除，再与各自目标域的历史 pin 合并、去重并稳定排序；交换两个文件的归属也不会残留双向旧 pin。直接构造补丁时可省略 `mode`，缺省 `replace` 保持“出现的数组整表覆盖”语义，供 MDL 全量分配草案使用。
+
+PUT 状态码固定：`403` 未显式 `--allow-write`；`428` 缺少 `If-Match`；`412` 原文 SHA-256
+已变化（调用方必须重新 GET/预览）；`400` 请求、TOML 或 v2 结构非法；`200` 已完成保真局部
+编辑、完整结构复验与同目录原子替换。`If-Match` 接受裸 SHA-256、双引号或 `W/` 前缀，
+但写入仍执行强内容相等比较。Bridge 在同一互斥临界区内完成 If-Match 校验、原子替换与缓存刷新；
+临时文件使用 `.<file>.<pid>.<sequence>.tmp` 独占创建，历史残留不会阻塞后续写回。预览/离线下载绝不表示已写盘。
+
+WASM 对应纯内存接口是 `domains`、`alignment`、可选 spec 的 `treemap`、`preview_mdl_patch`
+与 `recomputeDomainIncremental`；不加载 `toml`/`toml_edit`，TOML Diff 由 TypeScript 生成。
+领域引擎在 Worker 内复用三通道亲和与 PPR 状态，正常 pin 改派只执行至多三跳 ACL 局部传播及受影响文件重投影；
+图、过滤参数、非 pin 配置结构或解锁语义变化会使缓存失效并明确回退全量计算。
+
+## 6. 错误示例
 
 工具错误（`result.isError=true`）：
 
@@ -1190,13 +1261,13 @@ flowchart LR
 }
 ```
 
-## 6. v1 协议边界
+## 7. v1 协议边界
 
 - MCP 握手声明 `2025-06-18`，karta 工具契约以本文 v1 为准；
 - 工具名、参数和响应只使用本文当前定义，不提供历史迁移或旧字段映射；
 - 图文件 `schema` 与协议版本独立；`schema != 3` 时 `status` 报 `failed`/加载错误，
   不返回半份结果，索引侧只能全量重建；
-- `--toolset core` 只压缩 `tools/list` 的首轮上下文，`--toolset full` 展示全部 19 个；
+- `--toolset core` 只压缩 `tools/list` 的首轮上下文，`--toolset full` 展示全部 20 个；
   两档的 `tools/call` 使用同一当前协议；
 - 成功结果的 `freshness` / `blindspot_warning` / `unresolved_in_file` 是诚实度信息；
   判断工具是否执行失败必须同时读 `isError` 与 `code/status`。

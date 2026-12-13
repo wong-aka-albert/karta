@@ -77,7 +77,7 @@ describe("顶栏：单行 44px + 3 大核心工作台 split 按钮", () => {
     expect(html).toContain("依赖全景");
     expect(html).toContain("业务领域与治理");
     expect(html).toContain("业务流程与状态");
-    // 11 个形态不再平铺在顶栏：浮层未展开时一个形态条目都不在文档里。
+    // 13 个形态不再平铺在顶栏：浮层未展开时一个形态条目都不在文档里。
     expect(html).not.toContain("nav-menu-item");
     expect((html.match(/class="nav-main-label"/g) ?? []).length).toBe(3);
     // 主按钮仍是一键进入该组最近形态：只有当前工作台 aria-pressed。
@@ -100,7 +100,7 @@ describe("顶栏：单行 44px + 3 大核心工作台 split 按钮", () => {
     expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([true, false, false]);
   });
 
-  it("11 个子形态各自激活唯一的工作台", () => {
+  it("13 个子形态各自激活唯一的工作台", () => {
     const expected: Array<[ViewKind, number, ViewCategory]> = [
       ["architecture", 0, "dependencies"],
       ["dsm", 0, "dependencies"],
@@ -148,7 +148,7 @@ describe("顶栏：单行 44px + 3 大核心工作台 split 按钮", () => {
     expect(html).toContain(
       "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 蝴蝶流 / 路径追踪",
     );
-    expect(html).toContain("业务领域与治理：域聚类与反射 / 领域模型 / Treemap");
+    expect(html).toContain("业务领域与治理：业务域边界 / Treemap / 物理-逻辑 Alluvial / 域聚类与反射 / 领域类型下钻");
     expect(html).toContain("业务流程与状态：执行流");
   });
 

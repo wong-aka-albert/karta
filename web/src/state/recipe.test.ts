@@ -46,7 +46,7 @@ describe("v1 默认配方", () => {
     expect(recipe.dsmSequencing).toBe("component_partition");
   });
 
-  it("11 个子形态与新增开关都能在 URL 里完整往返", () => {
+  it("13 个子形态与新增开关都能在 URL 里完整往返", () => {
     const recipe = defaultRecipe();
     recipe.view = "dsm";
     recipe.dsmGranularity = "package";
@@ -61,6 +61,7 @@ describe("v1 默认配方", () => {
     expect(params.get("dsm_indirect")).toBe("1");
     expect(params.get("arch_tree_mode")).toBe("logical_domain");
     expect(params.get("inline_samples")).toBe("1");
+    expect(params.get("treemap_mode")).toBe("physical");
 
     const decoded = parseRecipe(`#${encoded}`);
     expect(decoded).toMatchObject({

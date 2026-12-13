@@ -2,7 +2,7 @@
  * 顶栏三大核心工作台、「工作台最近访问形态」记忆与锚定浮层的键盘语义。
  *
  * 本文件包含:
- * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 11 个子视图的纯数据映射;
+ * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 13 个子视图的纯数据映射;
  * - [`VIEW_DESCRIPTIONS`]/[`subviewDescription`] —浮层里每个子视图的一句话说明;
  * - [`categoryOfView`]/[`isViewKind`]/[`viewsOfCategory`]/[`targetViewForCategory`] —纯函数派生，
  *   不改 URL 中扁平 `v=` 的语义;
@@ -11,7 +11,7 @@
  *
  * 约束（ADR-2，`docs/three-core-views-design.md`）:
  * - 顶栏只有 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态；
- * - 11 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
+ * - 13 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
  * - URL 的 `#v=` 取值为**子形态 ID**（`architecture` … `events`）；工作台由
  *   [`categoryOfView`] 纯函数派生，URL 里不出现工作台 ID，也不存在别名或平行入口。
  */
@@ -47,9 +47,9 @@ export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
   {
     id: "domains",
     label: "业务领域与治理",
-    summary: "业务域聚类与规则反射、领域模型，以及按代码体积铺排的 Treemap",
-    // 图 2：角色分区边界 / Treemap / Alluvial + 规则反射。
-    views: ["reflexion", "domain", "treemap"],
+    summary: "四角色域边界、双视角 Treemap、物理-逻辑对齐与审计回写；保留领域类型下钻",
+    // 图 2：默认角色分区边界，Treemap / Alluvial 并列；旧聚类反射与类型模型保留下钻。
+    views: ["domain_governance", "treemap", "alignment", "reflexion", "domain"],
   },
   {
     id: "flow",
@@ -69,7 +69,9 @@ export const VIEW_LABELS: Record<ViewKind, string> = {
   flow: "执行流",
   butterfly: "蝴蝶流",
   path: "路径追踪",
-  domain: "领域模型",
+  domain: "领域类型下钻",
+  domain_governance: "业务域边界",
+  alignment: "物理-逻辑 Alluvial",
   contracts: "接口契约",
   data_model: "数据模型",
 };
@@ -84,7 +86,9 @@ export const VIEW_DESCRIPTIONS: Record<ViewKind, string> = {
   flow: "从业务入口展开的有序调用",
   butterfly: "选中符号的上下游调用扇面",
   path: "两个符号之间的最短依赖链",
-  domain: "领域类型、角色与实现关系",
+  domain: "领域类型、角色与实现关系（域内类型下钻）",
+  domain_governance: "Entrypoint / ExportedApi / Internal / DataAccess 四角色分区与 Shared Dock（默认）",
+  alignment: "物理目录到逻辑域的流带、错位文件与 V-measure / DoS / DoF",
   contracts: "HTTP / RPC / MCP 端点与处理方",
   data_model: "数据表读写所有权与 1–2 跳局部 ERD",
 };
@@ -96,16 +100,16 @@ export function subviewDescription(view: ViewKind): string {
 const ALL_VIEWS: readonly ViewKind[] = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
 const viewSet = new Set<string>(ALL_VIEWS);
 
-/** 扁平 `v=` 值的合法集合：11 个子形态 ID。 */
+/** 扁平 `v=` 值的合法集合：13 个子形态 ID。 */
 export function isViewKind(value: string | null | undefined): value is ViewKind {
   return value !== null && value !== undefined && viewSet.has(value);
 }
 
 /**
- * 形态 → 工作台（11 个子形态全覆盖）。
+ * 形态 → 工作台（13 个子形态全覆盖）。
  *
  * - `dependencies`：architecture / dsm / contracts / data_model / events / butterfly / path；
- * - `domains`：reflexion / domain / treemap；
+ * - `domains`：domain_governance / treemap / alignment / reflexion / domain；
  * - `flow`：flow。
  *
  * 用 `switch` 而非查表：新增形态时 TypeScript 的穷尽检查会让这里编译失败，
@@ -123,6 +127,8 @@ export function categoryOfView(view: ViewKind): ViewCategory {
       return "dependencies";
     case "reflexion":
     case "domain":
+    case "domain_governance":
+    case "alignment":
     case "treemap":
       return "domains";
     case "flow":

@@ -1,218 +1,125 @@
-# karta.arch.toml — 本仓库的架构红线。
-#
-# `karta arch check` 用下面这份规则把「跨逻辑模块依赖」归入四态:
-#   Convergent(一致) / Divergent(违规) / Absent(规则允许但代码里没有) / Unmapped(未归档)。
-# 依赖方向来自 AGENTS.md §3:crate 依赖只能向下,core 不依赖任何宿主/解析器/制品层,
-# viz-web(WASM)只依赖 core,web 只经 HTTP 与 viz-server 通信。
-#
-# 语言 provider 平权(见 docs/lang-extractors-split-plan.md):六门语言彼此零依赖,
-# 只向下依赖 core 与薄工具层 treesitter;`allowlist` 模式下未声明的跨模块边一律违规,
-# 下面仍然逐个写死语言之间的 `[[forbid]]`,让 SARIF 里带得出「为什么禁」。
-version = 1
+# karta.arch.toml v2 — 本仓库的业务领域与架构红线。
+# 文件归属：pinned_files 优先，其后按领域声明顺序仲裁 include_globs 重叠。
+# 跨域授权写在各领域 allowed_dependencies；[[forbid]] 始终优先于 allowlist。
+# 开放底座使用 kind = "open"；本仓为保持严格依赖方向，全部显式声明为 closed。
+
+version = 2
 mode = "allowlist"
 
-[[modules]]
-id = "core"
+[discovery]
+struct_weight = 0.55
+lexical_weight = 0.25
+cochange_weight = 0.20
+cochange_half_life_days = 180
+sarf_beta = 1.0
+ppr_alpha = 0.25
+leiden_gamma = 0.05
+
+[domains.core]
 label = "核心图引擎"
-include = ["crates/karta-core/**"]
-exclude = ["**/tests/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-core/**"]
+exclude_globs = ["**/tests/**"]
 
-[[modules]]
-id = "treesitter"
+[domains.treesitter]
 label = "tree-sitter 薄辅助库"
-include = ["crates/karta-treesitter/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-treesitter/**"]
+allowed_dependencies = ["core"]
 
-[[modules]]
-id = "artifacts"
+[domains.artifacts]
 label = "非 AST 制品提取"
-include = ["crates/karta-artifacts/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-artifacts/**"]
+allowed_dependencies = ["core"]
 
-[[modules]]
-id = "rust"
+[domains.rust]
 label = "Rust 解析器"
-include = ["crates/karta-rust/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-rust/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "js"
+[domains.js]
 label = "JS/TS 解析器"
-include = ["crates/karta-js/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-js/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "python"
+[domains.python]
 label = "Python 解析器"
-include = ["crates/karta-python/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-python/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "go"
+[domains.go]
 label = "Go 解析器"
-include = ["crates/karta-go/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-go/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "java"
+[domains.java]
 label = "Java 解析器"
-include = ["crates/karta-java/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-java/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "cpp"
+[domains.cpp]
 label = "C/C++ 解析器"
-include = ["crates/karta-cpp/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-cpp/**"]
+allowed_dependencies = ["core", "treesitter"]
 
-[[modules]]
-id = "mcp"
+[domains.mcp]
 label = "MCP server"
-include = ["crates/karta-mcp/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-mcp/**"]
+allowed_dependencies = ["core", "artifacts"]
 
-[[modules]]
-id = "viz_server"
+[domains.viz_server]
 label = "只读 HTTP Bridge"
-include = ["crates/karta-viz-server/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-viz-server/**"]
+allowed_dependencies = ["core"]
 
-[[modules]]
-id = "viz_web"
+[domains.viz_web]
 label = "WASM 绑定"
-include = ["crates/karta-viz-web/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-viz-web/**"]
+allowed_dependencies = ["core"]
 
-[[modules]]
-id = "cli"
+[domains.cli]
 label = "命令行入口"
-include = ["crates/karta-cli/**"]
+kind = "closed"
+locked = true
+include_globs = ["crates/karta-cli/**"]
+allowed_dependencies = ["core", "artifacts", "rust", "js", "python", "go", "java", "cpp", "mcp", "viz_server"]
 
-[[modules]]
-id = "web"
+[domains.web]
 label = "React 工作台"
-include = ["web/src/**", "web/package.json", "web/tsconfig.json"]
+kind = "closed"
+locked = true
+include_globs = ["web/src/**", "web/package.json", "web/tsconfig.json"]
+allowed_dependencies = ["viz_server"]
 
-# 构建脚本/vite 配置也是仓库代码,显式归档,避免它们变成「未归档逃逸」。
-[[modules]]
-id = "tooling"
+[domains.tooling]
 label = "构建与脚本"
-include = ["Cargo.toml", "scripts/**", "web/scripts/**", "web/*.ts"]
+kind = "closed"
+locked = true
+include_globs = ["Cargo.toml", "scripts/**", "web/scripts/**", "web/*.ts"]
 
-# ---- 允许的依赖方向 -------------------------------------------------------
-#
-# 说明:图里只有「符号级可见」的依赖(imports / calls / 跨边界 calls_endpoint…)才会成为
-# 反射边。`karta_artifacts::build_index_cached(...)` 这类**完全限定外部 crate 路径**
-# 不会解析成站内符号边,因此 cli → artifacts 可能显示为 Absent(规则允许但图里没有边)。
-# 这是诚实的「当前图看不见」,不是违规;一旦改成 `use` 导入就会真实出现。
-
-[[allow]]
-from = "treesitter"
-to = "core"
-
-[[allow]]
-from = "artifacts"
-to = "core"
-
-[[allow]]
-from = "rust"
-to = "core"
-
-[[allow]]
-from = "rust"
-to = "treesitter"
-
-[[allow]]
-from = "js"
-to = "core"
-
-[[allow]]
-from = "js"
-to = "treesitter"
-
-[[allow]]
-from = "python"
-to = "core"
-
-[[allow]]
-from = "python"
-to = "treesitter"
-
-[[allow]]
-from = "go"
-to = "core"
-
-[[allow]]
-from = "go"
-to = "treesitter"
-
-[[allow]]
-from = "java"
-to = "core"
-
-[[allow]]
-from = "java"
-to = "treesitter"
-
-[[allow]]
-from = "cpp"
-to = "core"
-
-[[allow]]
-from = "cpp"
-to = "treesitter"
-
-[[allow]]
-from = "mcp"
-to = "core"
-
-[[allow]]
-from = "mcp"
-to = "artifacts"
-
-[[allow]]
-from = "viz_server"
-to = "core"
-
-[[allow]]
-from = "viz_web"
-to = "core"
-
-[[allow]]
-from = "cli"
-to = "core"
-
-[[allow]]
-from = "cli"
-to = "artifacts"
-
-[[allow]]
-from = "cli"
-to = "rust"
-
-[[allow]]
-from = "cli"
-to = "js"
-
-[[allow]]
-from = "cli"
-to = "python"
-
-[[allow]]
-from = "cli"
-to = "go"
-
-[[allow]]
-from = "cli"
-to = "java"
-
-[[allow]]
-from = "cli"
-to = "cpp"
-
-[[allow]]
-from = "cli"
-to = "mcp"
-
-[[allow]]
-from = "cli"
-to = "viz_server"
-
-# 工作台只经 HTTP 调 Bridge(calls_endpoint 指向 viz-server 定义的端点)。
-[[allow]]
-from = "web"
-to = "viz_server"
-
-# ---- 明确禁止的方向 -------------------------------------------------------
+# ---- 明确禁止的方向（优先于 allowed_dependencies） ----
 
 [[forbid]]
 from = "core"
@@ -538,4 +445,3 @@ reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,�
 from = "cpp"
 to = "artifacts"
 reason = "语言解析器不得依赖制品提取层"
-

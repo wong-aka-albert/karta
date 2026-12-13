@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::{Confidence, Edge, EdgeScope, Graph, Node, Provenance, Relation};
 
+mod alignment;
 mod arch;
 mod arch_baseline;
 mod arch_sarif;
@@ -19,6 +20,7 @@ mod contracts;
 pub mod cycles;
 mod data_model;
 mod domain;
+pub mod domain_engine;
 mod dsm;
 mod events;
 pub mod file_graph;
@@ -28,10 +30,15 @@ mod reflexion;
 mod topology;
 mod treemap;
 
+pub use alignment::{
+    AlignmentRibbon, DomainAlignmentNode, DomainAlignmentNodeKind, DomainAlignmentView,
+    domain_alignment_view,
+};
 pub use arch::{
     ArchChannelCounts, ArchEdge, ArchMetrics, ArchNode, ArchNodeKind, ArchOptions,
     ArchitectureView, ContributingCallSite, ContributingFilePair, ContributingOptions,
-    ContributingPackage, ContributingView, HierarchyTreeMode, architecture_view, contributing_view,
+    ContributingPackage, ContributingView, HierarchyTreeMode, architecture_view,
+    architecture_view_with_spec, contributing_view, contributing_view_with_spec,
 };
 pub use arch_baseline::{
     ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ArchBaseline, BaselineDiff, BaselineEntry,
@@ -68,6 +75,15 @@ pub use domain::{
     DomainContainer, DomainEdge, DomainEdgeKind, DomainModelView, DomainOptions, DomainRole,
     DomainTypeNode, domain_model_view,
 };
+pub use domain_engine::{
+    ArchDomainPatch, ArchPatchMode, ArchPatchPlan, DomainAssignment, DomainAuditItem,
+    DomainBoundaryRole, DomainDockGroup, DomainDockId, DomainEngineOptions, DomainEngineOutput,
+    DomainEvidence, DomainFile, DomainFileEdge, DomainGovernanceDomain, DomainGovernanceEdge,
+    DomainGovernanceMetrics, DomainGovernanceView, DomainProvenanceTier, DomainSignalBreakdown,
+    DomainSignalKind, IncrementalDomainCache, IncrementalStats, PprState, RecomputeMode,
+    compress_full_assignments, compute_domains, compute_domains_with_spec, domain_governance_view,
+    human_patch, ppr::incremental_recompute_around, v_measure_from_contingency,
+};
 pub use dsm::{
     DSM_MAX_LIMIT, DsmCell, DsmCycleBlock, DsmDirection, DsmGranularity, DsmItem, DsmOptions,
     DsmSequencing, DsmView, dsm_view,
@@ -86,14 +102,18 @@ pub use overlay::{
     AuditOverlay, AuditSymbol, ImpactNode, ImpactOverlay, audit_overlay, impact_overlay,
 };
 pub use reflexion::{
-    ALLOWLIST_VIOLATION_REASON, ARCH_SPEC_FILE, ARCH_SPEC_VERSION, AbsentRule, ArchInitOptions,
-    ArchMode, ArchModule, ArchRule, ArchSpec, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT,
-    DEFAULT_UNMAPPED_LIMIT, ProposedCheckRequest, ProposedCheckResult, ProposedVerdict,
-    ReflexionEdge, ReflexionModule, ReflexionOptions, ReflexionState, ReflexionSummary,
-    ReflexionView, UnmappedFile, arch_init_draft, check_proposed_dependency, glob_match,
-    reflexion_view, relation_token,
+    ALLOWLIST_VIOLATION_REASON, ARCH_SPEC_FILE, ARCH_SPEC_VERSION, AbsentRule, AllowedDepSpec,
+    ArchDomain, ArchDomainKind, ArchInitOptions, ArchMode, ArchModule, ArchRule, ArchSpec,
+    DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DiscoveryConfig,
+    DomainAnchors, ProposedCheckRequest, ProposedCheckResult, ProposedVerdict, ReflexionEdge,
+    ReflexionModule, ReflexionOptions, ReflexionState, ReflexionSummary, ReflexionView,
+    UnmappedFile, arch_init_draft, check_proposed_dependency, glob_match, reflexion_view,
+    relation_token,
 };
-pub use treemap::{TreemapNode, TreemapNodeKind, TreemapOptions, TreemapView, treemap_view};
+pub use treemap::{
+    TreemapMode, TreemapNode, TreemapNodeKind, TreemapOptions, TreemapView, treemap_view,
+    treemap_view_with_domains, treemap_view_with_spec,
+};
 
 /// 视图共用的降噪与边过滤器。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,7 +460,10 @@ pub(crate) fn canonical_graph(graph: &Graph) -> Graph {
             .then_with(|| left.scope.cmp(&right.scope))
             .then_with(|| left.provenance.cmp(&right.provenance))
     });
-    Graph::from_parts(nodes, edges)
+    let mut canonical = Graph::from_parts(nodes, edges);
+    canonical.set_hierarchy(graph.hierarchy().to_vec());
+    canonical.set_cochange(graph.cochange.clone());
+    canonical
 }
 
 pub(crate) fn label_of_group(group: &str) -> String {

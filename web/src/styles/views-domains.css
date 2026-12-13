@@ -1,0 +1,250 @@
+/*
+ * Phase 2 三个新增形态的样式：四角色边界图、物理-逻辑 Alluvial、域审计队列。
+ *
+ * 只在本文件里加“域治理专属”的选择器：文件卡片、Dock 停靠卡、流带与审计行。
+ * 复用已有变量（`--sem-*` / `--bg-*` / `--role-color`），不新增颜色令牌，
+ * 免得同一语义在亮/暗主题下各写一套硬编码。
+ */
+
+/* ---------- 形态 1：四角色业务域边界 ---------- */
+.domain-governance-view,
+.domain-alignment-view { height: 100%; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.domain-governance-canvas,
+.domain-alignment-canvas { flex: 1; min-height: 0; position: relative; }
+.domain-governance-canvas > .view-message,
+.domain-alignment-canvas > .view-message { margin: auto; }
+.domain-governance-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+.domain-governance-empty strong { color: var(--text-primary); font-size: 13px; }
+
+/* 指标栏：只读、常驻、可悬停看口径。 */
+.domain-metrics {
+  flex: none; display: flex; flex-wrap: wrap; gap: 14px; padding: 4px 12px;
+  border-bottom: 1px solid var(--border-subtle); background: var(--bg-canvas);
+  color: var(--text-secondary); font-size: 10.5px;
+}
+.domain-metrics > span { display: inline-flex; align-items: baseline; gap: 5px; }
+.domain-metric-label { color: var(--text-muted); }
+.domain-metrics strong { color: var(--text-primary); font-weight: 600; }
+
+/* 角色配色：与分区列一一对应，卡片/分布条/圆点共用。 */
+.role-entrypoint { --role-color: var(--sem-fn); }
+.role-exported_api { --role-color: var(--sem-trait); }
+.role-internal { --role-color: var(--sem-struct); }
+.role-data_access { --role-color: var(--sem-mod); }
+
+.domain-role-bar { display: flex; height: 4px; border-radius: 2px; overflow: hidden; background: var(--bg-hover); }
+.domain-role-bar.dense { height: 3px; }
+.domain-role-seg { display: block; height: 100%; }
+.domain-role-bar > .role-entrypoint { background: var(--sem-fn); }
+.domain-role-bar > .role-exported_api { background: var(--sem-trait); }
+.domain-role-bar > .role-internal { background: var(--sem-struct); }
+.domain-role-bar > .role-data_access { background: var(--sem-mod); }
+
+/* 文件卡片：角标行 + 路径 + 置信度条 + 度量行。 */
+.domain-file-card {
+  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 3px;
+  padding: 6px 9px; border: 1px solid var(--border-subtle); border-left: 3px solid var(--role-color);
+  border-radius: 7px; background: var(--bg-card); box-shadow: var(--card-shadow);
+  color: var(--text-primary); overflow: hidden;
+}
+.domain-file-card.selected { border-color: var(--accent); }
+.domain-file-card.leak { border-color: var(--sem-risk); box-shadow: 0 0 0 1px var(--sem-risk) inset; }
+.domain-file-head { display: flex; align-items: center; gap: 5px; flex: none; }
+.domain-role-badge {
+  padding: 0 4px; border-radius: 3px; background: var(--bg-hover); color: var(--role-color);
+  font-size: 9px; font-weight: 700; letter-spacing: .02em; line-height: 1.5;
+}
+.domain-provenance {
+  padding: 0 4px; border: 1px solid var(--border-subtle); border-radius: 3px;
+  color: var(--text-muted); font-family: var(--mono); font-size: 8.5px; line-height: 1.5;
+}
+.domain-provenance.explicit { border-color: var(--accent); color: var(--accent); }
+.domain-provenance.anchor { border-color: var(--sem-trait); color: var(--sem-trait); }
+.domain-provenance.leiden { border-style: dashed; }
+.domain-conflict { margin-left: auto; color: var(--sem-risk); font-size: 9px; font-weight: 600; }
+.domain-file-path {
+  border: none; background: none; padding: 0; text-align: left; cursor: pointer;
+  color: var(--text-primary); font-family: var(--mono); font-size: 10.5px; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.domain-file-path:hover { color: var(--accent); text-decoration: underline; }
+.domain-confidence { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; flex: none; }
+.domain-confidence > span { display: block; height: 100%; background: var(--sem-fn); }
+.domain-confidence.high > span { background: var(--sem-trait); }
+.domain-confidence.low > span { background: var(--sem-risk); }
+.domain-file-foot { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 9.5px; flex: none; }
+.domain-leak { color: var(--sem-risk); font-weight: 600; }
+
+/* 域容器：头部 + 角色条 + 四列标题（列标题只是阅读锚点，不参与命中）。 */
+.domain-frame {
+  width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px;
+  border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg-canvas);
+}
+.domain-frame-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px 0; }
+.domain-frame-kicker { color: var(--text-muted); font-size: 9px; letter-spacing: .08em; }
+.domain-frame-head strong { color: var(--text-primary); font-size: 12px; }
+.domain-frame > .domain-role-bar { margin: 0 10px; }
+.domain-frame-columns {
+  display: flex; justify-content: space-around; padding: 0 6px;
+  color: var(--text-muted); font-size: 9px; letter-spacing: .04em;
+}
+.domain-frame-columns > span { color: var(--role-color); }
+
+/* 全景域卡片。 */
+.domain-card {
+  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 10px; border: 1px solid var(--border-subtle); border-left: 3px solid var(--sem-struct);
+  border-radius: 8px; background: var(--bg-card); box-shadow: var(--card-shadow);
+  color: var(--text-primary); overflow: hidden;
+}
+.domain-card.selected { border-color: var(--accent); }
+.domain-card-title {
+  border: none; background: none; padding: 0; text-align: left; cursor: pointer;
+  color: var(--text-primary); font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.domain-card-title:hover { color: var(--accent); }
+.domain-card-metrics { display: flex; gap: 8px; color: var(--text-secondary); font-size: 10px; }
+.domain-card-smells { color: var(--text-muted); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 共享底座停靠卡：虚线边框表明“不是业务域”。 */
+.dock-card {
+  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 2px;
+  padding: 6px 9px; border: 1px dashed var(--sem-external); border-radius: 8px;
+  background: var(--bg-canvas); color: var(--text-secondary); overflow: hidden;
+}
+.dock-title { color: var(--text-primary); font-size: 11.5px; }
+.dock-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; min-width: 0; }
+.dock-files li { display: flex; align-items: center; gap: 5px; min-width: 0; line-height: 1.5; }
+.dock-files code { font-family: var(--mono); font-size: 9px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.domain-role-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--role-color); flex: none; }
+
+/* 四态边标签：语义色由标签自己带（EdgeLabelRenderer 在独立层）。 */
+.domain-edge-convergent { color: var(--sem-trait); }
+.domain-edge-divergent { color: var(--sem-risk); }
+.domain-edge-absent { color: var(--sem-external); }
+.domain-edge-unmapped { color: var(--text-muted); }
+.domain-edge-plain { color: var(--text-muted); }
+
+/* ---------- 形态 3：物理-逻辑 Alluvial ---------- */
+.alluvial-stage { display: flex; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
+.alluvial-canvas { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.alluvial-svg { width: 100%; display: block; }
+.alluvial-ribbon { cursor: pointer; transition: fill-opacity .12s ease, stroke-opacity .12s ease; }
+.alluvial-ribbon:hover { fill-opacity: .42; }
+.alluvial-ribbon.dimmed { opacity: .18; }
+.alluvial-ribbon.highlighted { fill-opacity: .45; }
+.alluvial-node rect { cursor: pointer; }
+.alluvial-node-label { fill: var(--text-primary); font-family: var(--mono); font-size: 10.5px; pointer-events: none; }
+.alluvial-node-metric { fill: var(--text-muted); font-size: 9px; pointer-events: none; }
+.alluvial-node.active rect { stroke: var(--accent); stroke-width: 1.6; }
+.alluvial-node.empty .alluvial-node-label { fill: var(--text-muted); }
+.alluvial-weight { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 11px; }
+.alluvial-weight select { font-size: 11px; }
+
+.alluvial-misplaced {
+  flex: 0 0 264px; max-width: 34%; min-width: 0; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; border-left: 1px solid var(--border-subtle); background: var(--bg-shell);
+  overflow-y: auto; overflow-x: hidden;
+}
+.alluvial-misplaced header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+.alluvial-misplaced header strong { color: var(--text-primary); font-size: 12px; }
+.alluvial-misplaced > ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.alluvial-misplaced button {
+  width: 100%; min-width: 0; overflow: hidden;
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px;
+  padding: 5px 7px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-card);
+  color: var(--text-primary); font-size: 10.5px; text-align: left; cursor: pointer;
+}
+.alluvial-misplaced-route { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.alluvial-misplaced button > .tabular { flex: none; color: var(--text-muted); font-size: 10px; }
+.alluvial-misplaced button:hover { border-color: var(--sem-risk); }
+.alluvial-samples { list-style: none; margin: 3px 0 0; padding: 0 0 0 8px; min-width: 0; }
+.alluvial-samples li { min-width: 0; overflow: hidden; }
+.alluvial-samples code {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 9px; color: var(--text-muted);
+}
+
+/* ---------- 审计队列 ---------- */
+.domain-audit-queue {
+  flex: none; display: flex; flex-direction: column; gap: 5px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle); background: var(--bg-canvas);
+  max-height: 62vh; overflow: auto;
+}
+.audit-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.audit-head strong { color: var(--text-primary); font-size: 12px; }
+.audit-head-spacer { flex: 1 1 auto; }
+.audit-spec-state, .audit-impact, .audit-status { margin: 0; font-size: 10.5px; color: var(--text-muted); }
+.audit-impact { color: var(--sem-trait); }
+.audit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.audit-row {
+  width: 100%; display: flex; align-items: center; gap: 6px; padding: 3px 6px;
+  border: 1px solid transparent; border-radius: 5px; background: none; cursor: pointer;
+  color: var(--text-secondary); font-size: 10.5px; text-align: left;
+}
+.audit-row:hover { background: var(--bg-hover); }
+.audit-row.selected { border-color: var(--accent); background: var(--accent-bg); }
+.audit-row.severe .audit-row-file { color: var(--text-primary); }
+.audit-priority {
+  flex: none; padding: 0 5px; border-radius: 3px; font-size: 9px; font-weight: 700; line-height: 1.6;
+  background: var(--bg-hover); color: var(--text-secondary);
+}
+.audit-priority.p0 { background: var(--sem-risk); color: var(--bg-card); }
+.audit-priority.p1 { border: 1px solid var(--sem-risk); color: var(--sem-risk); }
+.audit-priority.p2 { border: 1px solid var(--sem-fn); color: var(--sem-fn); }
+.audit-priority.p3 { border: 1px dashed var(--sem-external); color: var(--sem-external); }
+.audit-row-file {
+  font-family: var(--mono); font-size: 10px; flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.audit-confidence { flex: none; font-family: var(--mono); font-size: 9.5px; }
+.audit-confidence.high { color: var(--sem-trait); }
+.audit-confidence.medium { color: var(--sem-fn); }
+.audit-confidence.low { color: var(--sem-risk); }
+.audit-row-reasons { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-row-staged { flex: none; color: var(--accent); font-size: 9.5px; }
+.audit-detail {
+  display: flex; flex-direction: column; gap: 5px; padding: 7px 8px;
+  border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-card);
+}
+.audit-detail header { display: flex; align-items: baseline; gap: 8px; }
+.audit-detail header strong { font-family: var(--mono); font-size: 10.5px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; }
+.audit-detail-meta { display: flex; flex-wrap: wrap; gap: 9px; color: var(--text-muted); font-size: 9.5px; }
+.audit-reasons { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+.audit-reasons li { padding: 0 5px; border: 1px solid var(--sem-risk); border-radius: 3px; color: var(--sem-risk); font-size: 9px; }
+.audit-signals { display: flex; flex-direction: column; gap: 2px; }
+.audit-signal { display: grid; grid-template-columns: 44px 1fr 32px minmax(0, 1fr); align-items: center; gap: 5px; font-size: 9.5px; }
+.audit-signal-label { color: var(--text-secondary); }
+.audit-signal-track { height: 5px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; }
+.audit-signal-track > span { display: block; height: 100%; background: var(--sem-struct); }
+.audit-signal.dominant .audit-signal-track > span { background: var(--sem-fn); }
+.audit-signal-value { color: var(--text-muted); text-align: right; }
+.audit-signal-evidence {
+  color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0;
+  font-family: var(--mono); font-size: 8.5px;
+}
+.audit-leaks ul { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.audit-leaks li { display: flex; gap: 6px; align-items: baseline; }
+.audit-leaks button { border: none; background: none; padding: 0; color: var(--accent); font-family: var(--mono); font-size: 9.5px; cursor: pointer; }
+.audit-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.audit-assign { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 10px; }
+.audit-staged { margin: 0; color: var(--accent); font-size: 10px; }
+.audit-foot { margin: 0; font-size: 9.5px; }
+.domain-diff-dialog .domain-diff-body {
+  flex: 1; margin: 0; padding: 10px 14px; overflow: auto;
+  font-family: var(--mono); font-size: 11px; line-height: 1.55; white-space: pre;
+  color: var(--text-secondary); background: var(--bg-canvas);
+}
+
+/* ---------- 双视角 Treemap 增补 ---------- */
+.treemap-domains { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; max-width: 34%; }
+.treemap-domain-chip { display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: 9.5px; white-space: nowrap; }
+.treemap-domain-chip i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.treemap-note { flex: none; margin: 0; padding: 3px 12px; font-size: 10px; border-bottom: 1px solid var(--border-subtle); }
+
+/* 域卡片上的四态角标：只在「四态叠加」开启时出现。 */
+.domain-divergent { color: var(--sem-risk); font-weight: 600; }
+.domain-absent { color: var(--sem-external); }

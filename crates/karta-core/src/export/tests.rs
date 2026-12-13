@@ -161,18 +161,20 @@ fn fixture() -> Graph {
 
 fn arch_spec() -> ArchSpec {
     ArchSpec {
-        modules: vec![
+        domains: vec![
             ArchModule {
                 id: "a".into(),
                 label: "A".into(),
-                include: vec!["src/a.rs".into()],
-                exclude: Vec::new(),
+                include_globs: vec!["src/a.rs".into()],
+                exclude_globs: Vec::new(),
+                ..ArchModule::default()
             },
             ArchModule {
                 id: "b".into(),
                 label: "B".into(),
-                include: vec!["src/b.rs".into()],
-                exclude: Vec::new(),
+                include_globs: vec!["src/b.rs".into()],
+                exclude_globs: Vec::new(),
+                ..ArchModule::default()
             },
         ],
         ..ArchSpec::default()
@@ -198,6 +200,7 @@ fn treemap() -> TreemapView {
                 unresolved_count: 0,
                 isolated_symbol_count: 0,
                 file: Some("src/a.rs".into()),
+                ..TreemapNode::default()
             }],
             loc: 120,
             symbol_count: 4,
@@ -205,10 +208,12 @@ fn treemap() -> TreemapView {
             unresolved_count: 0,
             isolated_symbol_count: 0,
             file: None,
+            ..TreemapNode::default()
         }],
         total_files: 1,
         total_loc: 120,
         truncated: false,
+        mode: Default::default(),
     }
 }
 
@@ -553,6 +558,7 @@ fn empty_views_still_render_with_honest_hints() {
         total_files: 0,
         total_loc: 0,
         truncated: false,
+        mode: Default::default(),
     };
     let document = export(ViewSnapshot::Treemap(&empty), &ExportRequest::default());
     assert_eq!(document.node_count, 0);

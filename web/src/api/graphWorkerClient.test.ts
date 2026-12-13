@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   GraphInitOptions,
   GraphProjection,
@@ -16,7 +16,8 @@ import {
   isGraphWorkerClosedError,
   isSupersededError,
 } from "./graphProtocol";
-import { WasmClient } from "./client";
+import { WasmClient, sameSpec } from "./client";
+import { parseArchSpec } from "../state/archSpec";
 import type { ArchParams, ArchitectureView, ReflexionParams, ReflexionView } from "./types";
 
 /**
@@ -284,7 +285,12 @@ describe("WasmClient：WASM 分支改走 Worker 消息", () => {
       .filter((message): message is Extract<GraphRequest, { type: "project" }> => message.type === "project")
       .map((message) => message.projection);
     expect(projections).toEqual<GraphProjection[]>([
-      { method: "treemap", options: JSON.stringify({ filters }) },
+      // Phase 2：treemap 默认 physical 视角，并把 ArchSpec（离线缺省 null）一起带给 core。
+      {
+        method: "treemap",
+        options: JSON.stringify({ filters, mode: "physical_distribution" }),
+        spec: "null",
+      },
       { method: "path", from: "a", to: "b", depth: 3, limit: 40, relations: "[\"calls\"]" },
       { method: "impact", targets: "[\"src/lib.rs::run\"]", depth: 2, limit: 50 },
     ]);
@@ -421,5 +427,140 @@ describe("WasmClient 证据树：只有 contributing(src, dst, options_json)", (
       edge_ids: [],
       limit: 100,
     });
+  });
+});
+
+/**
+ * Phase 2 文件级域投影：WASM 模式把 spec 与 options 一起交给 Worker，
+ * 主线程仍然只搬字符串（不构造引擎、不解析 WASM 返回值的内部结构）。
+ */
+describe("WasmClient：域治理 / 对齐 / 补丁预览的 Worker 口径", () => {
+  async function wasmClient(options: Parameters<typeof WasmClient.load>[0] = {}) {
+    const worker = new FakeWorker();
+    const loading = WasmClient.load(options, { workerFactory: () => worker });
+    const init = worker.last;
+    worker.respond({ type: "ready", requestId: init.requestId });
+    return { worker, client: await loading };
+  }
+
+  const FILTERS = { hide_tests: true, extracted_only: false, relations: ["calls" as const] };
+  const TOML = `version = 2
+mode = "allowlist"
+
+[domains.order]
+label = "订单"
+include_globs = ["src/order/**"]
+pinned_files = ["src/order/legacy.rs"]
+`;
+
+  function projectionOf(worker: FakeWorker): Extract<GraphRequest, { type: "project" }>["projection"] {
+    const message = worker.last;
+    if (message.type !== "project") throw new Error("expected project");
+    return message.projection;
+  }
+
+  /** `previewArchDiff` 先 await 一次 `archSpec()`，投影消息在下一个微任务才发出。 */
+  async function nextProjection(worker: FakeWorker): Promise<ReturnType<typeof projectionOf>> {
+    await vi.waitFor(() => {
+      expect(worker.last.type).toBe("project");
+    });
+    return projectionOf(worker);
+  }
+
+  it("domains/alignment 把 ArchSpec 与过滤参数原样交给 Worker", async () => {
+    const { worker, client } = await wasmClient({ archToml: TOML });
+    // 只给 TOML 原文时 `load()` 负责解析出同一份 spec JSON（不要求宿主再传一次）。
+    const spec = JSON.stringify(parseArchSpec(TOML));
+    void client.domains(FILTERS);
+    expect(projectionOf(worker)).toEqual({
+      method: "domains",
+      spec,
+      options: JSON.stringify({ filters: FILTERS }),
+    });
+
+    void client.alignment(FILTERS);
+    expect(projectionOf(worker)).toEqual({
+      method: "alignment",
+      spec,
+      options: JSON.stringify({ filters: FILTERS }),
+    });
+  });
+
+  it("treemap 视角写成 core 枚举，离线无 ArchSpec 时 spec 传 null", async () => {
+    const { worker, client } = await wasmClient();
+    void client.treemap({ ...FILTERS, mode: "logical" });
+    expect(projectionOf(worker)).toEqual({
+      method: "treemap",
+      options: JSON.stringify({ filters: FILTERS, mode: "logical_domain_hotspot" }),
+      spec: "null",
+    });
+  });
+
+  it("recomputeDomainIncremental 带 assignments 与 options 进 Worker", async () => {
+    const { worker, client } = await wasmClient({ archToml: TOML });
+    void client.recomputeDomainIncremental([{ file: "src/a.rs", target: "billing" }], FILTERS);
+    expect(projectionOf(worker)).toEqual({
+      method: "recomputeDomainIncremental",
+      spec: JSON.stringify(parseArchSpec(TOML)),
+      assignments: JSON.stringify([{ file: "src/a.rs", target: "billing" }]),
+      options: JSON.stringify({ filters: FILTERS }),
+    });
+  });
+
+  it("previewArchDiff 用 Worker 的 MDL 压缩结果 + 本地 TOML 保真打补丁", async () => {
+    const { worker, client } = await wasmClient({ archToml: TOML });
+    const pending = client.previewArchDiff([{ file: "src/order/legacy.rs", target: "billing" }]);
+    const projection = await nextProjection(worker);
+    expect(projection).toEqual({
+      method: "preview_mdl_patch",
+      spec: JSON.stringify(parseArchSpec(TOML)),
+      assignments: JSON.stringify([{ file: "src/order/legacy.rs", target: "billing" }]),
+    });
+    // 放行一条 worker 回包：压缩后的补丁只描述目标域，文本差异由 archSpec.ts 生成。
+    worker.respond({
+      type: "result",
+      requestId: worker.last.requestId,
+      json: JSON.stringify({ domains: [{ id: "billing", pinned_files: ["src/order/legacy.rs"] }] }),
+    });
+    const preview = await pending;
+    expect(preview.sha256).toBe("offline");
+    expect(preview.next_toml).toContain('[domains.billing]');
+    expect(preview.next_toml).toContain('pinned_files = ["src/order/legacy.rs"]');
+    // 原注释/其它域漂移检查：原文件里的 order 域仍在，且没有把 legacy 留在 order。
+    expect(preview.next_toml).toContain('label = "订单"');
+    expect(preview.diff).toContain("--- a/karta.arch.toml");
+    expect(preview.patch).toEqual({ domains: [{ id: "billing", pinned_files: ["src/order/legacy.rs"] }] });
+  });
+
+  it("离线 archSpec 返回原文 + 解析后的 v2 JSON + 不可写标记", async () => {
+    const { client } = await wasmClient({ archToml: TOML });
+    const spec = await client.archSpec();
+    expect(spec.writable).toBe(false);
+    expect(spec.sha256).toBe("offline");
+    expect(spec.toml).toBe(TOML);
+    expect(spec.spec.domains.map((domain) => domain.id)).toEqual(["order"]);
+  });
+
+  it("离线 applyArchSpec 明确拒绝写盘，不伪造成功", async () => {
+    const { client } = await wasmClient({ archToml: TOML });
+    await expect(client.applyArchSpec([], "offline")).rejects.toThrow(/离线 WASM 不读取或写入工作区/);
+  });
+
+  it("ArchSpec 与原始 TOML 不一致时 archSpec/preview 直接报错，不基于另一份配置打补丁", async () => {
+    const { client } = await wasmClient({
+      archToml: TOML,
+      archSpec: JSON.stringify({ version: 2 }),
+    });
+    await expect(client.archSpec()).rejects.toThrow(/不一致/);
+    await expect(client.previewArchDiff([])).rejects.toThrow(/不一致/);
+  });
+
+  it("sameSpec 只比配置语义：域顺序不同不算不一致", () => {
+    const base = parseArchSpec(TOML);
+    const reordered = { ...base, domains: [...base.domains].reverse() };
+    expect(sameSpec(base, reordered)).toBe(true);
+    const changed = { ...base, domains: base.domains.map((domain) => ({ ...domain, locked: true })) };
+    expect(sameSpec(base, changed)).toBe(false);
+    expect(sameSpec(base, { ...base, mode: "denylist" })).toBe(false);
   });
 });

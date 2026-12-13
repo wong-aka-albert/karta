@@ -3,6 +3,7 @@ import { defaultRecipe } from "./recipe";
 import {
   EXPORT_FORMATS,
   EXPORT_FORMAT_LABELS,
+  coreExportView,
   exportParams,
   markdownFence,
 } from "./exportParams";
@@ -60,5 +61,28 @@ describe("导出参数与 Markdown 围栏", () => {
     expect(markdownFence(recipe, "d2", "a -> b")).not.toContain("mode=");
     recipe.dataMode = "erd";
     expect(markdownFence(recipe, "d2", "a -> b")).toContain("mode=erd");
+  });
+});
+
+describe("Phase 2 新增形态的导出映射", () => {
+  it("域治理 → 模块反射、Alluvial → Treemap，其余形态同名透传", () => {
+    expect(coreExportView("domain_governance")).toBe("reflexion");
+    expect(coreExportView("alignment")).toBe("treemap");
+    expect(coreExportView("architecture")).toBe("architecture");
+    expect(coreExportView("treemap")).toBe("treemap");
+  });
+
+  it("域治理形态导出时带上反射作用域，不会把无关参数塞进请求", () => {
+    const recipe = defaultRecipe();
+    recipe.view = "domain_governance";
+    recipe.reflexionScope = "order";
+    recipe.contractScope = "ignored";
+    expect(exportParams(recipe, "mermaid")).toEqual({
+      view: "reflexion",
+      format: "mermaid",
+      scope: "order",
+    });
+    recipe.view = "alignment";
+    expect(exportParams(recipe, "d2")).toEqual({ view: "treemap", format: "d2" });
   });
 });

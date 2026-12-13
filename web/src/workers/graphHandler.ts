@@ -11,6 +11,12 @@
  *   逐条断言「初始化顺序 / 最新请求胜出 / 错误可序列化」;
  * - `graph.worker.ts` 只剩 3 行接线，主线程永远不会 import 到这里。
  *
+ * 域治理缓存（`domains` / `alignment`）:
+ * - 这两条投影在「域治理 / 对齐 / Treemap」之间来回切换时会被重复请求，而输入
+ *   只是 `filters + ArchSpec`，同一份输入算两遍纯属浪费用户 1~4 秒；
+ * - 缓存键 = 方法 + spec + options 原文，容量 4（两个视角 + 两种过滤足够用），
+ *   命中即回同一份 JSON；`init` 换引擎时整表清空，避免拿旧图的结果冒充新图。
+ *
  * 约束:
  * - 引擎调用是同步的，因此竞态窗口真实存在于 **`init` 未完成时的排队投影**：
  *   同一泳道排队的第 1 条在拿到引擎后发现已有第 2 条，就回 `superseded` 而不是白算一遍;
@@ -22,6 +28,7 @@ import {
   laneOf,
   serializeError,
   type GraphInitOptions,
+  type GraphProjection,
   type GraphRequest,
   type GraphResponse,
 } from "../api/graphProtocol";
@@ -42,6 +49,23 @@ export interface GraphRequestHandler {
 
 const NOT_INITIALIZED = "Graph Worker 尚未初始化：主线程必须先发送 init。";
 
+/** 参与缓存的投影方法：只缓存「纯读 + 输入即全部事实」的视图。 */
+const CACHED_METHODS: ReadonlySet<string> = new Set(["domains", "alignment"]);
+/** 缓存容量：够放下两个视角的常用过滤组合，又不至于把大仓视图常驻在 WASM 堆外。 */
+const CACHE_LIMIT = 4;
+
+/** 缓存键：方法 + 全部输入原文；不参与缓存的方法返回 null。 */
+export function domainCacheKey(projection: GraphProjection): string | null {
+  if (!CACHED_METHODS.has(projection.method)) return null;
+  switch (projection.method) {
+    case "domains":
+    case "alignment":
+      return JSON.stringify([projection.method, projection.spec, projection.options]);
+    default:
+      return null;
+  }
+}
+
 export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler {
   /** 每个泳道一条闸门：新请求作废旧请求，但绝不跨方法互相作废。 */
   const lanes = new Map<string, LatestRequest>();
@@ -61,6 +85,8 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
    * 不需要主线程额外做「等 ready 再点」的编排。
    */
   let engine: Promise<WasmEngine> | null = null;
+  /** 域治理/对齐结果缓存（LRU：插入顺序即淘汰顺序）。 */
+  const domainCache = new Map<string, string>();
 
   const post = (response: GraphResponse): void => {
     deps.post(response);
@@ -69,6 +95,9 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
   const handleInit = (request: Extract<GraphRequest, { type: "init" }>): void => {
     const gate = gateOf("init");
     gate.start(request.requestId);
+    // 新引擎 = 新图数据：缓存必须在**同步**路径上清空，否则紧接着排队的投影
+    // 会在新引擎 ready 之前命中上一张图的旧结果。
+    domainCache.clear();
     const loading = deps.load(request.options);
     // 后到的 init 覆盖引擎引用：即使前一条稍后才 resolve，也不回退到旧引擎。
     engine = loading;
@@ -100,6 +129,13 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
       });
       return;
     }
+    const cacheKey = domainCacheKey(request.projection);
+    const cached = cacheKey === null ? undefined : domainCache.get(cacheKey);
+    if (cached !== undefined) {
+      // 命中缓存也要过一遍闸门：排队期间被新请求取代时同样只回 superseded。
+      post({ type: "result", requestId: request.requestId, json: cached });
+      return;
+    }
     loading.then(
       (loaded) => {
         // 排队期间同泳道又来了新请求：不算这一条，直接回 superseded（不带数据）。
@@ -114,6 +150,15 @@ export function createGraphHandler(deps: GraphHandlerDeps): GraphRequestHandler 
           // 引擎抛错要变成可序列化响应:`useData` 才能落到错误分支而不是卡住。
           post({ type: "error", requestId: request.requestId, error: serializeError(error) });
           return;
+        }
+        if (cacheKey !== null) {
+          domainCache.delete(cacheKey);
+          domainCache.set(cacheKey, json);
+          while (domainCache.size > CACHE_LIMIT) {
+            const oldest = domainCache.keys().next().value;
+            if (oldest === undefined) break;
+            domainCache.delete(oldest);
+          }
         }
         post({ type: "result", requestId: request.requestId, json });
       },

@@ -94,6 +94,10 @@ pub struct IndexOptions {
     pub include_dirs: Vec<String>,
     /// 是否读取 `<root>/.kartaignore`(存在才生效,gitignore 语法)。
     pub use_ignore_file: bool,
+    /// 是否额外采集 Git 共变；默认关闭，避免纯内存/嵌入式构建启动外部进程。
+    pub collect_cochange: bool,
+    /// Git 共变采集窗口天数；采集时限制在 1..=540。
+    pub git_window_days: u32,
     /// 并行解析的线程数;0 = 按 CPU 数自动,1 = 串行。
     pub threads: usize,
     /// 取消信号;置位后本轮构建返回 [`KartaError::Cancelled`]。
@@ -159,6 +163,8 @@ impl Default for IndexOptions {
             exclude_patterns: Vec::new(),
             include_dirs: Vec::new(),
             use_ignore_file: true,
+            collect_cochange: false,
+            git_window_days: crate::cochange::DEFAULT_COCHANGE_WINDOW_DAYS,
         }
     }
 }
@@ -1000,6 +1006,24 @@ pub fn build_index_cached_with_artifacts_and_manifests(
     let problems = graph.validate();
     if !problems.is_empty() {
         return Err(KartaError::InvalidGraph(problems.join("; ")));
+    }
+    // 共变是独立可选通道：无论外部 Git 失败还是样本不足，都只降级快照，不影响静态图。
+    // 每轮都重新计算，不从增量旧图继承，避免文件集合变化后留下陈旧共变证据。
+    if options.collect_cochange {
+        match crate::cochange::collect_cochange(
+            &root,
+            &file_set,
+            options.git_window_days,
+            &mut manifest.warnings,
+        ) {
+            Ok(snapshot) => graph.set_cochange(snapshot),
+            Err(error) => {
+                graph.set_cochange(None);
+                manifest.warnings.push(format!(
+                    "Git 共变采集异常({error})，共变通道自动降级，索引继续"
+                ));
+            }
+        }
     }
     Ok(IndexResult {
         graph,

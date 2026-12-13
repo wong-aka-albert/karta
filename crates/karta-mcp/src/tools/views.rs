@@ -26,13 +26,14 @@ use std::path::Path;
 use karta_core::{
     ArchOptions, ClusterOptions, ContractHealth, ContractOptions, ContractPartyNode,
     ContractProtocol, ContractSide, ContributingOptions, DataModelEdge, DataModelOptions,
-    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainOptions, EventBroker,
-    EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest, ExportView,
-    ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions, GraphFile,
+    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, DomainOptions,
+    EventBroker, EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest,
+    ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions, GraphFile,
     HierarchyTreeMode, NodeKind, ProposedCheckRequest, ProposedVerdict, ReflexionOptions,
-    ReflexionState, Relation, architecture_view, check_proposed_dependency, cluster_view,
-    contracts_view, contributing_view, data_model_view, domain_model_view, entry_flow_view,
-    events_view, export_view, find_arch_spec, load_arch_spec, reflexion_view,
+    ReflexionState, Relation, architecture_view_with_spec, check_proposed_dependency, cluster_view,
+    compute_domains_with_spec, contracts_view, contributing_view_with_spec, data_model_view,
+    domain_model_view, entry_flow_view, events_view, export_view, find_arch_spec, load_arch_spec,
+    reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -86,13 +87,19 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         include_type_only,
         ..Default::default()
     };
+    let spec = if tree_mode == HierarchyTreeMode::LogicalDomain {
+        current_spec(service)?
+    } else {
+        None
+    };
 
     if src.is_some() || dst.is_some() {
         let (Some(src), Some(dst)) = (src, dst) else {
             return Err(ToolError::invalid("src 与 dst 需成对传入"));
         };
-        let evidence = contributing_view(
+        let evidence = contributing_view_with_spec(
             &graph,
+            spec.as_ref(),
             src,
             dst,
             &ContributingOptions {
@@ -124,8 +131,9 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         Some(_) => return Err(ToolError::invalid("expanded 必须是字符串数组")),
     };
     let reduce = args.get("reduce").and_then(Value::as_bool).unwrap_or(false);
-    let view = architecture_view(
+    let view = architecture_view_with_spec(
         &graph,
+        spec.as_ref(),
         &ArchOptions {
             filters,
             expanded_containers,
@@ -844,6 +852,160 @@ fn contract_health(args: &Value) -> Result<Vec<ContractHealth>, ToolError> {
     Ok(health)
 }
 
+fn current_spec(service: &GraphService) -> Result<Option<karta_core::ArchSpec>, ToolError> {
+    let Some(path) = find_arch_spec(Path::new(&service.root())) else {
+        return Ok(None);
+    };
+    load_arch_spec(&path)
+        .map(Some)
+        .map_err(|error| ToolError::invalid(error.to_string()))
+}
+
+/// `query_domain_files`:共享领域事实源的预算化文件清单与角色摘要。
+pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+    let domain = strict_text_argument(args, "domain")?;
+    let include_roles = args
+        .get("include_roles")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_shared = args
+        .get("include_shared")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = optional_usize(args, "limit", 40).clamp(1, 500);
+    let graph = graph(service)?;
+    let spec = current_spec(service)?;
+    let output = compute_domains_with_spec(&graph, spec.as_ref(), &DomainEngineOptions::default());
+    let view = output.view;
+    let file_json = |file: &karta_core::DomainFile| {
+        let mut value = json!({
+            "file": file.file,
+            "line": file.line,
+            "loc": file.loc,
+            "domain_id": file.domain_id,
+            "confidence": file.confidence,
+            "margin": file.margin,
+            "provenance_tier": file.provenance_tier,
+            "conflict": file.conflict,
+            "encapsulation_leak": file.encapsulation_leak,
+            "leak_evidence": file.leak_evidence,
+            "signals": file.signals,
+        });
+        if include_roles && let Some(object) = value.as_object_mut() {
+            object.insert("boundary_role".into(), json!(file.boundary_role));
+            object.insert("secondary_roles".into(), json!(file.secondary_roles));
+            object.insert(
+                "mixed_direct_db_access".into(),
+                json!(file.mixed_direct_db_access),
+            );
+        }
+        value
+    };
+    if let Some(domain_id) = domain {
+        let business = view.domains.iter().find(|domain| domain.id == domain_id);
+        let dock = include_shared
+            .then(|| view.dock.iter().find(|dock| dock.id.as_str() == domain_id))
+            .flatten();
+        let (label, files) = match (business, dock) {
+            (Some(domain), _) => (domain.label.clone(), domain.files.clone()),
+            (None, Some(dock)) => (dock.label.clone(), dock.files.clone()),
+            _ => {
+                let mut available = view
+                    .domains
+                    .iter()
+                    .map(|domain| domain.id.clone())
+                    .collect::<Vec<_>>();
+                if include_shared {
+                    available.extend(view.dock.iter().map(|dock| dock.id.as_str().to_string()));
+                }
+                return Err(ToolError::not_found(format!(
+                    "领域 {domain_id} 不存在；可用:{}",
+                    available.join(", ")
+                )));
+            }
+        };
+        let total = files.len();
+        let recommended = files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.boundary_role,
+                    karta_core::DomainBoundaryRole::Entrypoint
+                        | karta_core::DomainBoundaryRole::ExportedApi
+                )
+            })
+            .take(5)
+            .map(|file| json!({"file": file.file, "line": file.line, "role": file.boundary_role}))
+            .collect::<Vec<_>>();
+        let files_json = files.iter().take(limit).map(file_json).collect::<Vec<_>>();
+        let mut result = json!({
+            "domain": {"id": domain_id, "label": label, "file_count": total},
+            "files": files_json,
+            "recommended_entries": recommended,
+            "metrics": view.metrics,
+            "truncated": total > limit,
+            "warnings": view.warnings,
+        });
+        add_notes(&mut result, &stale_hints(service));
+        return Ok(json_enveloped(service, result));
+    }
+
+    let total = view.domains.len();
+    let domains = view
+        .domains
+        .iter()
+        .take(limit)
+        .map(|domain| {
+            let low_confidence = domain
+                .files
+                .iter()
+                .filter(|file| file.confidence < 0.70)
+                .count();
+            let leaks = domain
+                .files
+                .iter()
+                .filter(|file| file.encapsulation_leak)
+                .count();
+            let entries = domain
+                .files
+                .iter()
+                .filter(|file| file.boundary_role == karta_core::DomainBoundaryRole::Entrypoint)
+                .take(3)
+                .map(|file| json!({"file": file.file, "line": file.line}))
+                .collect::<Vec<_>>();
+            json!({
+                "id": domain.id,
+                "label": domain.label,
+                "kind": domain.kind,
+                "file_count": domain.file_count,
+                "loc": domain.loc,
+                "smells": domain.smells,
+                "instability": domain.instability,
+                "low_confidence_files": low_confidence,
+                "encapsulation_leaks": leaks,
+                "recommended_entries": entries,
+            })
+        })
+        .collect::<Vec<_>>();
+    let shared = if include_shared {
+        view.dock
+            .iter()
+            .map(|dock| json!({"id": dock.id, "label": dock.label, "file_count": dock.files.len()}))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let mut result = json!({
+        "domains": domains,
+        "shared": shared,
+        "metrics": view.metrics,
+        "truncated": total > limit,
+        "warnings": view.warnings,
+    });
+    add_notes(&mut result, &stale_hints(service));
+    Ok(json_enveloped(service, result))
+}
+
 /// `query_architecture_check`:业务域聚类 / 逻辑反射四态校验。
 ///
 /// 事实全部来自核心投影([`cluster_view`]/[`reflexion_view`]);工具只做紧凑化
@@ -1051,6 +1213,34 @@ pub(super) fn query_architecture_check(
             max_unmapped: 100,
         },
     );
+    let governance =
+        compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default()).view;
+    let domain_files = governance
+        .domains
+        .iter()
+        .flat_map(|domain| domain.files.iter())
+        .chain(governance.dock.iter().flat_map(|dock| dock.files.iter()))
+        .collect::<Vec<_>>();
+    let encapsulation_leaks = domain_files
+        .iter()
+        .filter(|file| file.encapsulation_leak)
+        .take(limit)
+        .map(|file| json!({"file": file.file, "domain": file.domain_id, "evidence": file.leak_evidence}))
+        .collect::<Vec<_>>();
+    let low_confidence = domain_files
+        .iter()
+        .filter(|file| file.confidence < 0.70 || file.conflict)
+        .take(limit)
+        .map(|file| {
+            json!({
+                "file": file.file,
+                "domain": file.domain_id,
+                "confidence": file.confidence,
+                "margin": file.margin,
+                "conflict": file.conflict,
+            })
+        })
+        .collect::<Vec<_>>();
     let divergences: Vec<Value> = view
         .edges
         .iter()
@@ -1090,7 +1280,7 @@ pub(super) fn query_architecture_check(
     }
     if view.summary.absent_count > 0 {
         notes.push(format!(
-            "{} 条 [[allow]] 规则在当前图里没有真实边(文档过期或代码已删除)。",
+            "{} 条 allowed_dependencies 规则在当前图里没有真实边(文档过期或代码已删除)。",
             view.summary.absent_count
         ));
     }
@@ -1098,6 +1288,18 @@ pub(super) fn query_architecture_check(
         notes.push(format!(
             "{} 个文件不在任何模块的 include 范围内:新代码可能逃逸了架构治理。",
             view.summary.unmapped_files
+        ));
+    }
+    if !encapsulation_leaks.is_empty() {
+        notes.push(format!(
+            "检出 {} 个封装泄露文件；逐条核对 evidence 的跨域 file:line。",
+            encapsulation_leaks.len()
+        ));
+    }
+    if !low_confidence.is_empty() {
+        notes.push(format!(
+            "{} 个低置信/冲突归属样本可用 query_domain_files 继续审计。",
+            low_confidence.len()
         ));
     }
     if view.truncated {
@@ -1116,6 +1318,9 @@ pub(super) fn query_architecture_check(
             "divergences": divergences,
             "absent": absent,
             "unmapped": unmapped,
+            "encapsulation_leaks": encapsulation_leaks,
+            "low_confidence": low_confidence,
+            "domain_metrics": governance.metrics,
             "truncated": view.truncated,
             "hints": notes,
         }),

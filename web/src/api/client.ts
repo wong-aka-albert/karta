@@ -1,6 +1,9 @@
 import type {
+  ArchDiffPreview,
   ArchDraft,
   ArchParams,
+  ArchSpecResponse,
+  ApplyArchResult,
   ArchitectureView,
   AuditOverlay,
   ButterflyParams,
@@ -17,6 +20,8 @@ import type {
   DataModelView,
   ExportDocument,
   ExportParams,
+  DomainAlignmentView,
+  DomainGovernanceView,
   DomainModelView,
   DomainParams,
   DsmParams,
@@ -40,12 +45,22 @@ import type {
   Relation,
   SourceResponse,
   SymbolHit,
+  TreemapParams,
   TreemapView,
   ViewFilters,
 } from "./types";
 import { RemoteSource, normalizeSourceTemplate, unavailableSource } from "./remoteSource";
 import { GraphWorkerClient, type GraphWorkerRuntime } from "./graphWorkerClient";
 import type { GraphProjection } from "./graphProtocol";
+import {
+  defaultDiscovery,
+  parseArchSpec,
+  patchArchSpec,
+  stringifyArchSpec,
+  type ArchPatchPlan,
+  type ArchSpecJson,
+  type DomainAssignment,
+} from "../state/archSpec";
 
 type QueryValue = string | number | boolean | null | undefined | readonly string[];
 
@@ -306,6 +321,40 @@ export function exportQuery(params: ExportParams): Record<string, QueryValue> {
   };
 }
 
+export function strongEtag(value: string): string {
+  const bare = value.trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
+  return `"${bare}"`;
+}
+
+/**
+ * 两份 ArchSpec 是否描述同一份配置（用于拒绝「JSON 与 TOML 各说各话」）。
+ *
+ * 只比较配置语义字段，忽略域的顺序差异：域声明顺序会影响 glob 重叠仲裁，
+ * 那是 core 的事，前端不该因为排序不同就报「不一致」。
+ */
+export function sameSpec(left: ArchSpecJson, right: ArchSpecJson): boolean {
+  // 宿主可能只给了一份残缺 JSON（例如手写的 `{"version":2}`）：缺字段按空处理，
+  // 让它落进「不一致」而不是抛 TypeError。
+  const normalize = (spec: Partial<ArchSpecJson>) => JSON.stringify({
+    version: spec.version ?? 2,
+    mode: spec.mode ?? "allowlist",
+    discovery: spec.discovery ?? defaultDiscovery(),
+    forbid: Array.isArray(spec.forbid) ? spec.forbid : [],
+    domains: (Array.isArray(spec.domains) ? spec.domains : [])
+      .map((domain) => ({
+        ...domain,
+        include_globs: domain.include_globs ?? [],
+        exclude_globs: domain.exclude_globs ?? [],
+        pinned_files: domain.pinned_files ?? [],
+        exported_api_globs: domain.exported_api_globs ?? [],
+        allowed_dependencies: domain.allowed_dependencies ?? [],
+        anchors: domain.anchors ?? { tables: [], route_prefixes: [], topics: [] },
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  });
+  return normalize(left) === normalize(right);
+}
+
 async function errorOf(response: Response): Promise<Error> {
   const text = await response.text();
   try {
@@ -463,8 +512,43 @@ export class HttpBridgeClient implements DataClient {
     })}`);
   }
 
-  treemap(params: ViewFilters): Promise<TreemapView> {
+  treemap(params: TreemapParams): Promise<TreemapView> {
     return this.request(`/api/view/treemap?${queryString(params)}`);
+  }
+
+  domains(params: ViewFilters): Promise<DomainGovernanceView> {
+    return this.request(`/api/view/domains?${queryString(filterQuery(params))}`);
+  }
+
+  alignment(params: ViewFilters): Promise<DomainAlignmentView> {
+    return this.request(`/api/view/alignment?${queryString(filterQuery(params))}`);
+  }
+
+  archSpec(): Promise<ArchSpecResponse> {
+    return this.request("/api/arch/spec");
+  }
+
+  previewArchDiff(assignments: DomainAssignment[]): Promise<ArchDiffPreview> {
+    return this.request("/api/arch/spec/preview-diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assignments }),
+    });
+  }
+
+  applyArchSpec(assignments: DomainAssignment[], ifMatch: string): Promise<ApplyArchResult> {
+    return this.request("/api/arch/spec", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-Match": strongEtag(ifMatch) },
+      body: JSON.stringify({ assignments }),
+    });
+  }
+
+  recomputeDomainIncremental(
+    _assignments: DomainAssignment[],
+    _params: ViewFilters,
+  ): Promise<DomainGovernanceView> {
+    return Promise.reject(new Error("ACL 局部 Push 仅在 WASM Graph Worker 提供；Bridge 请使用 preview-diff 全量预览。"));
   }
 
   audit(): Promise<AuditOverlay> {
@@ -498,6 +582,8 @@ export interface WasmLoadOptions {
   wasmUrl?: string | undefined;
   /** 宿主解析好的 `ArchSpec` JSON（离线反射用）；缺省表示没有规则文件。 */
   archSpec?: string | null;
+  /** 可选原始 v2 TOML；提供后离线补丁可保留注释与键序。 */
+  archToml?: string | null;
   /** 远端源码 URL 模板（含 `{path}`，如 raw.githubusercontent 的文件地址）；缺省表示不接源码。 */
   sourceUrl?: string | null;
 }
@@ -527,7 +613,8 @@ export class WasmClient implements DataClient {
     /** 与 Graph Worker 的消息通道；`dispose()` 就是 `terminate()`。 */
     private readonly graph: GraphWorkerClient,
     /** 宿主提供的 `ArchSpec` JSON；null 表示离线模式没有规则文件。 */
-    private readonly archSpec: string | null = null,
+    private readonly archSpecJson: string | null = null,
+    private readonly archToml: string | null = null,
     sourceUrl: string | null = null,
   ) {
     const template = normalizeSourceTemplate(sourceUrl);
@@ -551,7 +638,16 @@ export class WasmClient implements DataClient {
       wasmJsUrl: options.wasmJsUrl,
       wasmUrl: options.wasmUrl,
     }, runtime);
-    return new WasmClient(graph, options.archSpec ?? null, options.sourceUrl ?? null);
+    // 只有 TOML 原文时由这里解析一次：补丁基线（文本）与反射用 spec（JSON）必须同源，
+    // 否则「预览的 diff」和「实际反射的规则」会悄悄来自两份不同配置。
+    const archSpecJson = options.archSpec
+      ?? (options.archToml ? JSON.stringify(parseArchSpec(options.archToml)) : null);
+    return new WasmClient(
+      graph,
+      archSpecJson,
+      options.archToml ?? null,
+      options.sourceUrl ?? null,
+    );
   }
 
   /** 发一次投影，解析 core 视图 JSON；worker 侧错误按原 `name`/`message` 冒泡。 */
@@ -650,8 +746,69 @@ export class WasmClient implements DataClient {
     return this.project({ method: "dsm", options: JSON.stringify(dsmOptions(params)) });
   }
 
-  treemap(params: ViewFilters): Promise<TreemapView> {
-    return this.project({ method: "treemap", options: JSON.stringify({ filters: params }) });
+  treemap(params: TreemapParams): Promise<TreemapView> {
+    const { mode = "physical", ...filters } = params;
+    const options = JSON.stringify({
+      filters: filtersOf(filters),
+      mode: mode === "logical" ? "logical_domain_hotspot" : "physical_distribution",
+    });
+    const spec = this.archSpecJson ?? "null";
+    return this.project({ method: "treemap", options, spec });
+  }
+
+  domains(params: ViewFilters, specJson?: string): Promise<DomainGovernanceView> {
+    return this.project({
+      method: "domains",
+      spec: specJson ?? this.archSpecJson ?? "null",
+      options: JSON.stringify({ filters: filtersOf(params) }),
+    });
+  }
+
+  alignment(params: ViewFilters, specJson?: string): Promise<DomainAlignmentView> {
+    return this.project({
+      method: "alignment",
+      spec: specJson ?? this.archSpecJson ?? "null",
+      options: JSON.stringify({ filters: filtersOf(params) }),
+    });
+  }
+
+  async archSpec(): Promise<ArchSpecResponse> {
+    const spec = this.archSpecJson === null
+      ? { version: 2, mode: "allowlist", discovery: defaultDiscovery(), domains: [], forbid: [] } as ArchSpecJson
+      : JSON.parse(this.archSpecJson) as ArchSpecJson;
+    const toml = this.archToml ?? stringifyArchSpec(spec);
+    const fromToml = parseArchSpec(toml);
+    if (this.archToml !== null && this.archSpecJson !== null && !sameSpec(spec, fromToml)) {
+      // 两份输入不一致：宁可报错，也不要基于另一份配置生成补丁。
+      throw new Error(
+        "ArchSpec JSON 与 karta.arch.toml 原文不一致：请只提供其中一份（或用 ?archtoml= 让宿主解析同一份配置）",
+      );
+    }
+    return { toml, spec: fromToml, sha256: "offline", writable: false };
+  }
+
+  async previewArchDiff(assignments: DomainAssignment[]): Promise<ArchDiffPreview> {
+    const document = await this.archSpec();
+    const patch = await this.project<ArchPatchPlan>({
+      method: "preview_mdl_patch",
+      spec: JSON.stringify(document.spec),
+      assignments: JSON.stringify(assignments),
+    });
+    const preview = patchArchSpec(document.toml, patch);
+    return { ...preview, sha256: document.sha256, patch };
+  }
+
+  applyArchSpec(_assignments: DomainAssignment[], _ifMatch: string): Promise<ApplyArchResult> {
+    return Promise.reject(new Error("离线 WASM 不读取或写入工作区；请下载完整 karta.arch.toml，或以 karta viz --allow-write 启动 Bridge。"));
+  }
+
+  recomputeDomainIncremental(assignments: DomainAssignment[], params: ViewFilters): Promise<DomainGovernanceView> {
+    return this.project({
+      method: "recomputeDomainIncremental",
+      spec: this.archSpecJson ?? "null",
+      assignments: JSON.stringify(assignments),
+      options: JSON.stringify({ filters: filtersOf(params) }),
+    });
   }
 
   contracts(params: ContractParams): Promise<ContractsView> {
@@ -671,7 +828,7 @@ export class WasmClient implements DataClient {
    * 这里返回明确状态而不是伪造/空视图，UI 据此提示改用 Bridge 模式。
    */
   async reflexion(params: ReflexionParams, specJson?: string): Promise<ReflexionResponse> {
-    const spec = specJson ?? this.archSpec;
+    const spec = specJson ?? this.archSpecJson;
     if (spec === null) {
       return {
         configured: false,
@@ -792,10 +949,19 @@ export async function clientFromLocation(): Promise<DataClient> {
     if (!response.ok) throw new Error(`读取 ArchSpec 失败:${archSpecUrl} (${response.status})`);
     archSpec = await response.text();
   }
+  const archTomlUrl = params.get("archtoml");
+  let archToml: string | null = null;
+  if (archTomlUrl) {
+    const response = await fetch(archTomlUrl);
+    if (!response.ok) throw new Error(`读取 karta.arch.toml 失败:${archTomlUrl} (${response.status})`);
+    archToml = await response.text();
+    archSpec = JSON.stringify(parseArchSpec(archToml));
+  }
   return WasmClient.load({
     graphUrl: params.get("graph") ?? undefined,
     manifestUrl: params.get("manifest") ?? undefined,
     archSpec,
+    archToml,
     // `?src=<含 {path} 的 URL 模板>`：离线 WASM 从源站读源码（需源站允许 CORS）。
     sourceUrl: params.get("src"),
   });

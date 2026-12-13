@@ -6,11 +6,11 @@
  * - [`exportParams`] —只带上当前视图真正会用到的参数(避免把无关筛选喂给导出器);
  * - [`markdownFence`] —生成可直接粘进设计文档的 `karta:start … end` 围栏。
  *
- * 约束:视图名与 core `ExportView::as_str` 完全一致(11 个),不另造别名;
+ * 约束:视图名与 core `ExportView::as_str` 完全一致(11 个),Phase 2 新增的两个形态按语义映射,不另造别名;
  * 前端不参与布局/排序,导出内容全部来自 Bridge 返回的 DSL 文本。
  */
 
-import type { ExportFormat, ExportParams, ExportViewKind } from "../api/types";
+import type { ExportFormat, ExportParams, ExportViewKind, ViewKind } from "../api/types";
 import type { ViewRecipe } from "./recipe";
 
 export const EXPORT_FORMATS: readonly ExportFormat[] = ["mermaid", "d2", "likec4"];
@@ -28,9 +28,27 @@ export const EXPORT_EXTENSIONS: Record<ExportFormat, string> = {
   likec4: "c4",
 };
 
+/**
+ * 子形态 → core `ExportView`。
+ *
+ * 除 Phase 2 新增的两个文件级域形态外一律同名透传；这两个形态 core 还没有专用导出器，
+ * 按语义映射到同一工作台里最近的导出视图（域治理 → 模块四态反射、Alluvial → Treemap），
+ * 而不是谎称导出内容就是当前像素。
+ */
+export function coreExportView(view: ViewKind): ExportViewKind {
+  switch (view) {
+    case "domain_governance":
+      return "reflexion";
+    case "alignment":
+      return "treemap";
+    default:
+      return view;
+  }
+}
+
 /** recipe 里的视图名与 core `ExportView` 同名,直接透传。 */
 function viewOf(recipe: ViewRecipe): ExportViewKind {
-  return recipe.view;
+  return coreExportView(recipe.view);
 }
 
 /** 视图参数:只取当前视图语义相关的字段。 */

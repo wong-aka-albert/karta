@@ -1,35 +1,51 @@
-//! 代码库指标 Treemap 的路径树、单子目录压缩与文件度量聚合。
+//! 双视角代码库 Treemap：物理 Distribution Map 与逻辑域热点树。
+//!
+//! 两种模式共用文件指标与 `DomainFile` 事实。物理模式按目录嵌套并携带逻辑域颜色
+//! 元数据；逻辑模式按业务域/Dock 嵌套。布局仍在 TypeScript 中完成，本模块只保证
+//! 文件、LOC 与指标守恒。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::ordered::OrderedMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::arch::{dependency_links, symbol_counts};
-use super::{FilterOptions, group_of};
+use super::{
+    ArchSpec, DomainFile, DomainGovernanceView, FilterOptions, compute_domains_with_spec, group_of,
+};
 use crate::graph::{Graph, NodeKind};
 use crate::query::PathEdge;
 use crate::store::GraphFile;
+
+/// Treemap 视角。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreemapMode {
+    /// 物理目录嵌套、逻辑域着色。
+    #[default]
+    PhysicalDistribution,
+    /// 逻辑域/Dock 嵌套的热点图。
+    LogicalDomainHotspot,
+}
 
 /// Treemap 节点种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreemapNodeKind {
-    /// 目录（可能已压缩多层单链）。
+    /// 目录或逻辑域容器。
     Directory,
     /// 文件叶子。
     File,
 }
 
 /// Treemap 树节点；目录指标为所有后代的和。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreemapNode {
     /// 稳定视图 ID。
     pub id: String,
-    /// 展示标签（压缩目录可含 `/`）。
+    /// 展示标签。
     pub label: String,
-    /// 完整相对路径。
+    /// 物理路径或逻辑域下的语义路径。
     pub path: String,
     /// 目录或文件。
     pub kind: TreemapNodeKind,
@@ -45,9 +61,59 @@ pub struct TreemapNode {
     pub unresolved_count: usize,
     /// 没有非归属边的符号数。
     pub isolated_symbol_count: usize,
-    /// 文件叶子的源码路径。
+    /// 文件叶子的真实源码路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// 主逻辑域或 Dock ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_id: Option<String>,
+    /// 领域展示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_label: Option<String>,
+    /// 归属置信度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// 归属熵。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entropy: Option<f64>,
+    /// Git 变更热点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn_score: Option<f64>,
+    /// 衰减加权修订数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_count: Option<f64>,
+    /// 文件边界角色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary_role: Option<super::DomainBoundaryRole>,
+    /// 封装泄露标记。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encapsulation_leak: Option<bool>,
+}
+
+impl Default for TreemapNode {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            path: String::new(),
+            kind: TreemapNodeKind::Directory,
+            children: Vec::new(),
+            loc: 0,
+            symbol_count: 0,
+            cross_coupling: 0,
+            unresolved_count: 0,
+            isolated_symbol_count: 0,
+            file: None,
+            domain_id: None,
+            domain_label: None,
+            confidence: None,
+            entropy: None,
+            churn_score: None,
+            revision_count: None,
+            boundary_role: None,
+            encapsulation_leak: None,
+        }
+    }
 }
 
 /// Treemap 投影选项。
@@ -58,6 +124,8 @@ pub struct TreemapOptions {
     pub filters: FilterOptions,
     /// 最大文件叶子数。
     pub max_files: usize,
+    /// 物理或逻辑视角。
+    pub mode: TreemapMode,
 }
 
 impl Default for TreemapOptions {
@@ -65,12 +133,13 @@ impl Default for TreemapOptions {
         Self {
             filters: FilterOptions::default(),
             max_files: 20_000,
+            mode: TreemapMode::PhysicalDistribution,
         }
     }
 }
 
 /// Canvas Treemap 的输入森林。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreemapView {
     /// 顶层节点。
     pub roots: Vec<TreemapNode>,
@@ -80,15 +149,19 @@ pub struct TreemapView {
     pub total_loc: u64,
     /// 是否达到文件预算。
     pub truncated: bool,
+    /// 实际视角。
+    pub mode: TreemapMode,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct FileMetrics {
+    source: String,
     loc: u64,
     symbols: usize,
     coupling: usize,
     unresolved: usize,
     isolated: usize,
+    domain: Option<DomainFile>,
 }
 
 struct MutableNode {
@@ -109,11 +182,43 @@ impl MutableNode {
     }
 }
 
-/// 计算文件指标树；不执行布局，不依赖 Canvas 或图形库。
+/// 既有物理 Treemap 入口；逻辑模式在无配置时自动发现领域。
 pub fn treemap_view(
     graph: &Graph,
     graph_file: &GraphFile,
     options: &TreemapOptions,
+) -> TreemapView {
+    if options.mode == TreemapMode::LogicalDomainHotspot {
+        return treemap_view_with_spec(graph, graph_file, None, options);
+    }
+    treemap_view_with_domains(graph, graph_file, options, None)
+}
+
+/// 宿主传入 v2 配置时，与图 2 共用同一归属结果。
+pub fn treemap_view_with_spec(
+    graph: &Graph,
+    graph_file: &GraphFile,
+    spec: Option<&ArchSpec>,
+    options: &TreemapOptions,
+) -> TreemapView {
+    let governance = compute_domains_with_spec(
+        graph,
+        spec,
+        &super::DomainEngineOptions {
+            include_tests: !options.filters.hide_tests,
+            ..super::DomainEngineOptions::default()
+        },
+    )
+    .view;
+    treemap_view_with_domains(graph, graph_file, options, Some(&governance))
+}
+
+/// 使用已计算的统一治理事实源构建双视角树。
+pub fn treemap_view_with_domains(
+    graph: &Graph,
+    graph_file: &GraphFile,
+    options: &TreemapOptions,
+    governance: Option<&DomainGovernanceView>,
 ) -> TreemapView {
     let mut files: Vec<_> = graph
         .nodes()
@@ -127,40 +232,59 @@ pub fn treemap_view(
     let symbols = symbol_counts(graph, &options.filters);
     let coupling = cross_coupling(graph, options);
     let mut unresolved = OrderedMap::new();
-    // 盲区口径用 `dropped`(链接输出:没连上的),不是 `unresolved`(输入:含已解析)。
     for reference in &graph_file.dropped {
         if selected.contains(reference.file.as_str()) {
             *unresolved.entry(reference.file.clone()).or_insert(0) += 1;
         }
     }
     let isolated = isolated_symbols(graph, options, &selected);
+    let domain_files = governance.map(domain_file_map).unwrap_or_default();
 
     let mut root = MutableNode::new(String::new(), String::new());
     for file in &files {
+        let domain = domain_files.get(file.file.as_str()).cloned();
         let metrics = FileMetrics {
+            source: file.file.clone(),
             loc: u64::from(file.end_line),
             symbols: symbols.get(&file.file).copied().unwrap_or(0),
             coupling: coupling.get(&file.file).copied().unwrap_or(0),
             unresolved: unresolved.get(&file.file).copied().unwrap_or(0),
             isolated: isolated.get(&file.file).copied().unwrap_or(0),
+            domain,
         };
+        let mut segments = Vec::<(String, String)>::new();
+        if options.mode == TreemapMode::LogicalDomainHotspot {
+            let (id, label) = metrics
+                .domain
+                .as_ref()
+                .map(|domain| {
+                    (
+                        domain.domain_id.clone(),
+                        domain
+                            .domain_label
+                            .clone()
+                            .unwrap_or_else(|| domain.domain_id.clone()),
+                    )
+                })
+                .unwrap_or_else(|| ("unassigned".into(), "Unassigned".into()));
+            segments.push((id, label));
+        }
+        for part in file.file.split('/').filter(|part| !part.is_empty()) {
+            segments.push((part.to_string(), part.to_string()));
+        }
         let mut current = &mut root;
         let mut path = String::new();
-        for part in file.file.split('/').filter(|part| !part.is_empty()) {
+        for (segment, label) in segments {
             if !path.is_empty() {
                 path.push('/');
             }
-            path.push_str(part);
+            path.push_str(&segment);
             current = current
                 .children
-                .entry(part.to_string())
-                .or_insert_with(|| MutableNode::new(part.to_string(), path.clone()));
+                .entry(segment)
+                .or_insert_with(|| MutableNode::new(label, path.clone()));
         }
-        if file.file.is_empty() {
-            root.file = Some(metrics);
-        } else {
-            current.file = Some(metrics);
-        }
+        current.file = Some(metrics);
     }
     let mut roots: Vec<TreemapNode> = root.children.into_values().map(freeze_node).collect();
     roots.sort_by(|left, right| left.path.cmp(&right.path));
@@ -169,7 +293,18 @@ pub fn treemap_view(
         total_files: files.len(),
         total_loc: files.iter().map(|file| u64::from(file.end_line)).sum(),
         truncated,
+        mode: options.mode,
     }
+}
+
+fn domain_file_map(governance: &DomainGovernanceView) -> BTreeMap<&str, DomainFile> {
+    governance
+        .domains
+        .iter()
+        .flat_map(|domain| domain.files.iter())
+        .chain(governance.dock.iter().flat_map(|dock| dock.files.iter()))
+        .map(|file| (file.file.as_str(), file.clone()))
+        .collect()
 }
 
 fn cross_coupling(graph: &Graph, options: &TreemapOptions) -> OrderedMap<String, usize> {
@@ -215,7 +350,6 @@ fn isolated_symbols(
 }
 
 fn freeze_node(mut node: MutableNode) -> TreemapNode {
-    // 只压缩 directory → directory 单链，保留文件叶子自己的身份与点击目标。
     while node.file.is_none() && node.children.len() == 1 {
         let Some((_, child)) = node.children.pop_first() else {
             break;
@@ -232,14 +366,14 @@ fn freeze_node(mut node: MutableNode) -> TreemapNode {
         node.path = child.path;
         node.children = child.children;
     }
-    let own = node.file.unwrap_or_default();
+    let own = node.file.clone().unwrap_or_default();
     let mut children: Vec<TreemapNode> = node.children.into_values().map(freeze_node).collect();
     children.sort_by(|left, right| left.path.cmp(&right.path));
     let (kind, file, id) = if node.file.is_some() {
         (
             TreemapNodeKind::File,
-            Some(node.path.clone()),
-            format!("file:{}", node.path),
+            Some(own.source.clone()),
+            format!("file:{}", own.source),
         )
     } else {
         (
@@ -248,6 +382,7 @@ fn freeze_node(mut node: MutableNode) -> TreemapNode {
             format!("dir:{}", node.path),
         )
     };
+    let domain = own.domain.as_ref();
     let mut result = TreemapNode {
         id,
         label: node.label,
@@ -260,6 +395,14 @@ fn freeze_node(mut node: MutableNode) -> TreemapNode {
         unresolved_count: own.unresolved,
         isolated_symbol_count: own.isolated,
         file,
+        domain_id: domain.map(|domain| domain.domain_id.clone()),
+        domain_label: domain.and_then(|domain| domain.domain_label.clone()),
+        confidence: domain.map(|domain| domain.confidence),
+        entropy: domain.map(|domain| domain.entropy),
+        churn_score: domain.map(|domain| domain.churn_score),
+        revision_count: domain.map(|domain| domain.revision_count),
+        boundary_role: domain.map(|domain| domain.boundary_role),
+        encapsulation_leak: domain.map(|domain| domain.encapsulation_leak),
     };
     for child in &result.children {
         result.loc += child.loc;

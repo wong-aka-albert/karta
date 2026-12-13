@@ -87,6 +87,11 @@ fn run_loop(bridge: Bridge, server: Server, stop: Arc<AtomicBool>) {
         };
         let method = request.method().as_str().to_string();
         let target = request.url().to_string();
+        let if_match = request
+            .headers()
+            .iter()
+            .find(|header| header.field.equiv("If-Match"))
+            .map(|header| header.value.as_str().to_string());
         let mut body = String::new();
         let read_result = request
             .as_reader()
@@ -100,7 +105,7 @@ fn run_loop(bridge: Bridge, server: Server, stop: Arc<AtomicBool>) {
                 serde_json::json!({"error": format!("请求体读取失败: {error}")}),
             )
         } else {
-            bridge.handle(&method, &target, &body)
+            bridge.handle_with_headers(&method, &target, &body, if_match.as_deref())
         };
         // 写出移出顺序循环：一个读不动的大响应（比如数 MB 的 graph.json）会把 socket
         // 写阻塞在对端接收窗口上，若在这里同步写，整个只读服务会一起停摆（/api/status 也不应答）。

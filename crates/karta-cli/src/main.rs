@@ -71,6 +71,12 @@ enum Command {
         /// 不读 `.gitignore`(默认读;`.kartaignore` 仍然生效)。
         #[arg(long)]
         no_gitignore: bool,
+        /// 不采集 Git 共变历史（默认采集；无 Git 时自动降级）。
+        #[arg(long)]
+        no_git: bool,
+        /// Git 共变采集窗口天数（1..=540）。
+        #[arg(long, default_value_t = 365, value_parser = clap::value_parser!(u32).range(1..=540))]
+        git_days: u32,
     },
     /// 导入通用 `{nodes, links}` 图(外部分析器产物)。
     Import {
@@ -272,6 +278,9 @@ enum Command {
         /// 只读托管指定前端构建目录（默认尝试 <root>/web/dist）。
         #[arg(long, value_name = "DIR")]
         dev_ui: Option<PathBuf>,
+        /// 显式允许带 If-Match 的 karta.arch.toml 局部写回；默认只读。
+        #[arg(long)]
+        allow_write: bool,
     },
 }
 
@@ -345,6 +354,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             exclude,
             include,
             no_gitignore,
+            no_git,
+            git_days,
         } => index(
             &path,
             out,
@@ -355,6 +366,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 exclude,
                 include,
                 no_gitignore,
+            },
+            GitOptions {
+                collect: !no_git,
+                window_days: git_days,
             },
         ),
         Command::Import { input, out, root } => import(&input, &out, root.as_deref()),
@@ -414,7 +429,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             port,
             no_open,
             dev_ui,
-        } => viz(&graph, port, no_open, dev_ui),
+            allow_write,
+        } => viz(&graph, port, no_open, dev_ui, allow_write),
         Command::Arch { command } => arch_cmd::run(command),
         Command::Install {
             target,
@@ -444,16 +460,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// 打开只读本地 Web 工作台。
+/// 打开本地 Web 工作台；配置写回必须显式 `--allow-write`。
 fn viz(
     graph: &std::path::Path,
     port: u16,
     no_open: bool,
     dev_ui: Option<PathBuf>,
+    allow_write: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let server = Bridge::open(graph, dev_ui)?.spawn(port)?;
+    let server = Bridge::open(graph, dev_ui)?
+        .with_allow_write(allow_write)
+        .spawn(port)?;
     let url = server.url();
-    println!("karta 工作台: {url}（仅监听 127.0.0.1，只读）");
+    println!(
+        "karta 工作台: {url}（仅监听 127.0.0.1，{}）",
+        if allow_write {
+            "允许 If-Match 架构配置写回"
+        } else {
+            "只读"
+        }
+    );
     if !no_open {
         open_browser(&url)?;
     }
@@ -494,6 +520,12 @@ struct ScanOptions {
     no_gitignore: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct GitOptions {
+    collect: bool,
+    window_days: u32,
+}
+
 impl ScanOptions {
     /// 作用到索引选项上。
     fn apply(&self, options: &mut IndexOptions) {
@@ -512,10 +544,14 @@ fn index(
     full: bool,
     threads: usize,
     scan: &ScanOptions,
+    git: GitOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut options = IndexOptions {
         max_files,
         threads,
+        // 库默认不启动外部进程；只有用户显式运行 `karta index` 时默认采集。
+        collect_cochange: git.collect,
+        git_window_days: git.window_days,
         ..Default::default()
     };
     scan.apply(&mut options);

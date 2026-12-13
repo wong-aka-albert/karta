@@ -32,6 +32,10 @@ export type GraphProjectionMethod =
   | "path"
   | "dsm"
   | "treemap"
+  | "domains"
+  | "alignment"
+  | "preview_mdl_patch"
+  | "recomputeDomainIncremental"
   | "contracts"
   | "data_model"
   | "cluster"
@@ -59,7 +63,11 @@ export type GraphProjection =
   | { method: "butterfly"; target: string | null; options: string }
   | { method: "path"; from: string; to: string; depth: number; limit: number; relations: string }
   | { method: "dsm"; options: string }
-  | { method: "treemap"; options: string }
+  | { method: "treemap"; options: string; spec?: string }
+  | { method: "domains"; spec: string; options: string }
+  | { method: "alignment"; spec: string; options: string }
+  | { method: "preview_mdl_patch"; spec: string; assignments: string }
+  | { method: "recomputeDomainIncremental"; spec: string; assignments: string; options: string }
   | { method: "contracts"; options: string }
   | { method: "data_model"; options: string }
   | { method: "cluster"; options: string }

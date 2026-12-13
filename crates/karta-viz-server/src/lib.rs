@@ -10,12 +10,27 @@ mod server;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
 
-use karta_core::{Graph, GraphFile, IndexManifest, KartaError, display_path};
+use karta_core::{
+    ArchSpec, Graph, GraphFile, IndexManifest, KartaError, display_path, find_arch_spec,
+    parse_arch_spec, sha256_hex,
+};
 use thiserror::Error;
 
 pub use api::ApiResponse;
 pub use server::ServerHandle;
+
+/// 与磁盘原文绑定的架构配置缓存。
+///
+/// 只有磁盘原文的 SHA-256 与缓存一致时才复用，因此外部改动会在下一次读取时立即失效，
+/// 不会拿旧配置回答视图请求。
+pub(crate) struct CachedArchSpec {
+    /// 缓存对应的 `karta.arch.toml` 原文 SHA-256（文件缺失时为 `new`）。
+    pub(crate) sha256: String,
+    /// 已解析并规范化后的配置。
+    pub(crate) spec: ArchSpec,
+}
 
 /// Bridge 启动或运行错误。
 #[derive(Debug, Error)]
@@ -38,6 +53,13 @@ pub struct Bridge {
     pub(crate) manifest: IndexManifest,
     pub(crate) root: PathBuf,
     pub(crate) static_dir: Option<PathBuf>,
+    /// 显式 `--allow-write` 才允许修改根目录 karta.arch.toml。
+    pub(crate) allow_write: bool,
+    /// 写回串行化：把 If-Match 校验、原子替换与内存配置更新放进同一临界区，
+    /// 同一份 `If-Match` 的并发写回只有一个能成功，其余必须收到 412。
+    pub(crate) arch_write: Mutex<()>,
+    /// 与磁盘原文 SHA-256 绑定的配置缓存；读取侧发现外部改动会立即重建。
+    pub(crate) arch_spec: RwLock<Option<CachedArchSpec>>,
 }
 
 impl Bridge {
@@ -77,13 +99,28 @@ impl Bridge {
             .map(fs::canonicalize)
             .transpose()?
             .filter(|path| path.is_dir());
+        let arch_spec = find_arch_spec(&root).and_then(|path| {
+            let text = fs::read_to_string(&path).ok()?;
+            let sha256 = sha256_hex(text.as_bytes());
+            let spec = parse_arch_spec(&text).ok()?;
+            Some(CachedArchSpec { sha256, spec })
+        });
         Ok(Self {
             graph_file,
             graph,
             manifest,
             root,
             static_dir,
+            allow_write: false,
+            arch_write: Mutex::new(()),
+            arch_spec: RwLock::new(arch_spec),
         })
+    }
+
+    /// 显式开启局部架构配置写回；默认 false。
+    pub fn with_allow_write(mut self, allow: bool) -> Self {
+        self.allow_write = allow;
+        self
     }
 
     /// 工作区规范根路径。

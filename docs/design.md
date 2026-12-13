@@ -7,6 +7,8 @@
 > Rust tree-sitter 解析器、跨文件链接、增量索引、并发解析与取消、精度审计与差分测试均已落地。
 > 业务视图 Phase 2A/2B 也已完成:接口契约图(`Contracts`)、数据模型与表读写所有权图(`DataModel`)、
 > 非 AST 制品提取 crate `karta-artifacts`(HTTP/MCP 契约、`.proto`、白名单 OpenAPI、SQL DDL/ORM)。
+> 图 2 业务领域与治理闭环已落地：ArchSpec v2、五信号领域引擎、四角色边界图、双视角 Treemap、
+> Alluvial、Git 共变、MDL/保真 Diff/If-Match 回写、MCP `query_domain_files` 与 L0–L6 离线消融门禁。
 > 剩余 P2:多 root 路由、Streamable HTTP、配置分层。
 > 读者：本仓开发者、集成 karta 的宿主开发者、代码评审者。
 
@@ -41,7 +43,8 @@ AI coding agent 每天都在做三类定位：
 ### 2.2 非目标
 
 - 不做 LLM 语义抽取（文档/PDF/图片/视频）；
-- 不做 PR 看板、云服务、多人协作；本地只读 Web 工作台与离线 MCP 微视图属于交付面；
+- 不做 PR 看板、云服务、多人协作；默认只读的本地 Web 工作台与离线 MCP 微视图属于交付面，
+  唯一写面是用户显式开启的本地 ArchSpec 安全回写；
 - 不在服务端执行被索引仓库的代码，不跑构建脚本；
 - 不追求 100% 名字解析精度；宁可漏边，不可造边；
 - 不把整张图塞进模型上下文。
@@ -94,7 +97,7 @@ AI coding agent 每天都在做三类定位：
 | crate | 职责 | 不允许 |
 |---|---|---|
 | `karta-cli` | 参数、终端格式化、进程入口 | 分析逻辑、直接读源码 |
-| `karta-viz-server` | 本地只读 HTTP Bridge、静态资源与安全源码读取 | 写操作、非回环监听、图算法 |
+| `karta-viz-server` | 默认只读的回环 HTTP Bridge、静态资源与安全源码读取；显式 `--allow-write` 的 ArchSpec 局部回写 | 任意路径写操作、非回环监听、图算法 |
 | `karta-viz-web` | 纯内存图查询/视图的 WASM 绑定 | 磁盘 I/O、文件遍历、系统时钟、`karta-artifacts`/`sqlparser` |
 | `karta-mcp` | JSON-RPC/MCP、工具调度、图服务 | 图算法、源码解析 |
 | `karta-core` | 图模型、索引、查询、存储、抽取接口与 `FragmentBuilder` 纪律层、跨文件链接、视图投影 | MCP/CLI/异步运行时/宿主类型、任何语法或 SQL 解析库 |
@@ -154,9 +157,9 @@ flowchart TB
   n8 -->|×60| n12
   n9 -->|×46| n12
   n12 -->|×2| n13
-  n10 -->|×66| n13
-  n1 -->|×32| n13
-  n2 -->|×21| n10
+  n10 -->|×91| n13
+  n1 -->|×43| n13
+  n2 -->|×26| n10
 ```
 <!-- karta:end -->
 
@@ -923,7 +926,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 - **目录作用域 `ArchOptions::scope`**：把任意目录（如 `src` 或 `src/api`）设为投影根，
   该目录的一级子目录成为顶层分组、直属文件直接成为顶层文件节点，作用域外的分组与边
   整体消失；归一化后的前缀回显在 `ArchitectureView::scope`，供面包屑与 URL 往返；
-- `tree_mode=physical|logical_domain` 选择物理包树或确定性聚类逻辑树；Arch 节点带
+- `tree_mode=physical|logical_domain` 选择物理包树或与图 2 共用五信号归属的逻辑域树；Arch 节点带
   `unit_kind` 与 Martin `instability`。聚合边保留 `unique_file_pairs/raw_ref_count`、
   源/目标文件覆盖率、六通道计数、最高来源精度、`evidence_ids` 与 MFAS 标记；
   `inline_samples=false` 时不内联样本。`contributing_view` 返回唯一的
@@ -951,8 +954,10 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   Type/Trait 镜头；DSM 支持 `component_partition`（Lattix）、`aeap_banding`、`alap_banding`
   三种排序，以及 Direct/Indirect 传递闭包。单元格带方向、MFAS、文件对数、来源精度和
   `evidence_ids`，不再内联证据样本；
-- Treemap 按文件路径建树并压缩单子目录，文件叶子带 LOC、符号数、跨组耦合、未解析数
-  和孤立符号数；Audit Lens 输出完整覆盖率、未解析清单、可点击孤立符号与边审计；
+- Treemap 支持 `physical_distribution`（物理目录嵌套、领域着色）与
+  `logical_domain_hotspot`（业务域/Dock 嵌套）双视角，文件叶子带 LOC、符号数、跨组耦合、
+  未解析数、孤立符号、领域置信度/熵/角色与 Git 修订热点；两模式文件与 LOC 守恒；
+  Audit Lens 输出完整覆盖率、未解析清单、可点击孤立符号与边审计；
   Blast Radius 复用 `impact_many` 输出 d=0/1/2/3 节点和受影响文件；
 - **Contracts**（视图 8）只消费 `calls_endpoint`/`handled_by`：
   - 协议（`http`/`rpc`/`mcp`）从规范 ID 精确派生，派生不出的端点保守跳过；
@@ -987,6 +992,26 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
     绝不静默换成「随便一张表」；
   - 空态与「被筛掉」是两件事：没有任何表时给能力边界说明（支持 `.sql`/Diesel/Prisma/SQLAlchemy/
     嵌入式 SQL），有表但被过滤排除时给「已生效筛选」明细；两者都不渲染空画布假装成功；
+- **文件级领域治理**（`domain_engine` / `domain_governance_view` / `domain_alignment_view`）：
+  - 统一管线为 P0 规则/pin → 表写入、HTTP/RPC/MCP、事件发布锚点 → 三通道 Top-4 阻尼 PPR →
+    ACDC 孤儿接纳与确定性 Leiden CPM → SharedKernel/SharedContract/Infra 护栏 → 测试继承 →
+    Entrypoint/ExportedApi/DataAccess/Internal 角色与泄露检测 → 审计和治理投影；
+  - 结构通道使用生产作用域过滤、SArF Dedication、关系/精度权重和共享读表降权；ZBR 词法
+    采用多语切词、技术停用词、TF-IDF、倒排 Top-8；Git 共变经机器人/锁文件/生成物/大提交/
+    时间窗口去噪后限每文件 Top-12。词法与共变只影响归属，**绝不物化为架构依赖边**；
+  - `CochangeSnapshot` 是 `Graph`/`GraphFile` 的可选纯数据挂载，Schema 仍为 3；库默认不启动
+    Git，`karta index` 默认采集并可用 `--no-git`/`--git-days` 控制，无快照时按行重配权重；
+  - 每文件保留五信号贡献、置信度/margin/熵、主/次角色和精确 `file:line` 泄露证据；域级输出
+    异味与 Martin 不稳定性。V-measure、homogeneity/completeness、Eaddy DoS/DoF 和目录纯度
+    与 Alluvial 共用同一列联表；
+  - `crates/karta-core/tests/domain_eval.rs` 以纯 Rust MoJoFM（含/剔除 Dock）、c2c@33/50/66、
+    ARI 和 false-strip rate 执行 L0–L6 回归；技术分层 L2 的 MoJoFM/ARI 必须 ≥0.85，高扇入
+    核心业务实体误剥离率必须为 0；
+  - MDL 仅对完整分配表折叠 ≥85% 主导目录，少量人工改派只生成精确 pin；`arch_init_draft`
+    直接消费新引擎与 MDL，不再使用旧公共目录启发式；
+  - WASM Worker 缓存同一图上的三通道亲和、锚点、文件级边与 PPR 状态；正常 pin 改派先以
+    ACL 残差推送更新至多三跳邻域，再用同一投影实现刷新归属/角色/审计。解锁改派、过滤参数或
+    非 pin 结构变化会明确失效并回退全量，避免“增量近似”与全量口径分叉；
 - **业务域聚类**（视图 10 的 `cluster_view`）：
   - 文件级依赖复用 `dependency_links`（含源码直连与跨边界边），边权
     `1 + ln(1 + ref_count)`（双向相加），防止单个 `mod.rs`/生成文件的 import 吞并相邻领域；
@@ -1001,14 +1026,15 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
     字典序更小）+ 度中心性最高文件短名，例如 `web · types.ts`；不调用任何模型编名字；
   - 本仓实测：171 文件 / 507 文件级边 → 7 个域、模块度 0.608、6 个孤立文件（γ=1.0）；
 - **逻辑反射**（视图 10 的 `reflexion_view`）：
-  - `ArchSpec` 是纯结构体，`karta.arch.toml` 的 TOML 解析只在 `fs` 特性/宿主 crate
-    （`toml` 0.9，MIT/Apache-2.0）；WASM 依赖树里没有 TOML；
-  - WASM 侧因此用 `VizEngine::reflexion(spec_json, options_json)`：`ArchSpec` 由宿主给。
-    离线工作台两条入口都实到这一层——`karta arch spec --out archspec.json` 后用
-    `?mode=wasm&archspec=archspec.json` 打开，或在反射视图的离线空态里**粘贴
-    `karta.arch.toml` 原文**（`web/src/state/archSpec.ts` 里一份只认
-    `version`/`mode`/`[[modules]]`/`[[allow]]`/`[[forbid]]` 的 TOML 子集解析，带行号报错；
-    它属于 TypeScript 层，`toml` crate 依旧不进 `viz-web`）；
+  - `ArchSpec` 仅支持 **Schema v2**：`[domains.<id>]`、`include_globs`/`exclude_globs`、
+    `pinned_files`、`exported_api_globs`、业务锚点、`allowed_dependencies` 与 `[[forbid]]`；
+    v1 `[[modules]]`/`[[allow]]` 直接拒绝，不做隐藏兼容层。开放域允许任意域依赖，
+    `target::api` 同时校验关系与目标文件公开门面；
+  - TOML 读取与 `toml_edit` 0.22 无损局部编辑只在 core `fs` 特性/宿主 crate
+    （MIT/Apache-2.0）；SHA-256 是标准库纯 Rust 实现，WASM 依赖树没有 TOML、Git 或系统时钟；
+  - WASM 使用 `VizEngine::reflexion(spec_json, options_json)` 及领域/Alluvial/Treemap 接口，
+    `ArchSpec` 由宿主或 `web/src/state/archSpec.ts` 的零依赖 v2 解析器提供。离线补丁只产
+    纯数据与 Unified Diff，不假装写盘；Bridge 写回必须显式 `--allow-write` 和匹配 `If-Match`；
 - **离线源码查看**（`web/src/api/remoteSource.ts`）：`?mode=wasm&src=<URL 模板>` 让 WASM 端
   直接从源站读文件，不需要 Bridge。模板含 `{path}`，例如
   `https://raw.githubusercontent.com/<owner>/<repo>/refs/heads/main/{path}`；查看器不认识
@@ -1023,13 +1049,13 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - `capabilities.source` 从类级常量改为**实例派生**（配置了模板才为 `true`），
     `vscode://` 链接只在 Bridge 模式出现（WASM 下 `root` 是产图者机器路径，对访客是死链）。
 
-  - 无依赖段级 glob：`**` 跨零或多级目录、`*` 段内任意串、`?` 单字符；
-  - 模块归属按 `[[modules]]` 声明顺序最先匹配（先 `exclude` 再 `include`），多模块命中记
-    `warnings`；跨模块依赖按（禁止规则 → allowlist 声明）归入 `Convergent` / `Divergent`，
-    `[[allow]]` 允许但图里没有边 = `Absent`，不属于任何模块的文件 = `Unmapped`；
-    每条 `Divergent` 带原因与最多 10 条真实调用处；
-  - `arch_init_draft` 由同一份聚类结果生成可提交的 TOML 草案：模块 include 用最具体公共目录
-    的 glob（过宽前缀退化为显式文件列表），`[[allow]]` 来自真实跨域边，同一张图两次生成逐字节一致；
+  - 无依赖段级 glob：`**` 跨零或多级目录、`*` 段内任意串、`?` 单字符；全局 pin 优先，
+    其后按 `[domains.<id>]` 声明顺序仲裁（先 exclude 再 include）；
+  - 跨域依赖按（禁止规则 → 文件级授权/`::api` → allowlist）归入 `Convergent` / `Divergent`，
+    授权但图里没有边 = `Absent`，不属于任何域的文件 = `Unmapped`；每条 `Divergent` 带原因与
+    最多 10 条真实调用处；
+  - `arch_init_draft` 由五信号完整归属经 MDL 压缩生成可提交 v2 草案，`allowed_dependencies`
+    来自真实跨域边，同一张图两次生成逐字节一致；
   - 本仓自举 `karta.arch.toml` 守护 `AGENTS.md` §3 的 crate 依赖方向：
     `karta arch check` 当前 0 违规、0 未归档；加一条 `[[forbid]] cli → core` 立即返回
     非 0 并给出 `crates/karta-cli/src/main.rs:24` 的导入证据；
@@ -1176,19 +1202,23 @@ client → tools/call {name, arguments}
 - v1 工具与响应只使用 `protocol.md` 的当前定义，不做历史字段或旧 URL 适配；
 - 图文件 `schema` 独立版本化，不与 crate 版本绑定；当前只接受 Schema 3。
 
-### 10.6 本地只读 Bridge 与纯 WASM
+### 10.6 默认只读 Bridge、受控 ArchSpec 回写与纯 WASM
 
 - `karta viz` 默认通过 `karta-viz-server` 启动同步只读服务，仅绑定
   `127.0.0.1`；`--port 0` 自动选端口，`--no-open` 禁止打开浏览器，`--dev-ui <dir>`
-  指定只读静态资源目录；没有原生窗口或遗留渲染分支；
+  指定只读静态资源目录；`--allow-write` 才开放带 `If-Match` 的固定 ArchSpec 局部回写，
+  没有原生窗口或遗留渲染分支；
 - 服务循环只顺序执行**路由与图读取**，**响应写出在独立线程**，且每个响应带
   `Connection: close`（排除同连接 pipelining 造成的并发写）。因此「大响应 + 慢/不读客户端」
   只会占住自己的写线程，不会再把整个只读服务拖到 `/api/status` 都不应答；回归测试
   `stalled_large_response_does_not_block_other_requests` 用 8 MiB 静态资源 + 读 1 KiB 即停的
   TCP 客户端钉住这条不变量；
-- HTTP API 为 `/api/status`、`/api/search`、`/api/view/{arch,flow,domain,contracts,data,contributing,butterfly,path,dsm,treemap,cluster,reflexion,events}`、
-  `/api/arch/draft`、`/api/export`、`/api/overlay/audit`、`POST /api/overlay/impact`、`/api/git-diff`、
-  `/api/source`——共 21 个路由（`karta-artifacts` 自举测试逐条断言「服务端路由 ↔ 前端调用」）；
+- HTTP API 为 `/api/status`、`/api/search`、`/api/view/{arch,flow,domain,domains,alignment,contracts,data,contributing,butterfly,path,dsm,treemap,cluster,reflexion,events}`、
+  `/api/arch/draft`、`GET /api/arch/spec`、`POST /api/arch/spec/preview-diff`、
+  `PUT /api/arch/spec`、`/api/export`、`/api/overlay/audit`、`POST /api/overlay/impact`、
+  `/api/git-diff`、`/api/source`——共 26 个路由（`karta-artifacts` 自举测试逐条断言
+  「服务端路由 ↔ 前端调用」）；GET spec 返回 `{toml,spec,sha256,writable}`，预览只读，
+  PUT 的 403/428/412/400/200 状态机见 `docs/protocol.md` §5；
   `/api/export` 只读返回 `{content, format, view, truncated, node_count, edge_count, hints}`，
   非法 `view`/`format` 或 `path` 视图缺 `focus`/`to` 一律 400；
   参数、过滤与预算直接适配 `karta-core` 查询，不在服务层实现图算法。
@@ -1203,18 +1233,21 @@ client → tools/call {name, arguments}
   和 `starts_with(root)`；符号链接逃逸同样拒绝。每次最多返回 200 行；
 - 非 Git 工作区的 `/api/git-diff` 返回 `{"files":[],"available":false}`，不是 500；
 - `karta-core` 默认特性为 `fs`。`viz-web` 使用 `default-features=false`，清单与状态
-  类型仍可序列化，但索引、磁盘加载和源码精度审计不编译；`ignore` 是 `fs` 可选依赖；
+  类型仍可序列化，但索引、磁盘加载和源码精度审计不编译；`ignore`、`toml`、`toml_edit`
+  都是 `fs` 可选依赖，WASM 不编译它们；
 - `VizEngine` 接收 `graph.json` 与可选清单，输出查询/视图 JSON 字符串，含 `contracts()`、
   `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)`、
-  `contributing(src, dst, options_json)` 与 `export_diagram()`（与桥接端共用同一份
+  `domains()`、`alignment()`、可选 spec 的 `treemap()`、`preview_mdl_patch()`、
+  `recomputeDomainIncremental()`、`contributing(src, dst, options_json)` 与 `export_diagram()`
+  （与桥接端共用同一份
   `ContributingOptions`/`ContractOptions`/`DataModelOptions`/
   `EventsOptions`/`ReflexionOptions`/`ExportRequest` 口径）。
   `npm run build:wasm` 使用 nightly `build-std=std,panic_abort` + `optimize_for_size`、wasm-bindgen
   和 Binaryen `-Oz --converge`；体积只打印、不设门禁（压体积不是目标，功能完整性优先）；
 - WASM 包体优化不改变公开 API：视图内部用 `crate::ordered::{OrderedMap, OrderedSet}`（见 §9.8），
   避免 46 个 `BTreeMap`/`BTreeSet` 实例化重复复制 B 树算法；公开序列化字段仍保留标准库类型，
-  再经 Binaryen `-Oz --converge` 收敛。第三阶段收尾实测 **556,754 字节（543.7 KiB）**
-  （新增 `events()` 与 `export_diagram()` 两处绑定）；历史值：504,253（492.4 KiB，仅 events）、
+  再经 Binaryen `-Oz --converge` 收敛。图 2 当前实测约 **968.3 KiB**；上一版为 943.5 KiB，
+  第三阶段历史值为 556,754（543.7 KiB，含 events/export），更早为 504,253（492.4 KiB，仅 events）、
   459,061（448.3 KiB，EntryFlow/DomainModel）、435,013（424.8 KiB）。`build-wasm.mjs` 仍开
   `-Z location-detail=none -C panic=immediate-abort` 换体积，但**不再对体积设硬门禁**——
   超了就打印实际数字，不拿构建失败挡住功能；
@@ -1373,6 +1406,7 @@ client → tools/call {name, arguments}
 | `viz --port <n>` | 0 | 仅 127.0.0.1；0 自动选择空闲端口 |
 | `viz --no-open` | 关 | 启动 Bridge 但不自动打开浏览器 |
 | `viz --dev-ui <dir>` | `<root>/web/dist` | 只读静态前端目录 |
+| `viz --allow-write` | 关 | 仅开放带 `If-Match` 的根 `karta.arch.toml` 保真局部原子回写 |
 | `--depth/--limit/--max` | 见各命令 | 查询预算 |
 
 ### 11.2 配置（P2）
@@ -1579,6 +1613,7 @@ max_file_bytes = 1048576
 | `thiserror` | 错误类型 | 核心依赖 |
 | `ignore` | `.gitignore` 感知的文件遍历 | 仅核心 `fs` 特性；WASM 不编译 |
 | `toml` 0.9 | `karta.arch.toml` 与 Cargo/Python 清单解析 | MIT/Apache-2.0；仅核心 `fs` 特性与 `karta-artifacts`/宿主 crate；**不进** `karta-viz-web` 依赖树 |
+| `toml_edit` 0.22（当前锁定 0.22.27） | ArchSpec v2 保真局部补丁与 Unified Diff 前的文档编辑 | MIT/Apache-2.0；`default-features=false` + `parse/display`，仅核心 `fs`；MSRV 1.88 兼容，**不进** WASM；SHA-256 为纯 Rust 自实现，无新增哈希 crate |
 | `oxc_resolver` 11.23.0 | TS paths/extends/references、package exports 与扩展名回溯 | MIT；**仅** `karta-artifacts`，使用纯内存 `FileSystem`，不执行构建、不读源码内容、不进 core/WASM；11.24+ 的更高 MSRV 不引入 |
 | `tiny_http` 0.12 | 同步只读本地 HTTP Bridge | MIT/Apache-2.0；仅 `karta-viz-server` |
 | `wasm-bindgen` 0.2.120 | `VizEngine` WASM 绑定 | MIT/Apache-2.0；仅 `karta-viz-web` |

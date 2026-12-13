@@ -37,7 +37,12 @@ export interface WasmEngine {
   butterfly(target: string | undefined, options: string): string;
   path(from: string, to: string, depth: number, limit: number, relations: string): string;
   dsm(options: string): string;
-  treemap(options: string): string;
+  treemap(options: string, spec?: string): string;
+  /** 文件级领域治理；spec 为 ArchSpec JSON 或 null（无配置自动发现）。 */
+  domains(spec: string, options: string): string;
+  alignment(spec: string, options: string): string;
+  preview_mdl_patch(spec: string, assignments: string): string;
+  recomputeDomainIncremental(spec: string, assignments: string, options: string): string;
   contracts(options: string): string;
   /** wasm-bindgen 按 Rust 方法名导出：`VizEngine::data_model`。 */
   data_model(options: string): string;
@@ -94,7 +99,17 @@ export function applyProjection(engine: WasmEngine, projection: GraphProjection)
     case "dsm":
       return engine.dsm(projection.options);
     case "treemap":
-      return engine.treemap(projection.options);
+      return projection.spec === undefined
+        ? engine.treemap(projection.options)
+        : engine.treemap(projection.options, projection.spec);
+    case "domains":
+      return engine.domains(projection.spec, projection.options);
+    case "alignment":
+      return engine.alignment(projection.spec, projection.options);
+    case "preview_mdl_patch":
+      return engine.preview_mdl_patch(projection.spec, projection.assignments);
+    case "recomputeDomainIncremental":
+      return engine.recomputeDomainIncremental(projection.spec, projection.assignments, projection.options);
     case "contracts":
       return engine.contracts(projection.options);
     case "data_model":

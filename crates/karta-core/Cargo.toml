@@ -8,7 +8,7 @@ license.workspace = true
 
 [features]
 default = ["fs"]
-fs = ["dep:ignore", "dep:toml"]
+fs = ["dep:ignore", "dep:toml", "dep:toml_edit"]
 
 [dependencies]
 serde = { workspace = true }
@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 ignore = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

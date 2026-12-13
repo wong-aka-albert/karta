@@ -6,11 +6,13 @@ import type {
   ArchNode,
   ContributingView,
   DataClient,
+  DomainGovernanceView as DomainGovernanceProjection,
   SymbolHit,
   ViewFilters,
   ViewKind,
 } from "./api/types";
 import { AuditPanel } from "./components/AuditPanel";
+import { DomainAuditQueue } from "./components/DomainAuditQueue";
 import { BlastPanel } from "./components/BlastPanel";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { RightInspector } from "./components/RightInspector";
@@ -43,6 +45,10 @@ const THEME_STORAGE_KEY = "karta.theme.v1";
 
 const FlowView = lazy(() => import("./views/FlowView").then((module) => ({ default: module.FlowView })));
 const DomainView = lazy(() => import("./views/DomainView").then((module) => ({ default: module.DomainView })));
+const DomainGovernanceView = lazy(() =>
+  import("./views/DomainGovernanceView").then((module) => ({ default: module.DomainGovernanceView })));
+const DomainAlignmentView = lazy(() =>
+  import("./views/DomainAlignmentView").then((module) => ({ default: module.DomainAlignmentView })));
 const ContractsView = lazy(() =>
   import("./views/ContractsView").then((module) => ({ default: module.ContractsView })));
 const DataModelView = lazy(() =>
@@ -127,6 +133,14 @@ function Workbench({ client }: { client: DataClient }) {
   }, [recipe.view]);
   /** 工作台最近访问形态；localStorage 不可用时仅内存记忆。 */
   const [categoryMemory] = useState(() => createCategoryMemory(browserCategoryStorage()));
+  /**
+   * 文件级业务域投影：`domain_governance` 视图拉取后上报，右侧审计队列复用同一份数据
+   * （不再发第二次 `/api/view/domains`）。
+   */
+  const [domainProjection, setDomainProjection] = useState<DomainGovernanceProjection | null>(null);
+  const [auditFile, setAuditFile] = useState<string | null>(null);
+  /** 写回 karta.arch.toml 成功后递增：视图与审计队列一起重新拉投影。 */
+  const [domainRefresh, setDomainRefresh] = useState(0);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -230,6 +244,9 @@ function Workbench({ client }: { client: DataClient }) {
       setInspector(null);
       setSourceRequest(null);
       setRightOpen(false);
+      setAuditFile(null);
+      // 离开「业务领域与治理」工作台时丢掉文件级投影：审计队列不能展示别的过滤口径下的旧结论。
+      if (categoryOfView(view) !== "domains") setDomainProjection(null);
     }
     commit({ ...recipe, view });
   };
@@ -375,6 +392,8 @@ function Workbench({ client }: { client: DataClient }) {
       commit({ ...recipe, view: "flow", focus: hit.id });
     } else if (
       recipe.view !== "domain"
+      && recipe.view !== "domain_governance"
+      && recipe.view !== "alignment"
       && recipe.view !== "contracts"
       && recipe.view !== "data_model"
       && recipe.view !== "reflexion"
@@ -707,11 +726,49 @@ function Workbench({ client }: { client: DataClient }) {
                 }}
               />
             )}
+            {recipe.view === "domain_governance" && (
+              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载四角色域边界…</div>}>
+                <DomainGovernanceView
+                  client={client}
+                  recipe={recipe}
+                  filters={recipe.filters}
+                  onRecipe={commit}
+                  onNode={chooseNode}
+                  onEdge={chooseEdge}
+                  onView={chooseView}
+                  onSelectFile={(file) => {
+                    setAuditFile(file);
+                    openInspector();
+                  }}
+                  onBusinessEmpty={setBusinessEmpty}
+                  onViewData={(projection) => {
+                    setDomainProjection(projection);
+                    if (projection && auditFile && !projection.audit_queue.some((item) => item.file === auditFile)) {
+                      setAuditFile(null);
+                    }
+                  }}
+                  refreshToken={domainRefresh}
+                />
+              </Suspense>
+            )}
+            {recipe.view === "alignment" && (
+              <Suspense fallback={<div className="view-message"><span className="spinner" />正在计算物理-逻辑对齐…</div>}>
+                <DomainAlignmentView
+                  client={client}
+                  filters={recipe.filters}
+                  onNode={chooseNode}
+                  onBusinessEmpty={setBusinessEmpty}
+                  refreshToken={domainRefresh}
+                />
+              </Suspense>
+            )}
             {recipe.view === "treemap" && (
               <TreemapView
                 client={client}
                 theme={theme}
                 filters={recipe.filters}
+                mode={recipe.treemapMode}
+                onMode={(mode) => commit({ ...recipe, treemapMode: mode })}
                 audit={audit.data}
                 impact={impact.data}
                 onNode={chooseNode}
@@ -738,6 +795,23 @@ function Workbench({ client }: { client: DataClient }) {
               root={status.data?.root ?? ""}
               value={inspector}
               sourceRequest={sourceRequest}
+              auditPanel={domainProjection && (
+                recipe.view === "domain_governance" || recipe.view === "alignment"
+              ) ? (
+                  <DomainAuditQueue
+                    client={client}
+                    view={domainProjection}
+                    filters={recipe.filters}
+                    selectedFile={auditFile}
+                    onSelectFile={setAuditFile}
+                    onSource={(file, line) => {
+                      setSourceRequest({ file, line });
+                      openInspector();
+                    }}
+                    onNode={chooseNode}
+                    onApplied={() => setDomainRefresh((value) => value + 1)}
+                  />
+                ) : null}
               onSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();

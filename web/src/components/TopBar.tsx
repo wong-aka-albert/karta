@@ -3,7 +3,7 @@
  *
  * 本文件包含:
  * - [`TopBar`] —品牌、历史、3 个工作台 split 按钮、面包屑、Audit/Blast、Ctrl K、复制/导入、
- *   主题与左右栏折叠;11 个形态只出现在锚定浮层 [`CategoryMenu`] 里;
+ *   主题与左右栏折叠;13 个形态只出现在锚定浮层 [`CategoryMenu`] 里;
  * - [`CategorySplit`] —「点击文字进入该工作台最近形态 + 独立 chevron 展开浮层」的紧凑 split 按钮;
  * - [`breadcrumbDetail`] —面包屑尾段的视图内定位信息（纯函数）。
  *
@@ -11,7 +11,7 @@
  * - 顶栏只保留 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态;
  * - 浮层是 `position: fixed` 的 overlay，**不占**文档流高度：顶栏下面直接就是工作区网格;
  * - 同时最多展开一个工作台浮层；点击浮层外、Escape/Tab、切换视图/历史/URL 变化、窗口 resize 都关闭它;
- * - 工作台只是 UI 分组，URL 是扁平 `v=architecture|…|events`（11 个子形态 ID），
+ * - 工作台只是 UI 分组，URL 是扁平 `v=architecture|…|events`（13 个子形态 ID），
  *   从不写入工作台 ID;
  * - 布局 `flex` + `nowrap`，宽屏与约 920px 都不折行、不互相遮挡。
  */

@@ -33,6 +33,8 @@ tempfile = "3"
 # `karta.arch.toml` 解析（MIT/Apache-2.0）；只允许出现在 core 的 fs 特性与宿主 crate，
 # 严禁进入 karta-viz-web 的 WASM 依赖树。
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+# `karta.arch.toml` 无损局部编辑（MIT/Apache-2.0）；只允许 core 的 fs 特性。
+toml_edit = { version = "0.22", default-features = false, features = ["parse", "display"] }
 tiny_http = "0.12"
 # 原生 OS 文件监听（inotify / ReadDirectoryChangesW / FSEvents；CC0-1.0 或 Artistic-2.0）；
 # 只允许出现在 karta-cli，严禁进入 karta-core / karta-mcp / karta-viz-web 依赖树。

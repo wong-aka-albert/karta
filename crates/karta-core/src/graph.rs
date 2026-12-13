@@ -500,6 +500,8 @@ pub struct Graph {
     out: HashMap<NodeId, Vec<usize>>,
     inn: HashMap<NodeId, Vec<usize>>,
     hierarchy: Vec<crate::hierarchy::PhysicalUnit>,
+    /// 可选 Git 共变快照；纯数据通道，不参与静态图节点/边索引。
+    pub cochange: Option<crate::cochange::CochangeSnapshot>,
 }
 
 impl Graph {
@@ -574,6 +576,11 @@ impl Graph {
     /// 写入完整物理层级。
     pub fn set_hierarchy(&mut self, hierarchy: Vec<crate::hierarchy::PhysicalUnit>) {
         self.hierarchy = hierarchy;
+    }
+
+    /// 写入或清除 Git 共变快照；`None` 表示该通道未采集或已降级。
+    pub fn set_cochange(&mut self, cochange: Option<crate::cochange::CochangeSnapshot>) {
+        self.cochange = cochange;
     }
 
     /// 节点数。

@@ -1,6 +1,13 @@
 import type { TreemapNode } from "../api/types";
 
-export type TreemapMetric = "loc" | "symbol_count" | "cross_coupling" | "unresolved_count" | "isolated_symbol_count";
+export type TreemapMetric =
+  | "loc"
+  | "symbol_count"
+  | "cross_coupling"
+  | "unresolved_count"
+  | "isolated_symbol_count"
+  /** 逻辑域视角 B 的面积口径：Git 修订数。 */
+  | "revision_count";
 
 export interface Rect {
   x: number;
@@ -20,7 +27,74 @@ interface Weighted {
 }
 
 export function metricValue(node: TreemapNode, metric: TreemapMetric): number {
-  return Math.max(0, node[metric]);
+  // `revision_count` 是 Phase 2 新增的可选字段：旧快照没有它时按 0 计，不产生 NaN 区块。
+  const value = node[metric] ?? 0;
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+/** 逻辑域色的确定性调色板（暗/亮各一套，同索引同色相）。 */
+const DOMAIN_PALETTE_DARK = [
+  "#3B82F6", "#22C55E", "#F59E0B", "#EF4444", "#A855F7", "#14B8A6",
+  "#EC4899", "#84CC16", "#0EA5E9", "#F97316", "#8B5CF6", "#10B981",
+] as const;
+const DOMAIN_PALETTE_LIGHT = [
+  "#2563EB", "#15803D", "#B45309", "#C83226", "#7C3AED", "#0F766E",
+  "#BE185D", "#4D7C0F", "#0369A1", "#C2410C", "#6D28D9", "#047857",
+] as const;
+
+/** 视觉墙（未归属/无域）：中性灰，不参与色板轮转，避免把“不知道”混进域色里。 */
+export const UNASSIGNED_FILL = { dark: "#3A3D42", light: "#D9D6CF" } as const;
+
+/** FNV-1a 32 位：同一域 id 在每次渲染/每次会话都得到同一个颜色。 */
+export function hashDomainId(id: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < id.length; index += 1) {
+    hash ^= id.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * 逻辑域 → 填充色。
+ *
+ * 视角 A 用它在物理目录里画“颜色碎片”：同一个域无论落在哪个目录都是同一色，
+ * 目录内出现多种颜色就说明分层错位。域 id 为空（未归属）时给中性灰。
+ */
+export function domainColor(domainId: string | null | undefined, theme: "dark" | "light" = "dark"): string {
+  if (!domainId) return UNASSIGNED_FILL[theme];
+  const palette = theme === "dark" ? DOMAIN_PALETTE_DARK : DOMAIN_PALETTE_LIGHT;
+  return palette[hashDomainId(domainId) % palette.length] ?? palette[0];
+}
+
+/**
+ * 当前快照里的域 → 颜色映射。
+ *
+ * 单个域名做哈希会在小色板上撞色（两个域同一个颜色看起来像“同一个域”）；
+ * 这里先按域名排序再依次取色板，同一份快照内颜色一定互不相同，且顺序无关、
+ * 可复现。超过色板长度才回落到哈希，避免所有域被压成前 12 个颜色。
+ */
+export function domainColorMap(
+  ids: readonly (string | null | undefined)[],
+  theme: "dark" | "light" = "dark",
+): Map<string, string> {
+  const palette = theme === "dark" ? DOMAIN_PALETTE_DARK : DOMAIN_PALETTE_LIGHT;
+  const unique = [...new Set(ids.map((id) => id ?? ""))].sort((left, right) => left.localeCompare(right));
+  const mapping = new Map<string, string>();
+  unique.forEach((id, index) => {
+    if (id === "") {
+      mapping.set(id, UNASSIGNED_FILL[theme]);
+      return;
+    }
+    mapping.set(id, index < palette.length ? palette[index]! : domainColor(id, theme));
+  });
+  return mapping;
+}
+
+/** 0..1 的连续值 → 顺序热力色（置信度/熵/热点共用）。 */
+export function ratioColor(ratio: number, theme: "dark" | "light", reverse = false): string {
+  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+  return metricColor((reverse ? 1 - clamped : clamped) * 10, 10, theme);
 }
 
 /** 纯递归 squarify；同一父节点下，面积与指标权重成正比。 */

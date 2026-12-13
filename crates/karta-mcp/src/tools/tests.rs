@@ -239,10 +239,48 @@ fn lists_expected_tools() {
     assert!(names.contains(&"domain_model"));
     assert!(names.contains(&"query_contracts"));
     assert!(names.contains(&"query_tables"));
+    assert!(names.contains(&"query_domain_files"));
     assert!(names.contains(&"query_architecture_check"));
     assert!(names.contains(&"query_events"));
     assert!(names.contains(&"export_diagram"));
-    assert_eq!(names.len(), 19);
+    assert_eq!(names.len(), 20);
+}
+
+#[test]
+fn query_domain_files_lists_budgeted_files_roles_and_shared_docks() {
+    let service = service();
+    let summary = call(
+        &service,
+        "query_domain_files",
+        &json!({"include_shared":true}),
+    )
+    .unwrap();
+    let summary: Value = serde_json::from_str(&text(&summary)).unwrap();
+    assert_eq!(summary["shared"].as_array().map(Vec::len), Some(4));
+    let id = summary["domains"][0]["id"]
+        .as_str()
+        .or_else(|| {
+            summary["shared"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|dock| dock["file_count"].as_u64().unwrap_or(0) > 0)
+                .and_then(|dock| dock["id"].as_str())
+        })
+        .expect("自动领域或 Dock ID")
+        .to_string();
+    let files = call(
+        &service,
+        "query_domain_files",
+        &json!({"domain":id,"include_roles":false,"include_shared":true,"limit":1}),
+    )
+    .unwrap();
+    let files: Value = serde_json::from_str(&text(&files)).unwrap();
+    assert_eq!(files["files"].as_array().map(Vec::len), Some(1));
+    assert_eq!(files["files"][0]["file"], "src/lib.rs");
+    assert!(files["files"][0].get("boundary_role").is_none());
+    assert!(files["files"][0]["signals"].is_array());
+    assert!(files["recommended_entries"].is_array());
 }
 
 #[test]
@@ -1327,11 +1365,10 @@ fn query_architecture_check_reads_workspace_spec() {
     std::fs::write(
         directory.path().join("karta.arch.toml"),
         r#"
-version = 1
+version = 2
 mode = "allowlist"
-[[modules]]
-id = "src"
-include = ["src/**"]
+[domains.src]
+include_globs = ["src/**"]
 "#,
     )
     .unwrap();
@@ -1543,7 +1580,7 @@ fn not_found_with_file_prefix_suggests_file_symbols() {
 }
 
 #[test]
-fn core_toolset_exposes_9_tools_within_budget() {
+fn core_toolset_exposes_10_tools_within_budget() {
     let tools = definitions_for(Toolset::Core);
     let names: Vec<&str> = tools
         .as_array()
@@ -1558,7 +1595,7 @@ fn core_toolset_exposes_9_tools_within_budget() {
     sorted.sort_unstable();
     let mut expected = CORE_TOOLS.to_vec();
     expected.sort_unstable();
-    assert_eq!(sorted, expected, "core 档位只暴露 9 个高正交工具");
+    assert_eq!(sorted, expected, "core 档位只暴露 10 个高正交工具");
     let full = definitions();
     let declared: Vec<&str> = full
         .as_array()
@@ -1596,10 +1633,10 @@ fn core_toolset_exposes_9_tools_within_budget() {
 }
 
 #[test]
-fn full_toolset_exposes_19_tools_with_annotations() {
+fn full_toolset_exposes_20_tools_with_annotations() {
     let tools = definitions_for(Toolset::Full);
     let all = tools.as_array().expect("工具数组");
-    assert_eq!(all.len(), 19, "full 档位保留全部工具");
+    assert_eq!(all.len(), 20, "full 档位保留全部工具");
     for tool in all {
         assert_eq!(
             tool["annotations"]["readOnlyHint"], true,
@@ -1884,23 +1921,16 @@ fn query_architecture_check_proposed_reports_verdict_and_bridges() {
     std::fs::write(
         directory.path().join("karta.arch.toml"),
         r#"
-version = 1
+version = 2
 mode = "allowlist"
-[[modules]]
-id = "web"
-include = ["web/**"]
-[[modules]]
-id = "core"
-include = ["core/**"]
-[[modules]]
-id = "bridge"
-include = ["bridge/**"]
-[[allow]]
-from = "web"
-to = "bridge"
-[[allow]]
-from = "bridge"
-to = "core"
+[domains.web]
+include_globs = ["web/**"]
+allowed_dependencies = ["bridge"]
+[domains.core]
+include_globs = ["core/**"]
+[domains.bridge]
+include_globs = ["bridge/**"]
+allowed_dependencies = ["core"]
 [[forbid]]
 from = "web"
 to = "core"

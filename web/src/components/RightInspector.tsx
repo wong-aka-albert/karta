@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContributingView, DataClient, PathEdge, SourceLine, SourceResponse } from "../api/types";
 import { canQuerySymbolContext, isExecutableSymbol, splitNodeReferences } from "./inspectorContext";
 import {
@@ -25,6 +25,13 @@ interface Props {
   sourceRequest: SourceRequest | null;
   onSource(file: string, line: number): void;
   onClose(): void;
+  /**
+   * 域审计队列（Phase 2）：由 App 注入同一份 `DomainGovernanceView` 投影。
+   *
+   * 检视器仍是单一滚动列：队列在头部之下、源码之上，点条目只换选中与明细，
+   * 不会把当前源码面板挤掉。
+   */
+  auditPanel?: ReactNode;
   /** 跨视图跳转枢纽：把当前符号带到蝴蝶流/爆炸半径/执行流。 */
   onFocusButterfly?(id: string): void;
   onBlast?(id: string): void;
@@ -175,6 +182,7 @@ export function RightInspector({
   sourceRequest,
   onSource,
   onClose,
+  auditPanel,
   onFocusButterfly,
   onBlast,
   onTraceFlow,
@@ -490,6 +498,7 @@ export function RightInspector({
           <button className="panel-close" title="收起检视器 (快捷键 ])" aria-label="收起检视器" onClick={onClose}>×</button>
         </div>
       </div>
+      {auditPanel}
       {!value && <div className="empty-state inspector-empty">点击节点查看定义，点击边查看精确引用行。</div>}
       {selectedNode && (
         <div className="definition-card">

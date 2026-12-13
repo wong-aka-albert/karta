@@ -75,6 +75,41 @@ describe("主线程 / Graph Worker 边界", () => {
     expect(entry.text).not.toContain("HttpBridgeClient");
   });
 
+  it("ELK 执行引擎只在 worker 与单测里：布局模块只 import 类型，视图不 import elkjs 运行时", () => {
+    // `elkjs/lib/elk-api` 是纯类型/接口，编译后不进包；`elk.bundled.js` 才是真引擎。
+    const runtime = FILES.filter((file) => /from\s+["']elkjs\/lib\/elk\.bundled(\.js)?["']/.test(file.text));
+    for (const file of runtime) {
+      expect(
+        file.path === "layout/elk-engine.worker.ts" || file.path.endsWith(".test.ts"),
+        `${file.path} 直接 import 了 ELK 执行引擎`,
+      ).toBe(true);
+    }
+    // 视图只允许 `import type { ElkNode }`，不得把引擎拖到主线程。
+    for (const file of FILES.filter((entry) => entry.path.startsWith("views/") && entry.text.includes("elkjs"))) {
+      expect(file.text, `${file.path} 出现了 elkjs 运行时 import`).toMatch(/import\s+type\s+\{[^}]*\}\s+from\s+["']elkjs\/lib\/elk-api["']/);
+    }
+  });
+
+  it("主线程的域治理/对齐/表格视图都不直接碰 Worker 模块", () => {
+    const modules = [
+      "views/DomainGovernanceView.tsx",
+      "views/DomainAlignmentView.tsx",
+      "views/TreemapView.tsx",
+      "views/domainGovernanceShared.ts",
+      "layout/domainPartitionLayout.ts",
+      "layout/alluvialLayout.ts",
+      "components/DomainAuditQueue.tsx",
+    ];
+    for (const path of modules) {
+      const file = fileOf(path);
+      expect(file.text, `${path} 不得 import src/workers/**`).not.toMatch(/from\s+["'][^"']*workers\//);
+      // WASM 运行时的唯一入口是 api/client 的 WASM 分支，它自己再经由 GraphWorkerClient。
+      expect(file.text, `${path} 不得直接引用 wasm 产物`).not.toContain("karta_viz_web");
+      // 浏览器离线 TOML 解析必须是纯 TS（不引 toml/toml_edit 的 JS 移植包）。
+      expect(file.text).not.toMatch(/from\s+["'](@iarna\/toml|toml[-_]?edit|smol-toml)["']/);
+    }
+  });
+
   it("协议文件保持零执行依赖：主线程与 worker 都能安全导入", () => {
     const protocol = fileOf("api/graphProtocol.ts");
     // 注释里点名 `VizEngine` 是为了说清楚它**不在这里**；禁止的是执行侧引用。

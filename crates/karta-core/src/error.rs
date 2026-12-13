@@ -47,4 +47,8 @@ pub enum KartaError {
     /// 配置文件(`karta.arch.toml` 等)非法或读取失败。
     #[error("配置无效: {0}")]
     Config(String),
+
+    /// If-Match 等并发前置条件失败；HTTP 宿主映射为 412。
+    #[error("前置条件失败: {0}")]
+    PreconditionFailed(String),
 }

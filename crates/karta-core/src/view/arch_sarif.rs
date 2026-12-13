@@ -182,7 +182,7 @@ mod tests {
     use super::*;
     use crate::query::PathEdge;
     use crate::view::reflexion::{
-        ArchMode, ArchModule, ArchSpec, ReflexionOptions, reflexion_view,
+        ARCH_SPEC_VERSION, ArchMode, ArchModule, ArchSpec, ReflexionOptions, reflexion_view,
     };
     use crate::{Confidence, Edge, Graph, Node, Relation};
 
@@ -225,17 +225,18 @@ mod tests {
 
     fn spec() -> ArchSpec {
         ArchSpec {
-            version: 1,
+            version: ARCH_SPEC_VERSION,
             mode: ArchMode::Allowlist,
-            modules: vec![
+            discovery: Default::default(),
+            domains: vec![
                 ArchModule {
                     id: "web".into(),
-                    include: vec!["web/**".into()],
+                    include_globs: vec!["web/**".into()],
                     ..ArchModule::default()
                 },
                 ArchModule {
                     id: "core".into(),
-                    include: vec!["core/**".into()],
+                    include_globs: vec!["core/**".into()],
                     ..ArchModule::default()
                 },
             ],

@@ -1,3 +1,5 @@
+import type { ArchPatchPlan, ArchSpecJson, DomainAssignment } from "../state/archSpec";
+
 export type Relation =
   | "contains"
   | "calls"
@@ -67,6 +69,8 @@ export type ViewKind =
   | "butterfly"
   | "path"
   | "domain"
+  | "domain_governance"
+  | "alignment"
   | "contracts"
   | "data_model"
   | "reflexion"
@@ -504,6 +508,173 @@ export interface DsmView {
   mfas_edges: MfasBreakEdge[];
 }
 
+/** 文件级业务域边界角色；与 `DomainBoundaryRole` 的 serde snake_case 对齐。 */
+export type DomainBoundaryRole = "entrypoint" | "exported_api" | "data_access" | "internal";
+export type DomainProvenanceTier =
+  | "explicit_rule"
+  | "anchor_direct"
+  | "multi_signal_consensus"
+  | "single_signal_propagated"
+  | "unsupervised_cluster";
+export type DomainSignalKind = "struct" | "anchor" | "lexical" | "cochange" | "p0";
+export type DomainDockId = "shared_kernel" | "shared_contract" | "infra" | "unassigned";
+
+export interface DomainEvidence {
+  file: string;
+  line: number;
+  label?: string;
+  target?: string;
+  kind?: string;
+}
+
+export interface DomainSignalBreakdown {
+  kind: DomainSignalKind;
+  /** 行归一化后的贡献，0..=1。 */
+  contribution: number;
+  /** Top-3 表/路由/引用/词元/共变短哈希等可审计依据。 */
+  evidence: string[];
+}
+
+export interface DomainFile {
+  file: string;
+  domain_id: string;
+  domain_label?: string;
+  boundary_role: DomainBoundaryRole;
+  confidence: number;
+  entropy: number;
+  churn_score: number;
+  revision_count: number;
+  loc: number;
+  margin: number;
+  secondary_domain?: string | null;
+  provenance_tier: DomainProvenanceTier;
+  conflict: boolean;
+  signals: DomainSignalBreakdown[];
+  secondary_roles: string[];
+  encapsulation_leak: boolean;
+  leak_evidence: DomainEvidence[];
+  mixed_direct_db_access: boolean;
+  line?: number;
+}
+
+/** audit_queue 直接携带完整文件归属，避免前端再发一次文件查询。 */
+export interface DomainAuditItem extends DomainFile {
+  reasons?: string[];
+}
+
+export interface DomainGovernanceDomain {
+  id: string;
+  label: string;
+  kind: "closed" | "open";
+  file_count: number;
+  loc: number;
+  files: DomainFile[];
+  smells: string[];
+  instability?: number;
+}
+
+export interface DomainDockGroup {
+  id: DomainDockId;
+  label: string;
+  files: DomainFile[];
+}
+
+export interface DomainGovernanceMetrics {
+  v_measure: number;
+  homogeneity: number;
+  completeness: number;
+  mean_dos: number;
+  mean_dof: number;
+  directory_purity: number;
+}
+
+export interface DomainGovernanceEdge {
+  src: string;
+  dst: string;
+  state: ReflexionState;
+  ref_count: number;
+  sample_callsites: PathEdge[];
+  reason?: string;
+}
+
+/** 域内文件级耦合；后端提供后形态 1 才画文件间箭头（缺省时只排版不画线）。 */
+export interface DomainFileEdge {
+  src: string;
+  dst: string;
+  ref_count: number;
+  sample_callsites?: PathEdge[];
+}
+
+export interface DomainGovernanceView {
+  domains: DomainGovernanceDomain[];
+  dock: DomainDockGroup[];
+  edges: DomainGovernanceEdge[];
+  /** 域内文件级边；缺省表示后端尚未提供，UI 不据此补画箭头。 */
+  file_edges?: DomainFileEdge[];
+  audit_queue: DomainAuditItem[];
+  metrics: DomainGovernanceMetrics;
+  /** Bridge 可在同一次响应叠加当前规则的四态反射；旧快照允许缺省。 */
+  reflexion?: ReflexionView | null;
+  warnings: string[];
+  truncated: boolean;
+}
+
+export interface DomainAlignmentNode {
+  id: string;
+  label: string;
+  kind: "package" | "top_dir" | "domain" | DomainDockId;
+  file_count: number;
+  loc: number;
+}
+
+export interface AlignmentRibbon {
+  left_id: string;
+  right_id: string;
+  file_count: number;
+  loc: number;
+  is_misplaced: boolean;
+  sample_files: string[];
+}
+
+export interface DomainAlignmentView {
+  left_nodes: DomainAlignmentNode[];
+  right_nodes: DomainAlignmentNode[];
+  ribbons: AlignmentRibbon[];
+  v_measure: number;
+  homogeneity: number;
+  completeness: number;
+  mean_dos: number;
+  mean_dof: number;
+  directory_purity: number;
+}
+
+export interface ArchSpecResponse {
+  toml: string;
+  spec: ArchSpecJson;
+  sha256: string;
+  writable: boolean;
+}
+
+export interface ArchDiffPreview {
+  diff: string;
+  next_toml: string;
+  /** 当前原文 ETag，PUT 必须用它做 If-Match，而不是 next_toml 的哈希。 */
+  sha256: string;
+  /** Bridge 若先行 MDL 压缩可回显实际补丁，便于审计。 */
+  patch?: ArchPatchPlan;
+}
+
+export interface ApplyArchResult {
+  sha256: string;
+  bytes: number;
+  spec: ArchSpecJson;
+}
+
+export type TreemapMode = "physical" | "logical";
+export interface TreemapParams extends ViewFilters {
+  mode?: TreemapMode;
+}
+
 export interface TreemapNode {
   id: string;
   label: string;
@@ -516,6 +687,15 @@ export interface TreemapNode {
   unresolved_count: number;
   isolated_symbol_count: number;
   file?: string;
+  /** Phase 2 双视角叶子元数据；旧 physical 快照可全部缺省。 */
+  domain_id?: string | null;
+  domain_label?: string | null;
+  confidence?: number;
+  entropy?: number;
+  churn_score?: number;
+  revision_count?: number;
+  boundary_role?: DomainBoundaryRole;
+  encapsulation_leak?: boolean;
 }
 
 export interface TreemapView {
@@ -523,6 +703,7 @@ export interface TreemapView {
   total_files: number;
   total_loc: number;
   truncated: boolean;
+  mode?: TreemapMode;
 }
 
 /** 契约协议；与 Rust `ContractProtocol` 的 `snake_case` 序列化一致。 */
@@ -1205,7 +1386,15 @@ export interface DataClient {
   butterfly(params: ButterflyParams): Promise<ButterflyView>;
   path(params: PathParams): Promise<PathSubgraph>;
   dsm(params: DsmParams): Promise<DsmView>;
-  treemap(params: ViewFilters): Promise<TreemapView>;
+  treemap(params: TreemapParams): Promise<TreemapView>;
+  /** 文件级业务域治理；原 domain() 类型模型入口保持独立。 */
+  domains(params: ViewFilters, specJson?: string): Promise<DomainGovernanceView>;
+  alignment(params: ViewFilters, specJson?: string): Promise<DomainAlignmentView>;
+  archSpec(): Promise<ArchSpecResponse>;
+  previewArchDiff(assignments: DomainAssignment[]): Promise<ArchDiffPreview>;
+  applyArchSpec(assignments: DomainAssignment[], ifMatch: string): Promise<ApplyArchResult>;
+  /** ACL 局部 Push 预览，不修改配置，也不伪造落盘。 */
+  recomputeDomainIncremental(assignments: DomainAssignment[], params: ViewFilters): Promise<DomainGovernanceView>;
   /** 接口契约与跨端通信图；HTTP 与 WASM 都走同一份 `ContractOptions` 口径。 */
   contracts(params: ContractParams): Promise<ContractsView>;
   /** 数据表读写所有权与局部聚合 ERD；两种传输走同一份 `DataModelOptions` 口径。 */

@@ -108,3 +108,46 @@ describe("Canvas Treemap squarify", () => {
     expect(findDirAncestors([cratesDir], "missing/dir")).toEqual([]);
   });
 });
+
+/** Phase 2 双视角 Treemap：域色板确定性与修订数面积口径。 */
+describe("双视角 Treemap 口径", () => {
+  it("同一逻辑域永远同色，未归属走中性灰", async () => {
+    const { domainColor, hashDomainId } = await import("./treemapLayout");
+    expect(domainColor("order", "light")).toBe(domainColor("order", "light"));
+    expect(domainColor(null, "light")).not.toBe(domainColor("order", "light"));
+    expect(domainColor("order", "dark")).not.toBe(domainColor("order", "light"));
+    expect(hashDomainId("order")).toBe(hashDomainId("order"));
+  });
+
+  it("同一快照内域色互不相同，且与域名枚举顺序无关", async () => {
+    const { domainColorMap } = await import("./treemapLayout");
+    const domains = ["order", "billing", "inventory", "payment", "shared_kernel", "infra", null];
+    const forward = domainColorMap(domains, "light");
+    const backward = domainColorMap([...domains].reverse(), "light");
+    expect([...forward.entries()].sort()).toEqual([...backward.entries()].sort());
+    const values = [...forward.values()];
+    expect(new Set(values).size).toBe(values.length);
+    // 未归属（空串键）固定中性灰，不参与业务域色板轮转。
+    expect(forward.get("")).not.toBe(forward.get("order"));
+    expect(forward.get("")).not.toBe(forward.get("billing"));
+  });
+
+  it("revision_count 可作为面积口径；缺失字段按 0 计，不产生 NaN", async () => {
+    const { metricValue } = await import("./treemapLayout");
+    const withRevisions: TreemapNode = { ...file("a.rs", 10), revision_count: 7 };
+    const without: TreemapNode = file("b.rs", 10);
+    expect(metricValue(withRevisions, "revision_count")).toBe(7);
+    expect(metricValue(without, "revision_count")).toBe(0);
+    const layout = layoutTreemap(
+      [withRevisions, without],
+      { x: 0, y: 0, width: 100, height: 100 },
+      "revision_count",
+    );
+    // 0 修订的文件不占面积（squarify 丢弃零面积块），但仍可从文件下拉里选中。
+    expect(layout).toHaveLength(1);
+    expect(layout[0]!.node.file).toBe("a.rs");
+    for (const item of layout) {
+      expect(Number.isFinite(item.x + item.y + item.width + item.height)).toBe(true);
+    }
+  });
+});

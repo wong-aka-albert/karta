@@ -6,23 +6,26 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use karta_core::{
-    ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ButterflyOptions, ClusterOptions, ContractHealth,
-    ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
+    ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ArchSpec, ButterflyOptions, ClusterOptions,
+    ContractHealth, ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
     DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT,
-    DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode, DomainOptions, DsmGranularity,
-    DsmOptions, DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat,
-    ExportRequest, ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions,
-    HierarchyTreeMode, IndexStatus, NodeKind, Provenance, QueryOptions, ReflexionOptions, Relation,
-    SymbolQuery, TreemapOptions, arch_init_draft, architecture_view, audit_overlay, butterfly_view,
-    cluster_view, contracts_view, contributing_view, data_model_view, detect_stale, display_path,
-    domain_model_view, dsm_view, entry_flow_view, events_view, export_view, find_arch_spec,
-    impact_overlay, load_arch_spec, reflexion_view, resolve_target, search, trace_paths,
-    treemap_view,
+    DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode, DomainAssignment, DomainEngineOptions,
+    DomainOptions, DsmGranularity, DsmOptions, DsmSequencing, EventBroker, EventChannelHealth,
+    EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FilterOptions,
+    FlowLaneGranularity, FlowOptions, HierarchyTreeMode, IndexStatus, KartaError, NodeKind,
+    Provenance, QueryOptions, ReflexionOptions, Relation, SymbolQuery, TreemapMode, TreemapOptions,
+    apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
+    butterfly_view, cluster_view, compute_domains_with_spec, contracts_view,
+    contributing_view_with_spec, data_model_view, detect_stale, display_path,
+    domain_alignment_view, domain_model_view, dsm_view, entry_flow_view, events_view, export_view,
+    find_arch_spec, human_patch, impact_overlay, load_arch_spec, parse_arch_spec,
+    preview_arch_patch, reflexion_view, resolve_target, search, sha256_hex, trace_paths,
+    treemap_view_with_spec,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::Bridge;
+use crate::{Bridge, CachedArchSpec};
 
 /// 查询串里的非空字符串参数。
 fn non_empty(query: &Query, key: &str) -> Option<String> {
@@ -162,9 +165,21 @@ impl Query {
 
 impl Bridge {
     /// 处理一个原始 HTTP 请求；网络适配层只负责转发，不含查询逻辑。
+    #[cfg(test)]
     pub(crate) fn handle(&self, method: &str, target: &str, body: &str) -> ApiResponse {
+        self.handle_with_headers(method, target, body, None)
+    }
+
+    /// 带受控请求头的入口；目前仅消费 `If-Match`。
+    pub(crate) fn handle_with_headers(
+        &self,
+        method: &str,
+        target: &str,
+        body: &str,
+        if_match: Option<&str>,
+    ) -> ApiResponse {
         if target.starts_with("/api/") {
-            return match self.api(method, target, body) {
+            return match self.api(method, target, body, if_match) {
                 Ok(response) => response,
                 Err(error) => error.response(),
             };
@@ -178,7 +193,13 @@ impl Bridge {
         }
     }
 
-    fn api(&self, method: &str, target: &str, body: &str) -> Result<ApiResponse, ApiError> {
+    fn api(
+        &self,
+        method: &str,
+        target: &str,
+        body: &str,
+        if_match: Option<&str>,
+    ) -> Result<ApiResponse, ApiError> {
         let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
         let query = Query::parse(raw_query)?;
         match (method, path) {
@@ -225,15 +246,22 @@ impl Bridge {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .map(str::to_string);
-                let view = architecture_view(
+                let tree_mode = tree_mode(&query)?;
+                let spec = if tree_mode == HierarchyTreeMode::LogicalDomain {
+                    self.current_spec()?
+                } else {
+                    None
+                };
+                let view = architecture_view_with_spec(
                     &self.graph,
+                    spec.as_ref(),
                     &ArchOptions {
                         filters: filters(&query, FilterOptions::default())?,
                         expanded_containers,
                         reduce: query.flag("reduce"),
                         expand_cross_edges: query.flag("expand_cross"),
                         scope,
-                        tree_mode: tree_mode(&query)?,
+                        tree_mode,
                         inline_samples: query.flag_or("inline_samples", false),
                     },
                 );
@@ -362,14 +390,21 @@ impl Bridge {
             ("GET", "/api/view/contributing") => {
                 let src = query.required("src")?;
                 let dst = query.required("dst")?;
-                let view = contributing_view(
+                let tree_mode = tree_mode(&query)?;
+                let spec = if tree_mode == HierarchyTreeMode::LogicalDomain {
+                    self.current_spec()?
+                } else {
+                    None
+                };
+                let view = contributing_view_with_spec(
                     &self.graph,
+                    spec.as_ref(),
                     src,
                     dst,
                     &ContributingOptions {
                         filters: filters(&query, FilterOptions::default())?,
                         scope: non_empty(&query, "scope"),
-                        tree_mode: tree_mode(&query)?,
+                        tree_mode,
                         edge_ids: edge_ids(&query)?,
                         limit: query.usize("limit", 100)?.clamp(1, 500),
                     },
@@ -460,15 +495,111 @@ impl Bridge {
                 Ok(ApiResponse::json(200, view))
             }
             ("GET", "/api/view/treemap") => {
-                let view = treemap_view(
+                let mode = match query.get("mode").unwrap_or("physical") {
+                    "physical" | "physical_distribution" => TreemapMode::PhysicalDistribution,
+                    "logical" | "logical_domain_hotspot" => TreemapMode::LogicalDomainHotspot,
+                    _ => return Err(ApiError::new(400, "mode 仅支持 physical/logical")),
+                };
+                let spec = self.current_spec()?;
+                let view = treemap_view_with_spec(
                     &self.graph,
                     &self.graph_file,
+                    spec.as_ref(),
                     &TreemapOptions {
                         filters: filters(&query, FilterOptions::default())?,
+                        mode,
                         ..TreemapOptions::default()
                     },
                 );
                 Ok(ApiResponse::json(200, view))
+            }
+            ("GET", "/api/view/domains") => {
+                let spec = self.current_spec()?;
+                let output =
+                    compute_domains_with_spec(&self.graph, spec.as_ref(), &domain_options(&query)?);
+                Ok(ApiResponse::json(200, output.view))
+            }
+            ("GET", "/api/view/alignment") => {
+                let spec = self.current_spec()?;
+                let output =
+                    compute_domains_with_spec(&self.graph, spec.as_ref(), &domain_options(&query)?);
+                Ok(ApiResponse::json(200, domain_alignment_view(&output.view)))
+            }
+            ("GET", "/api/arch/spec") => {
+                let path = self.root.join(ARCH_SPEC_FILE);
+                let (text, spec, sha256) = match fs::read_to_string(&path) {
+                    Ok(text) => {
+                        let spec = parse_arch_spec(&text)
+                            .map_err(|error| ApiError::new(400, error.to_string()))?;
+                        let sha256 = sha256_hex(text.as_bytes());
+                        (text, spec, sha256)
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        // 零配置仓库也能从审计队列预览/创建首份 v2 文件。
+                        (String::new(), ArchSpec::default(), "new".to_string())
+                    }
+                    Err(error) => {
+                        return Err(ApiError::new(
+                            500,
+                            format!("读取 {ARCH_SPEC_FILE} 失败: {error}"),
+                        ));
+                    }
+                };
+                self.store_spec(&sha256, spec.clone())?;
+                Ok(ApiResponse::json(
+                    200,
+                    json!({
+                        "toml": text,
+                        "spec": spec,
+                        "sha256": sha256,
+                        "writable": self.allow_write,
+                    }),
+                ))
+            }
+            ("POST", "/api/arch/spec/preview-diff") => {
+                let assignments = parse_assignments(body)?;
+                let patch = human_patch(&assignments);
+                let path = self.root.join(ARCH_SPEC_FILE);
+                let current = match fs::read_to_string(&path) {
+                    Ok(text) => Some(text),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(ApiError::new(500, error.to_string())),
+                };
+                let preview = preview_arch_patch(current.as_deref(), &patch)
+                    .map_err(|error| ApiError::new(400, error.to_string()))?;
+                Ok(ApiResponse::json(200, preview))
+            }
+            ("PUT", "/api/arch/spec") => {
+                if !self.allow_write {
+                    return Err(ApiError::new(
+                        403,
+                        "Bridge 默认只读；请用 `karta viz --allow-write` 显式启动后再写回",
+                    ));
+                }
+                let expected = if_match
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| ApiError::new(428, "缺少 If-Match SHA-256 请求头"))?;
+                let assignments = parse_assignments(body)?;
+                let patch = human_patch(&assignments);
+                let path = self.writable_arch_path()?;
+                // 整个「读盘 → If-Match 校验 → 原子替换 → 内存 spec 更新」在同一临界区里完成：
+                // 同一份 If-Match 的并发写回只有一个能成功，其余必须拿到 412 而不是各写一遍。
+                let _guard = self
+                    .arch_write
+                    .lock()
+                    .map_err(|_| ApiError::new(500, "架构配置写锁已中毒"))?;
+                let result =
+                    apply_arch_patch_atomic(&path, expected, &patch).map_err(
+                        |error| match error {
+                            KartaError::PreconditionFailed(_) => {
+                                ApiError::new(412, error.to_string())
+                            }
+                            KartaError::Config(_) => ApiError::new(400, error.to_string()),
+                            _ => ApiError::new(500, error.to_string()),
+                        },
+                    )?;
+                self.store_spec(&result.sha256, result.spec.clone())?;
+                Ok(ApiResponse::json(200, result))
             }
             ("GET", "/api/view/cluster") => {
                 let defaults = ClusterOptions::default();
@@ -691,7 +822,7 @@ impl Bridge {
                     200,
                     json!({
                         "content": draft,
-                        "modules": draft.matches("[[modules]]").count(),
+                        "modules": draft.lines().filter(|line| line.starts_with("[domains.")).count(),
                         "format": "toml",
                     }),
                 ))
@@ -699,6 +830,68 @@ impl Bridge {
             ("GET", "/api/source") => self.source(&query),
             _ => Err(ApiError::new(404, "未知 API 或方法")),
         }
+    }
+
+    /// 每次读取都按磁盘原文 SHA-256 校验内存缓存，外部修改立即失效。
+    fn current_spec(&self) -> Result<Option<ArchSpec>, ApiError> {
+        let Some(path) = find_arch_spec(&self.root) else {
+            self.clear_spec()?;
+            return Ok(None);
+        };
+        let text =
+            fs::read_to_string(&path).map_err(|error| ApiError::new(400, error.to_string()))?;
+        let sha256 = sha256_hex(text.as_bytes());
+        if let Some(spec) = self.cached_spec(&sha256)? {
+            return Ok(Some(spec));
+        }
+        let spec = parse_arch_spec(&text).map_err(|error| ApiError::new(400, error.to_string()))?;
+        self.store_spec(&sha256, spec.clone())?;
+        Ok(Some(spec))
+    }
+
+    /// 命中缓存的前提是磁盘原文 SHA-256 完全一致，因此外部改动不会被旧配置掩盖。
+    fn cached_spec(&self, sha256: &str) -> Result<Option<ArchSpec>, ApiError> {
+        let slot = self
+            .arch_spec
+            .read()
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))?;
+        Ok(slot
+            .as_ref()
+            .filter(|cached| cached.sha256 == sha256)
+            .map(|cached| cached.spec.clone()))
+    }
+
+    fn store_spec(&self, sha256: &str, spec: ArchSpec) -> Result<(), ApiError> {
+        self.arch_spec
+            .write()
+            .map(|mut slot| {
+                *slot = Some(CachedArchSpec {
+                    sha256: sha256.to_string(),
+                    spec,
+                });
+            })
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))
+    }
+
+    fn clear_spec(&self) -> Result<(), ApiError> {
+        self.arch_spec
+            .write()
+            .map(|mut slot| *slot = None)
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))
+    }
+
+    /// 写回目标路径：固定 `<root>/karta.arch.toml`，父目录必须是规范根，文件本身不得是符号链接。
+    fn writable_arch_path(&self) -> Result<PathBuf, ApiError> {
+        let path = self.root.join(ARCH_SPEC_FILE);
+        let root = fs::canonicalize(&self.root)
+            .map_err(|error| ApiError::new(500, format!("工作区根不可用: {error}")))?;
+        if root != self.root {
+            return Err(ApiError::new(403, "工作区根已被替换为符号链接，拒绝写回"));
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            return Err(ApiError::new(403, "拒绝通过符号链接写回 karta.arch.toml"));
+        }
+        Ok(path)
     }
 
     fn resolve(&self, value: &str) -> Result<String, ApiError> {
@@ -862,6 +1055,27 @@ fn event_health(query: &Query) -> Result<Vec<EventChannelHealth>, ApiError> {
     Ok(health)
 }
 
+#[derive(Deserialize)]
+struct AssignmentsBody {
+    assignments: Vec<DomainAssignment>,
+}
+
+fn parse_assignments(body: &str) -> Result<Vec<DomainAssignment>, ApiError> {
+    let body: AssignmentsBody = serde_json::from_str(body)
+        .map_err(|error| ApiError::new(400, format!("改派 JSON 无效: {error}")))?;
+    if body.assignments.len() > 10_000 {
+        return Err(ApiError::new(400, "单次最多提交 10000 条改派"));
+    }
+    for assignment in &body.assignments {
+        safe_relative(&assignment.file)
+            .map_err(|error| ApiError::new(400, format!("非法文件路径: {}", error.message)))?;
+        if assignment.target.trim().is_empty() {
+            return Err(ApiError::new(400, "改派 target 不能为空"));
+        }
+    }
+    Ok(body.assignments)
+}
+
 fn tree_mode(query: &Query) -> Result<HierarchyTreeMode, ApiError> {
     match query.get("tree_mode").unwrap_or("physical") {
         "physical" => Ok(HierarchyTreeMode::Physical),
@@ -892,6 +1106,17 @@ fn edge_ids(query: &Query) -> Result<Vec<u32>, ApiError> {
     ids.sort_unstable();
     ids.dedup();
     Ok(ids)
+}
+
+/// 领域引擎参数：只消费过滤口径里的 `hide_tests`，其余保持默认。
+///
+/// 与 WASM `parse_domain_options` 同口径，避免 Bridge 与离线模式在同一份查询串下给出不同文件集。
+fn domain_options(query: &Query) -> Result<DomainEngineOptions, ApiError> {
+    let filters = filters(query, FilterOptions::default())?;
+    Ok(DomainEngineOptions {
+        include_tests: !filters.hide_tests,
+        ..DomainEngineOptions::default()
+    })
 }
 
 fn filters(query: &Query, mut defaults: FilterOptions) -> Result<FilterOptions, ApiError> {
@@ -1185,6 +1410,276 @@ mod tests {
         (dir, bridge)
     }
 
+    #[test]
+    fn arch_write_api_enforces_read_only_etag_and_immediate_reload() {
+        let (directory, bridge) = fixture();
+        let blank = bridge.handle("GET", "/api/arch/spec", "");
+        assert_eq!(blank.status, 200);
+        let blank: Value = serde_json::from_slice(&blank.body).unwrap();
+        assert_eq!(blank["sha256"], "new");
+        assert_eq!(blank["spec"]["version"], 2);
+        let config = r#"# 保留这条中文注释
+version = 2
+mode = "allowlist"
+[domains.a]
+include_globs = ["crates/a/**"]
+[domains.b]
+include_globs = ["crates/b/**"]
+"#;
+        let path = directory.path().join(ARCH_SPEC_FILE);
+        fs::write(&path, config).unwrap();
+        let body =
+            r#"{"assignments":[{"file":"crates/a/src/main.rs","target":"b","locked":true}]}"#;
+        let denied = bridge.handle_with_headers("PUT", "/api/arch/spec", body, Some("x"));
+        assert_eq!(denied.status, 403);
+        let preview = bridge.handle("POST", "/api/arch/spec/preview-diff", body);
+        assert_eq!(preview.status, 200);
+        let preview_json: Value = serde_json::from_slice(&preview.body).unwrap();
+        assert!(
+            preview_json["diff"]
+                .as_str()
+                .unwrap_or("")
+                .contains("pinned_files")
+        );
+
+        let bridge = bridge.with_allow_write(true);
+        let missing = bridge.handle_with_headers("PUT", "/api/arch/spec", body, None);
+        assert_eq!(missing.status, 428);
+        let stale = bridge.handle_with_headers("PUT", "/api/arch/spec", body, Some("stale"));
+        assert_eq!(stale.status, 412);
+        let etag = sha256_hex(config.as_bytes());
+        let applied = bridge.handle_with_headers("PUT", "/api/arch/spec", body, Some(&etag));
+        assert_eq!(
+            applied.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&applied.body)
+        );
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("# 保留这条中文注释"));
+        assert!(written.contains("pinned_files"));
+        let domains = bridge.handle("GET", "/api/view/domains", "");
+        assert_eq!(domains.status, 200);
+        let view: Value = serde_json::from_slice(&domains.body).unwrap();
+        assert!(
+            view["domains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|domain| {
+                    domain["id"] == "b"
+                        && domain["files"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|file| {
+                                file["file"] == "crates/a/src/main.rs"
+                                    && file["provenance_tier"] == "explicit_rule"
+                            })
+                })
+        );
+        let spec = bridge.handle("GET", "/api/arch/spec", "");
+        assert_eq!(spec.status, 200);
+        let spec: Value = serde_json::from_slice(&spec.body).unwrap();
+        assert_eq!(spec["writable"], true);
+        assert_eq!(
+            spec["sha256"].as_str(),
+            Some(sha256_hex(written.as_bytes()).as_str())
+        );
+    }
+
+    /// 领域过滤夹具：一个生产文件 + 一个路径启发式的测试文件，用来核对过滤口径。
+    fn domain_filter_fixture() -> (TempDir, Bridge) {
+        let dir = tempfile::tempdir().unwrap();
+        let main = "crates/a/src/main.rs";
+        let test = "crates/a/tests/main_test.rs";
+        fs::create_dir_all(dir.path().join("crates/a/src")).unwrap();
+        fs::create_dir_all(dir.path().join("crates/a/tests")).unwrap();
+        fs::write(dir.path().join(main), "fn main() {}\n").unwrap();
+        fs::write(dir.path().join(test), "#[test]\nfn works() {}\n").unwrap();
+
+        let mut graph = Graph::new();
+        graph.add_node(Node::file_with_meta(main, 1, Some("rust")));
+        graph.add_node(Node::file_with_meta(test, 2, Some("rust")));
+        graph.add_node(Node {
+            id: format!("{main}::main"),
+            label: "main".into(),
+            kind: NodeKind::Function,
+            file: main.into(),
+            line: 1,
+            end_line: 1,
+            signature: Some("fn main()".into()),
+            language: Some("rust".into()),
+        });
+        for (src, dst, relation) in [
+            (
+                format!("file:{main}"),
+                format!("{main}::main"),
+                Relation::Contains,
+            ),
+            (
+                format!("{main}::main"),
+                format!("file:{test}"),
+                Relation::References,
+            ),
+        ] {
+            graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
+                src,
+                dst,
+                relation,
+                confidence: Confidence::Extracted,
+                file: Some(main.into()),
+                line: 1,
+            });
+        }
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let graph_file = GraphFile::from_parts(&graph, &display_path(&root), vec![]);
+        let manifest = IndexManifest::new(&root, "rust");
+        let bridge = Bridge::from_parts(graph_file, manifest, None).unwrap();
+        (dir, bridge)
+    }
+
+    /// 治理视图里的全部文件（业务域 + Dock）。
+    fn domain_files(value: &Value) -> Vec<String> {
+        value["domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(value["dock"].as_array().into_iter().flatten())
+            .flat_map(|group| group["files"].as_array().cloned().unwrap_or_default())
+            .filter_map(|file| file["file"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Alluvial 左列文件总数（物理侧守恒口径）。
+    fn alignment_file_count(value: &Value) -> u64 {
+        value["left_nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|node| node["file_count"].as_u64().unwrap_or(0))
+            .sum()
+    }
+
+    #[test]
+    fn domains_view_defaults_to_hiding_tests_and_honours_hide_tests() {
+        let (_directory, bridge) = domain_filter_fixture();
+        let hidden = bridge.handle("GET", "/api/view/domains", "");
+        assert_eq!(hidden.status, 200);
+        let hidden: Value = serde_json::from_slice(&hidden.body).unwrap();
+        assert_eq!(
+            domain_files(&hidden),
+            ["crates/a/src/main.rs"],
+            "默认 hide_tests=true：测试文件不得进入领域视图"
+        );
+
+        let shown = bridge.handle("GET", "/api/view/domains?hide_tests=false", "");
+        assert_eq!(shown.status, 200);
+        let shown: Value = serde_json::from_slice(&shown.body).unwrap();
+        let files = domain_files(&shown);
+        assert!(
+            files
+                .iter()
+                .any(|file| file == "crates/a/tests/main_test.rs"),
+            "关闭 hide_tests 后应与 WASM 一样包含测试文件: {files:?}"
+        );
+    }
+
+    #[test]
+    fn alignment_view_defaults_to_hiding_tests_and_honours_hide_tests() {
+        let (_directory, bridge) = domain_filter_fixture();
+        let hidden = bridge.handle("GET", "/api/view/alignment", "");
+        assert_eq!(hidden.status, 200);
+        let hidden: Value = serde_json::from_slice(&hidden.body).unwrap();
+        assert_eq!(alignment_file_count(&hidden), 1);
+
+        let shown = bridge.handle("GET", "/api/view/alignment?hide_tests=false", "");
+        assert_eq!(shown.status, 200);
+        let shown: Value = serde_json::from_slice(&shown.body).unwrap();
+        assert_eq!(
+            alignment_file_count(&shown),
+            2,
+            "左右两列与 Ribbon 必须同样纳入测试文件"
+        );
+    }
+
+    #[test]
+    fn current_spec_cache_invalidates_on_external_edit_and_deletion() {
+        let (directory, bridge) = fixture();
+        let path = directory.path().join(ARCH_SPEC_FILE);
+        let first = "version = 2\nmode = \"allowlist\"\n[domains.alpha]\ninclude_globs = [\"crates/a/**\"]\n";
+        let second = "version = 2\nmode = \"allowlist\"\n[domains.beta]\ninclude_globs = [\"crates/a/**\"]\n";
+        fs::write(&path, first).unwrap();
+        let spec = bridge.current_spec().unwrap().expect("配置");
+        assert_eq!(spec.domains[0].id, "alpha");
+
+        // 外部直接改文件：缓存按原文 SHA-256 失效，绝不能继续回答旧配置。
+        fs::write(&path, second).unwrap();
+        let spec = bridge.current_spec().unwrap().expect("配置");
+        assert_eq!(spec.domains[0].id, "beta");
+
+        // 文件被删掉后回到零配置，缓存不能凭空留下上一份。
+        fs::remove_file(&path).unwrap();
+        assert!(bridge.current_spec().unwrap().is_none());
+    }
+
+    /// 同一份 `If-Match` 的并发写回只能有一个成功：其余必须收到 412，而不是各写一遍。
+    #[test]
+    fn concurrent_writes_with_the_same_etag_have_exactly_one_winner() {
+        use std::sync::{Arc, Barrier};
+
+        let (directory, bridge) = fixture();
+        let config = r#"version = 2
+mode = "allowlist"
+[domains.a]
+include_globs = ["crates/a/**"]
+[domains.b]
+include_globs = ["crates/b/**"]
+"#;
+        let path = directory.path().join(ARCH_SPEC_FILE);
+        fs::write(&path, config).unwrap();
+        let bridge = Arc::new(bridge.with_allow_write(true));
+        let etag = sha256_hex(config.as_bytes());
+        let body = r#"{"assignments":[{"file":"crates/a/src/main.rs","target":"b"}]}"#;
+        let barrier = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let bridge = Arc::clone(&bridge);
+                let barrier = Arc::clone(&barrier);
+                let etag = etag.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    bridge
+                        .handle_with_headers("PUT", "/api/arch/spec", body, Some(&etag))
+                        .status
+                })
+            })
+            .collect();
+        let statuses: Vec<u16> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(
+            statuses.iter().filter(|status| **status == 200).count(),
+            1,
+            "{statuses:?}"
+        );
+        assert!(
+            statuses.iter().all(|status| matches!(status, 200 | 412)),
+            "{statuses:?}"
+        );
+
+        // 落盘结果仍是合法 v2 配置，且改派真的生效（旧域不再抢占 pin）。
+        let spec = parse_arch_spec(&fs::read_to_string(&path).unwrap()).expect("写回后配置合法");
+        assert!(
+            spec.domain("b")
+                .is_some_and(|domain| domain.pins("crates/a/src/main.rs"))
+        );
+        assert!(!spec.domain("a").expect("a 域").pins("crates/a/src/main.rs"));
+    }
+
     fn decode_chunked(mut raw: &str) -> String {
         let mut out = String::new();
         loop {
@@ -1383,11 +1878,9 @@ mod tests {
             responses[17]
         );
         assert!(
-            responses[18]["content"]
-                .as_str()
-                .is_some_and(
-                    |content| content.contains("[[modules]]") && content.contains("version = 1")
-                ),
+            responses[18]["content"].as_str().is_some_and(
+                |content| content.contains("[domains.") && content.contains("version = 2")
+            ),
             "{}",
             responses[18]
         );
@@ -2246,22 +2739,17 @@ mod tests {
         fs::write(
             dir.path().join("karta.arch.toml"),
             r#"
-version = 1
+version = 2
 mode = "allowlist"
 
-[[modules]]
-id = "a"
+[domains.a]
 label = "A"
-include = ["crates/a/**"]
+include_globs = ["crates/a/**"]
+allowed_dependencies = ["b"]
 
-[[modules]]
-id = "b"
+[domains.b]
 label = "B"
-include = ["crates/b/**"]
-
-[[allow]]
-from = "a"
-to = "b"
+include_globs = ["crates/b/**"]
 "#,
         )
         .unwrap();
@@ -2282,13 +2770,11 @@ to = "b"
         fs::write(
             dir.path().join("karta.arch.toml"),
             r#"
-version = 1
-[[modules]]
-id = "a"
-include = ["crates/a/**"]
-[[modules]]
-id = "b"
-include = ["crates/b/**"]
+version = 2
+[domains.a]
+include_globs = ["crates/a/**"]
+[domains.b]
+include_globs = ["crates/b/**"]
 [[forbid]]
 from = "a"
 to = "*"
@@ -2304,7 +2790,7 @@ reason = "a 不得依赖别人"
         // 坏配置要有明确 400,不能 500 或静默空视图。
         fs::write(
             dir.path().join("karta.arch.toml"),
-            "version = 1\n[[modules]]\nid = \"a\"\n",
+            "version = 2\n[domains.a]\nlabel = \"A\"\n",
         )
         .unwrap();
         let (status, invalid) = request(address, "GET", "/api/view/reflexion", "");

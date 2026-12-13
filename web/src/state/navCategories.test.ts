@@ -18,7 +18,7 @@ import {
   type ViewCategory,
 } from "./navCategories";
 
-/** ADR-2 的 3 大核心工作台与 11 个子形态的权威映射（测试里独立写一份，防止两处同时写错）。 */
+/** ADR-2 的 3 大核心工作台与 13 个子形态的权威映射（测试里独立写一份，防止两处同时写错）。 */
 const WORKBENCH_OF_VIEW: Record<ViewKind, ViewCategory> = {
   architecture: "dependencies",
   dsm: "dependencies",
@@ -29,11 +29,13 @@ const WORKBENCH_OF_VIEW: Record<ViewKind, ViewCategory> = {
   path: "dependencies",
   reflexion: "domains",
   domain: "domains",
+  domain_governance: "domains",
+  alignment: "domains",
   treemap: "domains",
   flow: "flow",
 };
 
-/** 全部 11 个子形态 ID（URL 的 `v=` 取值集合）。 */
+/** 全部 13 个子形态 ID（URL 的 `v=` 取值集合）。 */
 const VIEW_KINDS: readonly ViewKind[] = [
   "architecture",
   "dsm",
@@ -44,6 +46,8 @@ const VIEW_KINDS: readonly ViewKind[] = [
   "path",
   "reflexion",
   "domain",
+  "domain_governance",
+  "alignment",
   "treemap",
   "flow",
 ];
@@ -60,7 +64,7 @@ function memoryStorage(initial: Record<string, string> = {}): StorageLike & { da
 }
 
 describe("顶栏三大核心工作台映射", () => {
-  it("11 个扁平形态恰好分到 3 个工作台（依赖全景 7、业务领域 3、流程 1）", () => {
+  it("13 个扁平形态恰好分到 3 个工作台（依赖全景 7、业务领域 5、流程 1）", () => {
     for (const view of VIEW_KINDS) {
       expect(categoryOfView(view)).toBe(WORKBENCH_OF_VIEW[view]);
       expect(viewsOfCategory(categoryOfView(view))).toContain(view);
@@ -70,8 +74,8 @@ describe("顶栏三大核心工作台映射", () => {
       "domains",
       "flow",
     ]);
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 3, 1]);
-    // 每个形态只属于一个工作台：并集恰好是 11 个，无重复。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 5, 1]);
+    // 每个形态只属于一个工作台：并集恰好是全部形态，无重复。
     const all = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
     expect(all).toHaveLength(VIEW_KINDS.length);
     expect(new Set(all).size).toBe(VIEW_KINDS.length);
@@ -92,15 +96,15 @@ describe("顶栏三大核心工作台映射", () => {
       expect(category.summary.length).toBeGreaterThan(0);
     }
     expect(new Set(VIEW_CATEGORIES.map((category) => category.summary)).size).toBe(3);
-    // 默认形态 = 浮层首项：依赖全景→分层架构、业务领域→域聚类、流程→执行流。
+    // 默认形态 = 浮层首项：依赖全景→分层架构、业务领域→四角色边界、流程→执行流。
     expect(VIEW_CATEGORIES.map((category) => category.views[0])).toEqual([
       "architecture",
-      "reflexion",
+      "domain_governance",
       "flow",
     ]);
   });
 
-  it("11 个子形态 ID 全部合法，工作台 ID 与未知值一律拒绝", () => {
+  it("13 个子形态 ID 全部合法，工作台 ID 与未知值一律拒绝", () => {
     for (const view of VIEW_KINDS) {
       expect(isViewKind(view)).toBe(true);
     }
@@ -113,7 +117,7 @@ describe("顶栏三大核心工作台映射", () => {
     expect(isViewKind(undefined)).toBe(false);
   });
 
-  it("11 个子形态派生出的工作台与 ADR-2 逐条一致", () => {
+  it("13 个子形态派生出的工作台与 ADR-2 逐条一致", () => {
     const cases: Array<[ViewKind, ViewCategory]> = [
       ["architecture", "dependencies"],
       ["dsm", "dependencies"],
@@ -122,9 +126,11 @@ describe("顶栏三大核心工作台映射", () => {
       ["events", "dependencies"],
       ["butterfly", "dependencies"],
       ["path", "dependencies"],
+      ["domain_governance", "domains"],
+      ["treemap", "domains"],
+      ["alignment", "domains"],
       ["reflexion", "domains"],
       ["domain", "domains"],
-      ["treemap", "domains"],
       ["flow", "flow"],
     ];
     for (const [view, workbench] of cases) {
@@ -155,7 +161,7 @@ describe("顶栏三大核心工作台映射", () => {
 
     const empty = createCategoryMemory(null);
     expect(targetViewForCategory("dependencies", "flow", empty)).toBe("architecture");
-    expect(targetViewForCategory("domains", "path", empty)).toBe("reflexion");
+    expect(targetViewForCategory("domains", "path", empty)).toBe("domain_governance");
     expect(targetViewForCategory("flow", "architecture", empty)).toBe("flow");
   });
 
@@ -198,7 +204,7 @@ describe("顶栏三大核心工作台映射", () => {
     expect(mixed.get("domains")).toBe("treemap");
   });
 
-  it("浮层说明对 11 个形态齐全且互不相同", () => {
+  it("浮层说明对 13 个形态齐全且互不相同", () => {
     const kinds = Object.keys(VIEW_DESCRIPTIONS) as ViewKind[];
     expect(kinds.sort()).toEqual(Object.keys(VIEW_LABELS).sort());
     for (const view of kinds) {
