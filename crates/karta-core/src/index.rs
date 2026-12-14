@@ -3132,10 +3132,16 @@ mod tests {
 
     /// 把一次构建的产物包成下一次构建的缓存。
     fn cache_of(result: &IndexResult, root: &std::path::Path) -> IndexCache {
+        // 必须和 `build_index_cached_*` 同口径:`manifest.root` 记的是 `canonicalize`
+        // 之后的根,而复用闸门直接比较 `graph.root == manifest.root`。缓存里沿用调用方
+        // 的原始根,只在「原始根恰好等于规范根」时才碰巧一致;CI 上 tempdir 不是这样
+        // (macOS `/var/…`→`/private/var/…`,Windows 8.3 短名 `RUNNER~1`→`runneradmin`),
+        // 于是整套缓存静默失效、所有文件重新解析。
+        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         IndexCache {
             graph: Some(GraphFile::from_parts(
                 &result.graph,
-                &display_path(root),
+                &display_path(&canonical),
                 result.unresolved.clone(),
             )),
             manifest: Some(result.manifest.clone()),
@@ -3247,6 +3253,44 @@ mod tests {
         graph
             .out_edges(src)
             .any(|edge| edge.relation == relation && edge.dst == dst)
+    }
+
+    #[test]
+    fn cache_survives_non_canonical_root_form() {
+        // 复用闸门直接比较 `graph.root == manifest.root`(build_index_cached_* 里的
+        // `reuse` 判定)。`manifest.root` 由 `build_index_cached_*` 内部 `canonicalize`
+        // 之后写下,而 `cache_of` 用的是调用方给的原始根 —— 两者只在「原始根恰好等于
+        // 规范根」时才一致。CI 上 tempdir 不是:macOS 是 `/var/…` → `/private/var/…`,
+        // Windows 是 8.3 短名 `RUNNER~1` → `runneradmin`。此时整套缓存静默失效,
+        // 所有文件重新解析(CI 上 11 条增量用例齐挂,本地却全过)。
+        let dir = scripted_workspace();
+        let registry = registry_of(Scripted);
+        // 等价但未规范化的根:`..` 会被 `canonicalize` 消掉,`display_path` 不会。
+        let alias = dir.path().join("..").join(dir.path().file_name().unwrap());
+        assert_ne!(
+            display_path(&alias),
+            display_path(&std::fs::canonicalize(dir.path()).unwrap()),
+            "夹具必须真的构成非规范写法,否则测不到东西"
+        );
+
+        // 全程只用这一个写法,和 CI 上「调用方给的 tempdir」一致。
+        let first = build_index_cached(
+            &alias,
+            &IndexOptions::default(),
+            &registry,
+            &IndexCache::default(),
+        )
+        .unwrap();
+        assert_eq!(first.manifest.stats.parsed, 3);
+
+        let cache = cache_of(&first, &alias);
+        let second =
+            build_index_cached(&alias, &IndexOptions::default(), &registry, &cache).unwrap();
+        assert_eq!(
+            second.manifest.stats.parsed, 0,
+            "同一目录的非规范写法不该让缓存整体失效"
+        );
+        assert_eq!(second.manifest.stats.reused, 3);
     }
 
     #[test]

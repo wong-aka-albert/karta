@@ -11,9 +11,17 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  rust-and-wasm:
-    name: Rust + WASM 门禁
-    runs-on: ubuntu-latest
+  # ── 第一层:编译 ────────────────────────────────────────────────
+  # `cargo clippy --all-targets` 会编译全部 crate 与全部 test target,
+  # 所以这一层绿了,就等于"三个平台都编译得过"。这是硬门禁。
+  build:
+    name: 编译 · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: 安装 Rust 工具链（按 rust-toolchain.toml:版本 + rustfmt/clippy + wasm 目标）
@@ -24,20 +32,25 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version --verbose
-          rustup target list --installed | grep -Fx wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: 格式
+        # rustfmt 结果与平台无关,三台机器各跑一遍没有意义。
+        if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
       - name: Clippy（零警告）
+        # 三平台都跑:cfg 分支只有在对应平台上才会被编译与 lint 到。
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: 单元/集成测试
-        run: cargo test --workspace
+
+      # ---- 以下与目标平台无关,只在 Linux 上跑一遍 ----
       - name: WASM 编译
+        if: matrix.os == 'ubuntu-latest'
         run: cargo check -p karta-viz-web --target wasm32-unknown-unknown
       - name: 核心层无默认特性编译
         # 依赖树隔离只证明"没引进来",还得证明 `--no-default-features` 本身能编译。
+        if: matrix.os == 'ubuntu-latest'
         run: cargo check -p karta-core --no-default-features
       - name: 依赖隔离（WASM 侧）
+        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           # karta-viz-web 的依赖树里不允许出现磁盘/配置/SQL/解析器相关依赖。
@@ -52,23 +65,78 @@ jobs:
           fi
       - name: 依赖隔离（语言 provider 互不依赖）
         # 六门语言平权:彼此零连边,且不得向上依赖制品层/宿主。
+        # 只看生产边(normal,build):`karta-go`/`karta-cpp` 的端到端测试要把
+        # 「解析器 + 索引 + 真实静态清单提供者」串起来跑,因此把 `karta-artifacts`
+        # 声明成 dev-dependency。dev 边不进入发布物的依赖图,不在本规则射程内。
+        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           langs="karta-rust karta-js karta-python karta-go karta-java karta-cpp"
           for pkg in $langs; do
             others=$(printf '%s\n' $langs | grep -vx "$pkg" | paste -sd '|')
-            if cargo tree -p "$pkg" | grep -E "($others|karta-artifacts|karta-mcp|karta-cli|karta-viz-server|karta-viz-web) v[0-9]"; then
+            if cargo tree -p "$pkg" -e normal,build | grep -E "($others|karta-artifacts|karta-mcp|karta-cli|karta-viz-server|karta-viz-web) v[0-9]"; then
               echo "::error::$pkg 跨语言或越层依赖被污染"
               exit 1
             fi
           done
       - name: 依赖隔离（薄工具层）
         # karta-treesitter 只允许 core + tree-sitter 本体,不得摸任何具体 grammar。
+        if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           if cargo tree -p karta-treesitter | grep -E 'tree-sitter-(rust|javascript|typescript|python|cpp|java|go) v[0-9]|karta-rust|karta-js|karta-python|karta-go|karta-java|karta-cpp|karta-artifacts|karta-mcp|karta-cli|karta-viz-server|karta-viz-web'; then
             echo "::error::karta-treesitter 依赖树被污染"
             exit 1
+          fi
+
+  # ── 第二层:测试 ────────────────────────────────────────────────
+  # 三个平台都是硬门禁。
+  #
+  # 这两条曾经只观察不阻断:Windows/macOS 上 tempdir 的原始路径与规范路径不一致
+  # (macOS `/var/…`→`/private/var/…`、Windows 8.3 短名 `RUNNER~1`→`runneradmin`),
+  # 命中了缓存夹具里「graph.root 用原始根、manifest.root 用规范根」的假设,
+  # 11 条增量用例齐挂(fb0f3ec 修)。修好后三平台一致,恢复硬门禁。
+  test:
+    name: 测试 · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Rust 工具链（按 rust-toolchain.toml）
+        run: |
+          rustup toolchain install
+          rustc --version --verbose
+      - uses: Swatinem/rust-cache@v2
+      - name: 单元/集成测试
+        # 失败时把测试名打成 `::error::` 工作流命令:它会变成 check-run annotation,
+        # 而 annotation 无需认证即可读取。这样三个平台的失败都能在流水线之外定位,
+        # 不必人工翻日志、也不必给 CI 配额外凭据。
+        #
+        # 必须先剥 ANSI:cargo/libtest 会把状态词上色,`\e[31m` 正好夹在空格与 `FAILED`
+        # 之间,任何形如 `^test .* FAILED$` 的锚定匹配都会落空(上一轮就是栽在这)。
+        # `CARGO_TERM_COLOR=never` 是第一道防线,sed 是第二道。
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee test-output.log
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "----- 失败摘要 -----"
+            ESC=$(printf '\033')
+            sed "s/${ESC}\[[0-9;]*[A-Za-z]//g" test-output.log > test-clean.log
+            # 三类都兜:断言失败、panic、以及编译/链接错误(不是断言,没有 FAILED 行)。
+            grep -E '^test .* FAILED$|panicked at|^---- .* stdout ----$|^error(\[|:)' test-clean.log \
+              | head -20 | tee failed.txt || true
+            while IFS= read -r line; do
+              echo "::error title=test-failed::$line"
+            done < failed.txt
+            exit "$status"
           fi
 
   web-workbench:

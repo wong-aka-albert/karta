@@ -4465,6 +4465,10 @@ mod tests {
             relative_in_root(root, Path::new("C:/repo/src/lib.rs")).as_deref(),
             Some("src/lib.rs")
         );
+        // verbatim 前缀(`\\?\`)是 Windows 概念:Unix 上 `Path` 不解析它,整串会被当成
+        // 一个普通相对路径分量,`strip_prefix` 与分量比对都不会命中。这条断言只在
+        // Windows 上有意义,Unix 下运行会恒返回 `None`。
+        #[cfg(windows)]
         assert_eq!(
             relative_in_root(root, Path::new(r"\\?\C:\repo\src\lib.rs")).as_deref(),
             Some("src/lib.rs")
@@ -6352,6 +6356,23 @@ mod tests {
 
     // -- H5:空结果对账也要刷新目录基线 ---------------------------------------
 
+    /// 在根目录造一个条目,并等到父目录 `mtime` 真的前进。
+    ///
+    /// 粗粒度时钟的文件系统(WSL2 的 ext4、部分容器 overlayfs)上,连续创建目录条目
+    /// 未必会更新父目录 `mtime`;直接"建了文件就断言 mtime 变了"会让用例偶发失败。
+    /// 这里先写目标条目,再按需追加探针条目,直到 `mtime` 变化为止。
+    fn create_entry_until_mtime_moves(root: &Path, name: &str, content: &str, before: u64) {
+        fs::write(root.join(name), content).expect("写条目");
+        for attempt in 0..80 {
+            if dir_mtime_ns(root) != Some(before) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            fs::write(root.join(format!("4913-probe-{attempt}")), "").expect("写探针");
+        }
+        panic!("目录 mtime 在等待窗口内没有前进,无法验证 mtime 分级");
+    }
+
     /// 建一个非索引文件/编辑器临时文件后,只该有**一次**全量对账,之后不得永久全扫。
     #[test]
     fn empty_reconcile_refreshes_dir_baseline_and_stops_repeating() {
@@ -6391,7 +6412,8 @@ mod tests {
         assert!(clean.is_clean(), "刚同步过的仓库必须干净: {clean:?}");
 
         // 非索引文件改变根目录 mtime ⇒ 这一次必须全量对账。
-        fs::write(root.join("README.md"), "# demo\n").expect("写 README");
+        let stamped = dir_mtime_ns(&root).expect("目录 mtime");
+        create_entry_until_mtime_moves(&root, "README.md", "# demo\n", stamped);
         let first = fence.check(&context).expect("对账");
         assert!(
             first.full_rescan,
@@ -6408,7 +6430,8 @@ mod tests {
         );
 
         // 编辑器临时文件同理(只影响目录 mtime)。
-        fs::write(root.join("4913"), "").expect("写编辑器探针");
+        let stamped = dir_mtime_ns(&root).expect("目录 mtime");
+        create_entry_until_mtime_moves(&root, "4913", "", stamped);
         let third = fence.check(&context).expect("再查");
         assert!(third.full_rescan, "目录 mtime 变了:这次要对账");
         let fourth = fence.check(&context).expect("再查");

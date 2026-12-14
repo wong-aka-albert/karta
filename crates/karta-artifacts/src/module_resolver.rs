@@ -426,6 +426,13 @@ struct Workspace {
     root: PathBuf,
     /// `root` 的归一化字符串(无尾 `/`,用于剥前缀)。
     prefix: String,
+    /// 调用方给出的**原始**根(未 `canonicalize`)的归一化字符串。
+    ///
+    /// 与 [`Self::prefix`] 不同的场景真实存在:macOS 上 `/var/...` 会被
+    /// `canonicalize` 成 `/private/var/...`,符号链接路径同理。外部输入
+    /// (`compile_commands.json` 的 `directory`、oxc 回报的路径)用的是原始形态,
+    /// 只用规范化前缀去剥会全部落空,所以两个前缀都要试。
+    given_prefix: String,
     /// 已知存在的文件(源码 + 清单 + `extends`/`references` 链上的配置)。
     files: BTreeSet<String>,
     /// 已知存在的目录(含根 `""`)。
@@ -453,6 +460,7 @@ impl Workspace {
         let mut workspace = Workspace {
             root: root.to_path_buf(),
             prefix: normalize_fs_path(&root.to_string_lossy()).unwrap_or_default(),
+            given_prefix: normalize_fs_path(&given_root.to_string_lossy()).unwrap_or_default(),
             ..Workspace::default()
         };
 
@@ -540,24 +548,18 @@ impl Workspace {
     /// Windows 上盘符大小写可能来自不同来源(编译数据库 vs `canonicalize`),故按 ASCII
     /// 忽略大小写比较前缀。
     fn relative(&self, absolute: &str) -> Option<String> {
-        if self.prefix.is_empty() {
-            return None;
-        }
         let normalized = normalize_fs_path(absolute)?;
         if normalized.is_empty() {
             return None;
         }
-        if normalized.len() == self.prefix.len() && normalized.eq_ignore_ascii_case(&self.prefix) {
-            return Some(String::new());
+        // 规范根与原始根都试一遍:输入可能来自任意一边(macOS 的 `/var` 与
+        // `/private/var` 就是同一个目录的两种写法)。
+        for prefix in [&self.prefix, &self.given_prefix] {
+            if let Some(rest) = strip_root_prefix(&normalized, prefix) {
+                return Some(rest);
+            }
         }
-        let prefix = normalized.get(..self.prefix.len())?;
-        if normalized.as_bytes().get(self.prefix.len()) != Some(&b'/')
-            || !prefix.eq_ignore_ascii_case(&self.prefix)
-        {
-            return None;
-        }
-        let rest = normalized.get(self.prefix.len() + 1..)?;
-        Some(rest.trim_end_matches('/').to_string())
+        None
     }
 
     /// 相对或绝对形态的目录字符串 → 工作区相对路径(站外/非法返回 `None`)。
@@ -771,6 +773,10 @@ fn build_compile_options(workspace: &Workspace) -> CompileOptions {
     inputs.dedup_by(|left, right| left.0 == right.0);
     let mut options = parse_compile_options(&inputs);
     options.relativize(&workspace.prefix);
+    // 编译数据库里的 `directory` 是原始的绝对路径。macOS 上工作区在 `/var/...` 下时,
+    // 规范根是 `/private/var/...`,第一次剥不动;再用原始根试一次(已剥成相对路径的
+    // 条目在第二次里不匹配任何前缀,原样保留)。
+    options.relativize(&workspace.given_prefix);
     options
 }
 
@@ -1230,6 +1236,27 @@ fn strip_verbatim_prefix(path: &str) -> String {
 }
 
 /// 清单位置 → 工作区相对路径(绝对/相对两种入参都接受;越出根返回 `None`)。
+/// 从归一化绝对路径里剥掉工作区前缀,返回相对路径(去掉尾 `/`)。
+///
+/// 不是该前缀下的路径返回 `None`;`prefix` 为空同样返回 `None`(空前缀会把任意
+/// 绝对路径都"剥"成站内路径,那是越权)。
+fn strip_root_prefix(normalized: &str, prefix: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    if normalized.len() == prefix.len() && normalized.eq_ignore_ascii_case(prefix) {
+        return Some(String::new());
+    }
+    let head = normalized.get(..prefix.len())?;
+    // 前缀后面必须紧跟分隔符,否则 `/var/ws` 会把 `/var/wsx` 也当成站内路径。
+    let separator_ok = normalized.as_bytes().get(prefix.len()) == Some(&b'/');
+    if !separator_ok || !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = normalized.get(prefix.len() + 1..)?;
+    Some(rest.trim_end_matches('/').to_string())
+}
+
 fn relative_of(io_root: &Path, given_root: &Path, path: &Path) -> Option<String> {
     for base in [given_root, io_root] {
         if let Ok(rest) = path.strip_prefix(base)
@@ -1899,6 +1926,30 @@ mod tests {
         )
         .expect("解析");
         assert!(targets(&resolutions, "a.ts", "@x/b").is_empty());
+    }
+
+    /// 规范根与调用方给的原始根不同时(如 macOS 的 `/var` → `/private/var`、符号链接
+    /// 路径),按任意一种形态给出的绝对路径都要能落回工作区相对口径。
+    ///
+    /// 这是 macOS CI 抓到过的真缺陷:`compile_commands.json` 的 `directory` 用原始形态,
+    /// 而剥前缀只认规范形态,导致 C/C++ include 搜索整段失效(静默返回空结果)。
+    #[test]
+    fn workspace_absorbs_non_canonical_root_form() {
+        let canonical = Path::new("/private/var/ws");
+        let given = Path::new("/var/ws");
+        let workspace = Workspace::build(canonical, canonical, given, &[], &[]);
+        for (input, expected) in [
+            ("/var/ws/include/foo.h", "include/foo.h"),
+            ("/private/var/ws/include/foo.h", "include/foo.h"),
+            ("/var/other/foo.h", ""),
+        ] {
+            let actual = workspace.workspace_relative(input);
+            if expected.is_empty() {
+                assert_eq!(actual, None, "站外路径不能被当成站内:{input}");
+            } else {
+                assert_eq!(actual.as_deref(), Some(expected), "{input}");
+            }
+        }
     }
 
     #[test]
