@@ -1,4 +1,4 @@
-//! 视图、治理与导出类 MCP 工具实现(8 个)。
+//! 视图、治理与导出类 MCP 工具实现(9 个)。
 //!
 //! 本文件包含(按工具名):
 //! - [`architecture`] —模块/分层拓扑与两模块间精确引用证据;
@@ -7,6 +7,7 @@
 //! - [`domain_model`] —预算化领域类型视图;
 //! - [`query_contracts`] —接口契约与两端联通/漂移;
 //! - [`query_tables`] —数据表读写所有权与外键;
+//! - [`query_domain_files`] —共享领域事实源的文件清单与角色摘要;
 //! - [`query_architecture_check`] —架构聚类与规则反射违规;
 //! - [`query_events`] —事件主题发布/订阅健康度;
 //! - [`export_diagram`] —Mermaid/D2/LikeC4 导出。
@@ -40,14 +41,12 @@ use karta_core::{
 };
 use serde_json::{Value, json};
 
-use crate::service::GraphService;
-
 use super::{
-    ToolError, add_notes, argument_tokens, graph, hints, json_enveloped, optional_text,
-    optional_usize, required_str, resolve, stale_hints, strict_text_argument,
+    QueryContext, ToolError, add_notes, argument_tokens, graph, hints, json_enveloped,
+    optional_text, optional_usize, required_str, resolve, stale_hints, strict_text_argument,
 };
 
-pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let src = args
         .get("src")
         .and_then(Value::as_str)
@@ -59,7 +58,7 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let limit = optional_usize(args, "limit", 50).clamp(1, 200);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let tree_mode = match args
         .get("tree_mode")
         .and_then(Value::as_str)
@@ -91,7 +90,7 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         ..Default::default()
     };
     let spec = if tree_mode == HierarchyTreeMode::LogicalDomain {
-        current_spec(service)?
+        current_spec(qctx)?
     } else {
         None
     };
@@ -113,9 +112,9 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
             },
         );
         let mut result = json!(evidence);
-        let stale_notes = stale_hints(service);
+        let stale_notes = stale_hints(qctx);
         add_notes(&mut result, &stale_notes);
-        return Ok(json_enveloped(service, result));
+        return Ok(json_enveloped(qctx, result));
     }
 
     let expanded_containers: Vec<String> = match args.get("expanded") {
@@ -211,9 +210,9 @@ pub(super) fn architecture(service: &GraphService, args: &Value) -> Result<Value
         result["scc_attributions"] = json!(view.scc_attributions);
         result["mfas_edges"] = json!(view.mfas_edges);
     }
-    let stale_notes = stale_hints(service);
+    let stale_notes = stale_hints(qctx);
     add_notes(&mut result, &stale_notes);
-    Ok(json_enveloped(service, result))
+    Ok(json_enveloped(qctx, result))
 }
 
 /// `entry_flow` 的输出形态:默认只给低 Token 决策树 + 紧凑终态矩阵。
@@ -400,11 +399,11 @@ fn side_effect_rows(view: &BusinessFlowView) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn entry_flow(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let mode = flow_mode(args)?;
     let options = flow_options_from_args(args)?;
     let expanded: BTreeSet<String> = argument_tokens(args, "expanded")?.into_iter().collect();
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let requested = args
         .get("entry")
         .and_then(Value::as_str)
@@ -415,15 +414,15 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
         let candidates = business_flow_view(&graph, None, &options).candidates;
         // 完全没有候选入口时,语言覆盖率缺口才是要解释的原因。
         let mut hints = if candidates.is_empty() {
-            hints(service, false, None)
+            hints(qctx, false, None)
         } else {
-            stale_hints(service)
+            stale_hints(qctx)
         };
         hints.push(
             "传入 candidates[].id 作为 entry 可展开业务流；HTTP/RPC/MCP 端点与事件通道按 EntryKind 置顶。".into(),
         );
         return Ok(json_enveloped(
-            service,
+            qctx,
             json!({
                 "analysis_mode": "degraded_summary_only",
                 "candidates": candidates,
@@ -442,13 +441,13 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
         ));
     }
     let target_lang = node.language.clone();
-    let view = service
+    let view = qctx
         .business_flow(Some(&target), &options, &expanded)
         .map_err(ToolError::internal)?;
     let mut hints = if view.icfg_nodes.is_empty() {
-        hints(service, false, target_lang.as_deref())
+        hints(qctx, false, target_lang.as_deref())
     } else {
-        stale_hints(service)
+        stale_hints(qctx)
     };
     if let Some(hint) = &view.upgrade_hint {
         hints.push(hint.clone());
@@ -501,10 +500,10 @@ pub(super) fn entry_flow(service: &GraphService, args: &Value) -> Result<Value, 
             value
         }
     };
-    Ok(json_enveloped(service, payload))
+    Ok(json_enveloped(qctx, payload))
 }
 
-pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn domain_model(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let hide_tests = args
         .get("hide_tests")
         .and_then(Value::as_bool)
@@ -544,7 +543,7 @@ pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value
         // MCP 输出面保持既有口径：第三方目录降噪只作用于工作台首屏。
         hide_third_party: false,
     };
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let view = domain_model_view(&graph, &options);
     let nodes: Vec<Value> = view
         .nodes
@@ -594,7 +593,7 @@ pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value
             })
         })
         .collect();
-    let mut hints = stale_hints(service);
+    let mut hints = stale_hints(qctx);
     if view.fallback_from_references {
         hints.push(
             "索引没有 has_field；本次以 references 降级。请重新 index 后再解释字段组合。".into(),
@@ -607,7 +606,7 @@ pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value
         hints.push("scope 未命中任何类型；请使用顶层分组路径，如 crates/karta-core。".into());
     }
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "scope": view.scope,
             "total_type_count": view.total_type_count,
@@ -624,7 +623,7 @@ pub(super) fn domain_model(service: &GraphService, args: &Value) -> Result<Value
 /// 单个端点每侧最多返回的参与方数量(紧凑输出预算)。
 pub(super) const MAX_CONTRACT_PARTIES_PER_SIDE: usize = 12;
 
-pub(super) fn query_contracts(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn query_contracts(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let options = ContractOptions {
         filters: FilterOptions {
             hide_tests: args
@@ -640,7 +639,7 @@ pub(super) fn query_contracts(service: &GraphService, args: &Value) -> Result<Va
         path_prefix: optional_text(args, "path_prefix"),
         limit: optional_usize(args, "limit", 40).clamp(10, 200),
     };
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let view = contracts_view(&graph, &options);
     // 参与方按 (id, side) 去重;边与参与方都由核心投影给出,工具不再自己扫图。
     let mut parties: BTreeMap<(&str, ContractSide), &ContractPartyNode> = BTreeMap::new();
@@ -689,7 +688,7 @@ pub(super) fn query_contracts(service: &GraphService, args: &Value) -> Result<Va
         }));
     }
 
-    let mut hints = stale_hints(service);
+    let mut hints = stale_hints(qctx);
     if view.truncated {
         hints.push(format!(
             "结果已到 limit({});请用 protocol/health/path_prefix/scope 缩小范围或提高 limit。",
@@ -720,7 +719,7 @@ pub(super) fn query_contracts(service: &GraphService, args: &Value) -> Result<Va
         ));
     }
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "summary": view.summary,
             "endpoints": endpoints,
@@ -740,7 +739,7 @@ pub(super) const MAX_TABLE_FOREIGN_KEYS: usize = 12;
 /// 事实全部来自核心投影:所有权用 [`DataViewMode::Ownership`](1 表或多表),
 /// 外键邻域用 [`DataViewMode::Erd`](只在 `table` 给出时跑一次,1 跳)。工具只做
 /// 紧凑化(去重 / 限量 / 位置平铺),不再自己扫图或补边。
-pub(super) fn query_tables(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn query_tables(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let table = strict_text_argument(args, "table")?;
     let scope = strict_text_argument(args, "scope")?;
     let shared_writes_only = args
@@ -752,7 +751,7 @@ pub(super) fn query_tables(service: &GraphService, args: &Value) -> Result<Value
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let limit = optional_usize(args, "limit", 40).clamp(10, 200);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let options = DataModelOptions {
         filters: FilterOptions {
             hide_tests,
@@ -819,7 +818,7 @@ pub(super) fn query_tables(service: &GraphService, args: &Value) -> Result<Value
 
     let truncated =
         ownership.truncated || neighborhood.as_ref().is_some_and(|view| view.truncated) || trimmed;
-    let mut hints = stale_hints(service);
+    let mut hints = stale_hints(qctx);
     for hint in ownership
         .hints
         .iter()
@@ -858,7 +857,7 @@ pub(super) fn query_tables(service: &GraphService, args: &Value) -> Result<Value
         ));
     }
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "summary": {
                 "total_tables": ownership.summary.total_tables,
@@ -1015,8 +1014,8 @@ fn contract_health(args: &Value) -> Result<Vec<ContractHealth>, ToolError> {
     Ok(health)
 }
 
-fn current_spec(service: &GraphService) -> Result<Option<karta_core::ArchSpec>, ToolError> {
-    let Some(path) = find_arch_spec(Path::new(&service.root())) else {
+fn current_spec(qctx: &QueryContext<'_>) -> Result<Option<karta_core::ArchSpec>, ToolError> {
+    let Some(path) = find_arch_spec(Path::new(&qctx.root())) else {
         return Ok(None);
     };
     load_arch_spec(&path)
@@ -1025,7 +1024,10 @@ fn current_spec(service: &GraphService) -> Result<Option<karta_core::ArchSpec>, 
 }
 
 /// `query_domain_files`:共享领域事实源的预算化文件清单与角色摘要。
-pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn query_domain_files(
+    qctx: &QueryContext<'_>,
+    args: &Value,
+) -> Result<Value, ToolError> {
     let domain = strict_text_argument(args, "domain")?;
     let include_roles = args
         .get("include_roles")
@@ -1036,8 +1038,8 @@ pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let limit = optional_usize(args, "limit", 40).clamp(1, 500);
-    let graph = graph(service)?;
-    let spec = current_spec(service)?;
+    let graph = graph(qctx)?;
+    let spec = current_spec(qctx)?;
     let output = compute_domains_with_spec(&graph, spec.as_ref(), &DomainEngineOptions::default());
     let view = output.view;
     let file_json = |file: &karta_core::DomainFile| {
@@ -1109,8 +1111,8 @@ pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result
             "truncated": total > limit,
             "warnings": view.warnings,
         });
-        add_notes(&mut result, &stale_hints(service));
-        return Ok(json_enveloped(service, result));
+        add_notes(&mut result, &stale_hints(qctx));
+        return Ok(json_enveloped(qctx, result));
     }
 
     let total = view.domains.len();
@@ -1165,8 +1167,8 @@ pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result
         "truncated": total > limit,
         "warnings": view.warnings,
     });
-    add_notes(&mut result, &stale_hints(service));
-    Ok(json_enveloped(service, result))
+    add_notes(&mut result, &stale_hints(qctx));
+    Ok(json_enveloped(qctx, result))
 }
 
 /// `query_architecture_check`:业务域聚类 / 逻辑反射四态校验。
@@ -1174,7 +1176,7 @@ pub(super) fn query_domain_files(service: &GraphService, args: &Value) -> Result
 /// 事实全部来自核心投影([`cluster_view`]/[`reflexion_view`]);工具只做紧凑化
 /// (去重、限量、位置平铺),规则文件从服务根目录读取(`karta.arch.toml`)。
 pub(super) fn query_architecture_check(
-    service: &GraphService,
+    qctx: &QueryContext<'_>,
     args: &Value,
 ) -> Result<Value, ToolError> {
     let mode = strict_text_argument(args, "mode")?.unwrap_or_else(|| "cluster".to_string());
@@ -1190,7 +1192,7 @@ pub(super) fn query_architecture_check(
         hide_tests,
         ..FilterOptions::default()
     };
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
 
     if mode == "cluster" {
         let resolution = match args.get("resolution") {
@@ -1257,14 +1259,14 @@ pub(super) fn query_architecture_check(
                 })
             })
             .collect();
-        let mut notes = stale_hints(service);
+        let mut notes = stale_hints(qctx);
         notes.extend(view.hints.iter().cloned());
         notes.push(
             "标签由路径频次与度中心性派生,不做语义猜测;错位候选只表示「耦合强于自身物理分组」,重构前请核对 evidence 的 file:line。"
                 .into(),
         );
         return Ok(json_enveloped(
-            service,
+            qctx,
             json!({
                 "mode": "cluster",
                 "summary": view.summary,
@@ -1276,7 +1278,7 @@ pub(super) fn query_architecture_check(
         ));
     }
 
-    let root = service.root();
+    let root = qctx.root();
 
     if mode == "proposed" {
         // 动笔前的拟议依赖预检:一次调用拿到合规判定 + 成环告警 + 合法替代。
@@ -1292,7 +1294,7 @@ pub(super) fn query_architecture_check(
         };
         let Some(path) = find_arch_spec(Path::new(&root)) else {
             return Ok(json_enveloped(
-                service,
+                qctx,
                 json!({
                     "mode": "proposed",
                     "configured": false,
@@ -1307,7 +1309,7 @@ pub(super) fn query_architecture_check(
         let spec = load_arch_spec(&path).map_err(|error| ToolError::invalid(error.to_string()))?;
         let result =
             check_proposed_dependency(&graph, &spec, &ProposedCheckRequest { from, to, relation });
-        let mut notes = stale_hints(service);
+        let mut notes = stale_hints(qctx);
         match result.verdict {
             ProposedVerdict::Allowed => {
                 notes.push("规则允许这条依赖;仍要按 result.reason 核对成环告警。".into())
@@ -1340,12 +1342,12 @@ pub(super) fn query_architecture_check(
             object.insert("config_path".into(), json!("karta.arch.toml"));
             add_notes(&mut payload, &notes);
         }
-        return Ok(json_enveloped(service, payload));
+        return Ok(json_enveloped(qctx, payload));
     }
 
     let Some(path) = find_arch_spec(Path::new(&root)) else {
         return Ok(json_enveloped(
-            service,
+            qctx,
             json!({
                 "mode": "reflexion",
                 "configured": false,
@@ -1433,7 +1435,7 @@ pub(super) fn query_architecture_check(
         .iter()
         .map(|file| json!({"file": file.file, "group": file.group, "link_count": file.link_count}))
         .collect();
-    let mut notes = stale_hints(service);
+    let mut notes = stale_hints(qctx);
     notes.extend(view.warnings.iter().cloned());
     if view.summary.divergent_count > 0 {
         notes.push(format!(
@@ -1471,7 +1473,7 @@ pub(super) fn query_architecture_check(
         ));
     }
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "mode": "reflexion",
             "configured": true,
@@ -1494,7 +1496,7 @@ pub(super) fn query_architecture_check(
 ///
 /// 语义全部来自核心投影与导出器 [`export_view`];工具只做参数适配与预算透传,
 /// 返回的 `dsl` 注释头按目标格式使用各自的注释符(Mermaid `%%`、D2 `#`、LikeC4 `//`)。
-pub(super) fn export_diagram(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn export_diagram(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let raw_view = args
         .get("view")
         .and_then(Value::as_str)
@@ -1537,8 +1539,8 @@ pub(super) fn export_diagram(service: &GraphService, args: &Value) -> Result<Val
         max_nodes: optional_usize(args, "max_nodes", 300).clamp(1, 300),
         max_edges: optional_usize(args, "max_edges", 800).clamp(1, 800),
     };
-    let graph = graph(service)?;
-    let root = service.root();
+    let graph = graph(qctx)?;
+    let root = qctx.root();
     let graph_file = GraphFile::from_parts(&graph, &root, Vec::new());
     let spec = if view == ExportView::Reflexion {
         let path = find_arch_spec(Path::new(&root)).ok_or_else(|| {
@@ -1551,7 +1553,7 @@ pub(super) fn export_diagram(service: &GraphService, args: &Value) -> Result<Val
     let document = export_view(&graph, &graph_file, view, &request, &options, spec.as_ref())
         .map_err(ToolError::invalid)?;
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "format": document.format.as_str(),
             "view": document.view.as_str(),
@@ -1564,13 +1566,13 @@ pub(super) fn export_diagram(service: &GraphService, args: &Value) -> Result<Val
     ))
 }
 
-pub(super) fn query_events(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn query_events(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let hide_tests = args
         .get("hide_tests")
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let limit = optional_usize(args, "limit", 100).clamp(10, 200);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let view = events_view(
         &graph,
         &EventsOptions {
@@ -1634,7 +1636,7 @@ pub(super) fn query_events(service: &GraphService, args: &Value) -> Result<Value
             })
         })
         .collect();
-    let mut notes = stale_hints(service);
+    let mut notes = stale_hints(qctx);
     notes.extend(view.hints.iter().cloned());
     if view.summary.orphan_consumer_count > 0 {
         notes.push(format!(
@@ -1654,7 +1656,7 @@ pub(super) fn query_events(service: &GraphService, args: &Value) -> Result<Value
         ));
     }
     Ok(json_enveloped(
-        service,
+        qctx,
         json!({
             "summary": view.summary,
             "channels": channels,

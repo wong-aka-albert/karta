@@ -9,6 +9,13 @@ use karta_core::{
     Confidence, Edge, ExtractorRegistry, GraphFile, IndexOptions, Node, Relation, build_index,
 };
 
+/// 用服务当前快照构造一次调用的同代上下文(直接调工具实现/助手时用)。
+fn qctx(service: &GraphService) -> QueryContext<'_> {
+    let snapshot = service.snapshot();
+    let telemetry = SyncTelemetry::untouched(snapshot.generation);
+    QueryContext::new(service, snapshot, telemetry, SyncMode::Auto)
+}
+
 fn service() -> GraphService {
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
@@ -1706,7 +1713,7 @@ fn stale_index_is_reported_in_notes() {
     )
     .unwrap();
     service.refresh_stale();
-    let notes = hints(&service, false, None);
+    let notes = hints(&qctx(&service), false, None);
     assert!(
         notes.iter().any(|note| note.contains("索引已过期")),
         "过期要在提示里说: {notes:?}"
@@ -2330,5 +2337,961 @@ fn envelope_does_not_broadcast_uncovered_language_on_non_empty_results() {
     assert!(
         notes_of(&parsed).iter().any(|note| note.contains("空结果")),
         "空结果应说明未覆盖语言: {parsed}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 读屏障 / 同步器 / 同代快照回归
+// ---------------------------------------------------------------------------
+
+/// 起一个注入了假同步器的服务;返回 `(服务, 假同步器)`。
+fn synchronized_service() -> (
+    Arc<GraphService>,
+    Arc<crate::service::test_support::FakeSynchronizer>,
+) {
+    let service = Arc::new(service());
+    let fake = Arc::new(crate::service::test_support::FakeSynchronizer::default());
+    fake.attach(&service);
+    service.set_synchronizer(fake.clone());
+    (service, fake)
+}
+
+fn json_of(result: &Value) -> Value {
+    serde_json::from_str(&text(result)).expect("工具结果是 JSON 文本")
+}
+
+#[test]
+fn sync_barrier_runs_before_every_query_and_collects_only_explicit_paths() {
+    let (service, fake) = synchronized_service();
+
+    // 一次 impact:targets 里既有路径样取值(含节点 ID)也有符号名。
+    let result = call(
+        &service,
+        "impact",
+        &json!({
+            "targets": ["src/lib.rs::run", "src/lib.rs", "run"],
+            "changed_files": ["crates/karta-mcp/src/tools.rs"],
+        }),
+    )
+    .unwrap();
+    assert_eq!(result["isError"], false);
+
+    // 再查两次:每次查询都必须先过屏障。
+    call(&service, "find_symbol", &json!({ "query": "run" })).unwrap();
+    call(&service, "status", &json!({})).unwrap();
+
+    let hints = fake.hints();
+    assert_eq!(hints.len(), 3, "除 refresh 外每个查询都要过屏障");
+    let first = &hints[0];
+    assert_eq!(first.mode, SyncMode::Auto, "缺省是 auto");
+    assert_eq!(
+        first.target_paths,
+        vec!["src/lib.rs".to_string()],
+        "只收显式路径样参数:节点 ID 只留文件部分,符号名 `run` 不能当路径"
+    );
+    assert_eq!(
+        first.changed_paths,
+        vec!["crates/karta-mcp/src/tools.rs".to_string()],
+        "changed_files 是显式写入声明,必须与普通路径 hint 分开"
+    );
+    assert!(hints[1].target_paths.is_empty());
+    assert!(hints[1].changed_paths.is_empty());
+    assert!(hints[2].target_paths.is_empty());
+    assert!(hints[2].changed_paths.is_empty());
+}
+
+/// 符号类工具的位置参数既可能是符号名也可能是路径:`src/lib.rs` / `file::symbol`
+/// 要进 `target_paths`,纯符号名(`run`)不能进(否则同步器会去 stat 不存在的路径)。
+#[test]
+fn symbol_arguments_enter_target_paths_only_when_they_look_like_paths() {
+    let (service, fake) = synchronized_service();
+
+    // `find_symbol.query` 也可以直接写文件路径。
+    let _ = call(&service, "find_symbol", &json!({ "query": "src/lib.rs" }));
+    // 带 `::` 的节点 ID:只留文件部分。
+    let _ = call(&service, "callers", &json!({ "symbol": "src/lib.rs::run" }));
+    let _ = call(&service, "callees", &json!({ "symbol": "src/main.ts" }));
+    let _ = call(&service, "symbol_context", &json!({ "symbol": "run" }));
+    // `entry_flow.entry` 接受"任意函数/方法、端点、路径":路径样才收。
+    let _ = call(
+        &service,
+        "entry_flow",
+        &json!({ "entry": "src/handlers.rs::list" }),
+    );
+    // HTTP 路由前缀不是源码路径,绝不能被当成 hint 路径。
+    let _ = call(
+        &service,
+        "query_contracts",
+        &json!({ "path_prefix": "/api/", "scope": "crates/karta-mcp" }),
+    );
+
+    let hints = fake.hints();
+    assert_eq!(hints.len(), 6);
+    assert_eq!(hints[0].target_paths, vec!["src/lib.rs".to_string()]);
+    assert_eq!(hints[1].target_paths, vec!["src/lib.rs".to_string()]);
+    assert_eq!(hints[2].target_paths, vec!["src/main.ts".to_string()]);
+    assert!(
+        hints[3].target_paths.is_empty(),
+        "纯符号名 `run` 不是路径: {:?}",
+        hints[3].target_paths
+    );
+    assert_eq!(hints[4].target_paths, vec!["src/handlers.rs".to_string()]);
+    assert_eq!(
+        hints[5].target_paths,
+        vec!["crates/karta-mcp".to_string()],
+        "只有 scope 是路径;path_prefix(/api/)不能被当源码路径"
+    );
+    assert!(hints.iter().all(|hint| hint.changed_paths.is_empty()));
+}
+
+#[test]
+fn sync_modes_reach_the_synchronizer_except_snapshot() {
+    let (service, fake) = synchronized_service();
+
+    call(
+        &service,
+        "find_symbol",
+        &json!({ "query": "run", "sync_mode": "strict" }),
+    )
+    .unwrap();
+    call(&service, "find_symbol", &json!({ "query": "run" })).unwrap();
+    // Snapshot:一次同步都不该发生。
+    let snapshot_before = fake.hint_count();
+    call(
+        &service,
+        "find_symbol",
+        &json!({ "query": "run", "sync_mode": "snapshot" }),
+    )
+    .unwrap();
+
+    let hints = fake.hints();
+    assert_eq!(hints.len(), snapshot_before, "Snapshot 必须跳过同步");
+    assert_eq!(hints[0].mode, SyncMode::Strict);
+    assert_eq!(hints[1].mode, SyncMode::Auto);
+
+    // 非法取值要报参数错误,且不触发同步。
+    let error = call(
+        &service,
+        "find_symbol",
+        &json!({ "query": "run", "sync_mode": "turbo" }),
+    )
+    .expect_err("未知 sync_mode 必须拒绝");
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+    assert_eq!(fake.hint_count(), hints.len(), "校验失败不该触发同步");
+}
+
+#[test]
+fn refresh_forces_the_synchronizer_and_never_falls_back_to_disk_reload() {
+    let (service, fake) = synchronized_service();
+    let result = call(&service, "refresh", &json!({})).unwrap();
+    let parsed = json_of(&result);
+    assert_eq!(fake.forces(), 1, "有同步器时必须 force_refresh");
+    assert_eq!(fake.hint_count(), 0, "refresh 不走读前屏障");
+    assert_eq!(parsed["freshness"]["sync_mode"], "strict");
+    assert_eq!(parsed["freshness"]["sync_ms"], 11);
+    assert_eq!(parsed["freshness"]["parsed_files"], 3);
+    assert_eq!(parsed["freshness"]["fallback_full_rescan"], true);
+    assert_eq!(parsed["freshness"]["state"], "ready");
+    // `sync_mode` 在 refresh 上只校验取值,不改变行为。
+    let error = call(&service, "refresh", &json!({ "sync_mode": "nope" }))
+        .expect_err("refresh 也要校验 sync_mode 取值");
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn synchronizer_published_snapshot_is_visible_in_the_same_query() {
+    let (service, fake) = synchronized_service();
+    // 同步器发布一代带 `synchronized_fn` 的图:本次查询必须直接看到它。
+    fake.publish_on_sync(crate::service::test_support::generation_fixture(4));
+
+    let result = call(&service, "find_symbol", &json!({ "query": "synchronized" })).unwrap();
+    let parsed = json_of(&result);
+    assert_eq!(parsed["freshness"]["state"], "ready");
+    assert_eq!(
+        parsed["freshness"]["generation"], 2,
+        "同步器发布的是第 2 代"
+    );
+    assert_eq!(parsed["freshness"]["sync_ms"], 7);
+}
+
+#[test]
+fn sync_failure_degrades_freshness_but_keeps_answers_queryable() {
+    let (service, fake) = synchronized_service();
+    fake.set_fail(true);
+
+    let result = call(&service, "find_symbol", &json!({ "query": "run" })).unwrap();
+    let parsed = json_of(&result);
+    assert_eq!(result["isError"], false, "同步失败不能让查询失败");
+    assert!(
+        parsed["hits"]
+            .as_array()
+            .is_some_and(|hits| !hits.is_empty()),
+        "旧图仍要能回答: {parsed}"
+    );
+    assert_eq!(parsed["freshness"]["state"], "stale", "失败不能伪 ready");
+    assert!(
+        parsed["freshness"]["degraded_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("模拟错误")),
+        "{parsed}"
+    );
+
+    // status 也要诚实:同一次调用里的状态同样标 stale。
+    let status = json_of(&call(&service, "status", &json!({})).unwrap());
+    assert_eq!(status["freshness"]["state"], "stale");
+    assert_eq!(status["state"], "ready", "图本身仍是 ready,只是同步降级");
+}
+
+#[test]
+fn snapshot_mode_reads_the_current_generation_without_syncing() {
+    let (service, fake) = synchronized_service();
+    fake.set_fail(true);
+    let result = call(
+        &service,
+        "find_symbol",
+        &json!({ "query": "run", "sync_mode": "snapshot" }),
+    )
+    .unwrap();
+    let parsed = json_of(&result);
+    assert_eq!(fake.hint_count(), 0);
+    // 没有同步 → 没有降级原因;模式如实回显。
+    assert_eq!(parsed["freshness"]["state"], "ready");
+    assert_eq!(parsed["freshness"]["sync_mode"], "snapshot");
+    assert!(
+        parsed["freshness"].get("degraded_reason").is_none(),
+        "没降级就不带 degraded_reason(协议里的可选项)"
+    );
+}
+
+#[test]
+fn freshness_carries_generation_sync_and_mode_fields() {
+    let result = call(&service(), "graph_stats", &json!({})).unwrap();
+    let freshness = &json_of(&result)["freshness"];
+    for key in [
+        "state",
+        "stale_changed",
+        "stale_removed",
+        "generation",
+        "sync_mode",
+        "sync_ms",
+        "parsed_files",
+        "removed_files",
+        "fallback_full_rescan",
+    ] {
+        assert!(
+            freshness.get(key).is_some(),
+            "freshness 缺字段 {key}: {freshness}"
+        );
+    }
+    assert_eq!(freshness["sync_mode"], "auto");
+    assert_eq!(
+        freshness["generation"], 1,
+        "纯静态图从第 1 代开始且不伪造同步"
+    );
+}
+
+#[test]
+fn every_tool_schema_accepts_sync_mode_and_changed_files() {
+    let definitions = definitions();
+    for tool in definitions.as_array().into_iter().flatten() {
+        let name = tool["name"].as_str().unwrap_or_default();
+        let properties = &tool["inputSchema"]["properties"];
+        assert_eq!(
+            properties["sync_mode"]["enum"],
+            json!(["auto", "strict", "snapshot"]),
+            "{name} 应接受 sync_mode"
+        );
+        assert_eq!(
+            properties["changed_files"]["type"], "array",
+            "{name} 应接受 changed_files"
+        );
+        // `check_arguments` 不拒绝这两个参数(包括 refresh)。
+        let args = json!({ "sync_mode": "auto", "changed_files": ["src/lib.rs"] });
+        let accepted = check_arguments(name, &args);
+        assert!(accepted.is_ok(), "{name}: {accepted:?}");
+    }
+}
+
+/// 回归:一次工具调用里的图、清单统计、未解析盲区与 `freshness` 必须同代。
+///
+/// 后台线程持续发布新代,读者只通过 `tools::call` 观察;撕裂实现会在
+/// 「文件数 / 清单时间戳 / dropped 条数 / generation 奇偶」之间露馅。
+#[test]
+fn concurrent_publish_never_tears_a_tool_response() {
+    use crate::service::test_support::generation_fixture;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SMALL: usize = 300;
+    const LARGE: usize = 500;
+
+    let service = Arc::new(GraphService::from_graph(Graph::new(), "/repo"));
+    let small = generation_fixture(SMALL);
+    let large = generation_fixture(LARGE);
+    // 偶数代 = SMALL,奇数代 = LARGE(初始快照是第 1 代,没有图)。
+    service.publish_snapshot(
+        "/repo",
+        Some(Arc::clone(&small.0)),
+        Some(Arc::clone(&small.1)),
+        small.2.clone(),
+        crate::service::SyncTelemetry::default(),
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let writer = {
+        let service = Arc::clone(&service);
+        let stop = Arc::clone(&stop);
+        let writes = Arc::clone(&writes);
+        let small = small.clone();
+        let large = large.clone();
+        std::thread::spawn(move || {
+            let mut use_large = true;
+            while !stop.load(Ordering::Relaxed) {
+                let (graph, manifest, dropped) = if use_large { &large } else { &small };
+                use_large = !use_large;
+                service.publish_snapshot(
+                    "/repo",
+                    Some(Arc::clone(graph)),
+                    Some(Arc::clone(manifest)),
+                    dropped.clone(),
+                    crate::service::SyncTelemetry::default(),
+                );
+                writes.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+    };
+
+    let mut readers = Vec::new();
+    for _ in 0..3 {
+        let service = Arc::clone(&service);
+        readers.push(std::thread::spawn(move || {
+            for _ in 0..120 {
+                // status:文件数(图)、清单时间戳与 generation 必须同代。
+                let status = json_of(&call(&service, "status", &json!({})).unwrap());
+                let files = status["files"].as_u64().unwrap_or_default();
+                let generation = status["freshness"]["generation"]
+                    .as_u64()
+                    .unwrap_or_default();
+                assert_eq!(
+                    status["generated_at_ms"].as_u64().unwrap_or_default(),
+                    files,
+                    "status 跨代撕裂: {status}"
+                );
+                let expected = if generation.is_multiple_of(2) {
+                    SMALL
+                } else {
+                    LARGE
+                };
+                assert_eq!(
+                    files, expected as u64,
+                    "status 的图与 generation 不符: {status}"
+                );
+
+                // symbol_context:dropped 条数(未解析盲区)与 generation 同代。
+                let context = json_of(
+                    &call(
+                        &service,
+                        "symbol_context",
+                        &json!({ "symbol": "src/lib.rs::run" }),
+                    )
+                    .unwrap(),
+                );
+                let generation = context["freshness"]["generation"]
+                    .as_u64()
+                    .unwrap_or_default();
+                let count = context["unresolved_in_file"]["count"]
+                    .as_u64()
+                    .unwrap_or_default();
+                let expected = if generation.is_multiple_of(2) {
+                    SMALL
+                } else {
+                    LARGE
+                };
+                assert_eq!(
+                    count, expected as u64,
+                    "unresolved_in_file 与 generation 不符: gen={generation}"
+                );
+            }
+        }));
+    }
+    for reader in readers {
+        reader.join().expect("读者线程");
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().expect("写者线程");
+    assert!(
+        writes.load(Ordering::Relaxed) > 100,
+        "写者必须真的在查询途中发布过一批新代"
+    );
+}
+
+/// 回归(确定性):`QueryContext` 一旦建立,后续发布不会污染本次调用的任何字段。
+#[test]
+fn query_context_keeps_one_generation_when_a_new_one_is_published() {
+    use crate::service::test_support::generation_fixture;
+
+    let first = generation_fixture(5);
+    let second = generation_fixture(9);
+    let service = GraphService::from_graph(Graph::new(), "/repo");
+    service.publish_snapshot(
+        "/repo",
+        Some(Arc::clone(&first.0)),
+        Some(Arc::clone(&first.1)),
+        first.2.clone(),
+        crate::service::SyncTelemetry::default(),
+    );
+
+    // 屏障后的唯一快照克隆。
+    let qctx = qctx(&service);
+    let generation = qctx.snapshot().generation;
+    let graph_files = graph(&qctx).unwrap().stats().files;
+    let dropped = qctx.unresolved_in_file("src/lib.rs").len();
+    let status_files = qctx.status().index.files;
+
+    // 中途发布一代完全不同的数据(模拟后台同步)。
+    service.publish_snapshot(
+        "/repo",
+        Some(second.0),
+        Some(second.1),
+        second.2,
+        crate::service::SyncTelemetry::default(),
+    );
+    assert_eq!(service.snapshot().generation, generation + 1, "服务已换代");
+
+    // 上下文里的每项数据仍出自旧代。
+    assert_eq!(qctx.snapshot().generation, generation);
+    assert_eq!(graph(&qctx).unwrap().stats().files, graph_files);
+    assert_eq!(qctx.unresolved_in_file("src/lib.rs").len(), dropped);
+    assert_eq!(qctx.status().index.files, status_files);
+    assert_eq!(qctx.status().generation, generation);
+    assert_eq!(qctx.status().last_sync.generation, generation);
+
+    let mut payload = json!({ "hits": [] });
+    attach_envelope(
+        &qctx,
+        &mut payload,
+        EnvelopeContext {
+            zero_callers: false,
+            target_file: Some("src/lib.rs"),
+            target_lang: None,
+        },
+    );
+    assert_eq!(payload["freshness"]["generation"], generation);
+    assert_eq!(payload["unresolved_in_file"], dropped);
+    assert_eq!(
+        payload["freshness"]["state"], "ready",
+        "旧代自己是干净的就算 ready"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// H9 / M7:公共边界(未知工具、路径规范化、参数类型、tools/list 描述)
+// ---------------------------------------------------------------------------
+
+/// M7 回归:未知工具必须在**任何**同步/全扫之前被拒绝。
+#[test]
+fn unknown_tool_is_rejected_before_any_sync_or_scan() {
+    let (service, fake) = synchronized_service();
+    for args in [json!({}), json!({ "sync_mode": "strict" })] {
+        let error = call(&service, "no_such_tool", &args).expect_err("未知工具必须报错");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{error:?}");
+        assert!(error.message.contains("未知工具"), "{error:?}");
+        assert!(
+            error.message.contains("find_symbol"),
+            "要给出可用工具清单: {error:?}"
+        );
+    }
+    assert_eq!(fake.hint_count(), 0, "未知工具绝不能触发读屏障同步");
+    assert_eq!(fake.forces(), 0, "未知工具绝不能触发强制全扫");
+}
+
+/// H9 回归:绝对路径、盘符与 `..` 穿越在 MCP 边界就被拒绝,不透传给宿主同步器。
+#[test]
+fn path_arguments_reject_absolute_drive_and_parent_dir_escapes() {
+    let (service, fake) = synchronized_service();
+    for bad in [
+        "../etc/passwd",
+        "../../etc/passwd",
+        "/etc/passwd",
+        "C:/Windows/System32/config.rs",
+        "c:relative.rs",
+        r"\server\share\a.rs",
+        "src/../../outside.rs",
+        "./../outside.rs",
+        "src/foo/..",
+    ] {
+        let error =
+            call(&service, "impact", &json!({ "targets": [bad] })).expect_err("逃逸路径必须拒绝");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
+
+        let error = call(
+            &service,
+            "find_symbol",
+            &json!({ "query": "run", "changed_files": [bad] }),
+        )
+        .expect_err("changed_files 里的逃逸路径必须拒绝");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
+    }
+    assert_eq!(fake.hint_count(), 0, "非法路径不该触发任何同步");
+}
+
+/// H9 回归:`file:` 规范节点 ID 必须剥离前缀后进 hint(否则含 `:` 会被宿主静默丢弃)。
+#[test]
+fn file_scheme_node_ids_enter_hints_as_relative_paths() {
+    let (service, fake) = synchronized_service();
+    call(
+        &service,
+        "impact",
+        &json!({ "targets": ["file:src/lib.rs"] }),
+    )
+    .expect("impact 可用");
+    call(&service, "callers", &json!({ "symbol": "file:src/lib.rs" })).expect("callers 可用");
+
+    let hints = fake.hints();
+    assert_eq!(hints.len(), 2);
+    assert_eq!(
+        hints[0].target_paths,
+        vec!["src/lib.rs".to_string()],
+        "`file:` 前缀必须剥离后才交给同步器"
+    );
+    assert_eq!(hints[1].target_paths, vec!["src/lib.rs".to_string()]);
+}
+
+/// M7 回归:视图/导出类工具的路径样参数也要参与 L0 核验(只收路径样取值)。
+#[test]
+fn view_and_export_path_arguments_feed_the_barrier() {
+    let (service, fake) = synchronized_service();
+    let _ = call(
+        &service,
+        "architecture",
+        &json!({
+            "src": "crates/a/src/lib.rs",
+            "dst": "crates/b/src/lib.rs",
+            "expanded": ["crates/c"],
+        }),
+    );
+    let _ = call(
+        &service,
+        "entry_flow",
+        &json!({ "expanded": ["src/lib.rs::run"] }),
+    );
+    let _ = call(
+        &service,
+        "export_diagram",
+        &json!({
+            "view": "architecture",
+            "focus": "src/handlers.rs::list",
+            "expand": "crates/a,crates/b",
+        }),
+    );
+
+    let hints = fake.hints();
+    assert_eq!(hints.len(), 3);
+    assert_eq!(
+        hints[0].target_paths,
+        vec![
+            "crates/a/src/lib.rs".to_string(),
+            "crates/b/src/lib.rs".to_string(),
+            "crates/c".to_string()
+        ],
+        "architecture.src/dst/expanded 都要收"
+    );
+    assert_eq!(
+        hints[1].target_paths,
+        vec!["src/lib.rs".to_string()],
+        "entry_flow.expanded 里的节点 ID 只留文件部分"
+    );
+    let mut focus_paths = hints[2].target_paths.clone();
+    focus_paths.sort();
+    let mut expected_paths = vec![
+        "crates/a".to_string(),
+        "crates/b".to_string(),
+        "src/handlers.rs".to_string(),
+    ];
+    expected_paths.sort();
+    assert_eq!(
+        focus_paths, expected_paths,
+        "export_diagram.focus/expand 都要收(hint 是集合,顺序不是契约)"
+    );
+}
+
+/// H9 回归:`refresh` 的 `changed_files` 类型非法必须报 INVALID_ARGUMENT,不能静默成功。
+#[test]
+fn refresh_rejects_malformed_changed_files_instead_of_silently_succeeding() {
+    let (service, fake) = synchronized_service();
+    for args in [
+        json!({ "changed_files": 123 }),
+        json!({ "changed_files": true }),
+        json!({ "changed_files": { "path": "src/lib.rs" } }),
+        json!({ "changed_files": ["src/lib.rs", 7] }),
+    ] {
+        let error = call(&service, "refresh", &args).expect_err("非法 changed_files 必须报错");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{args}: {error:?}");
+    }
+    assert_eq!(fake.forces(), 0, "参数非法不该触发强制同步");
+
+    // 合法形态仍然可用:`refresh` 只校验类型,取值不参与核验。
+    let result = call(
+        &service,
+        "refresh",
+        &json!({ "changed_files": "src/lib.rs" }),
+    )
+    .expect("refresh 应当可用");
+    assert_eq!(result["isError"], false);
+    assert_eq!(fake.forces(), 1);
+}
+
+/// M8 回归:`tools/list` 的 `refresh` 描述与实际行为一致,注入参数描述不再声称生效。
+#[test]
+fn tool_list_descriptions_match_the_real_sync_semantics() {
+    let definitions = definitions();
+    let find = |name: &str| -> Value {
+        definitions
+            .as_array()
+            .and_then(|all| all.iter().find(|tool| tool["name"] == name))
+            .cloned()
+            .unwrap_or_else(|| panic!("缺少工具定义: {name}"))
+    };
+    let refresh = find("refresh");
+    let description = refresh["description"].as_str().unwrap_or_default();
+    assert!(
+        !description.contains("从磁盘重新加载"),
+        "refresh 描述不能还是旧的「从磁盘重新加载」: {description}"
+    );
+    assert!(description.contains("强制"), "{description}");
+
+    let sync_mode = refresh["inputSchema"]["properties"]["sync_mode"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        sync_mode.contains("不改变行为"),
+        "refresh 的 sync_mode 只校验取值,描述必须说清: {sync_mode}"
+    );
+    let changed_files = refresh["inputSchema"]["properties"]["changed_files"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        changed_files.contains("只校验类型"),
+        "refresh 的 changed_files 不参与核验,描述必须说清: {changed_files}"
+    );
+
+    // 其它工具仍然是真正的读前屏障语义。
+    let find_symbol = find("find_symbol");
+    let sync_mode = find_symbol["inputSchema"]["properties"]["sync_mode"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(sync_mode.contains("读前同步档位"), "{sync_mode}");
+    let changed_files = find_symbol["inputSchema"]["properties"]["changed_files"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(changed_files.contains("绝对路径"), "{changed_files}");
+}
+
+/// 分发校验清单与 `tools/list` 的声明顺序必须一一对应。
+#[test]
+fn tool_names_match_tool_list_order() {
+    let names: Vec<String> = definitions()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str())
+        .map(str::to_string)
+        .collect();
+    let expected: Vec<String> = TOOL_NAMES.iter().map(|name| name.to_string()).collect();
+    assert_eq!(names, expected);
+}
+
+/// H8 回归(信封层):同步器连发两代却返回**旧代**遥测时,`freshness` 必须严格同代。
+///
+/// 断言三件事:代次等于最终返回的快照代次;`sync_ms`/`parsed_files`/`removed_files`
+/// 与该快照的 `last_sync`(发布时的权威摘要)完全一致;绝不是旧遥测的数值。
+#[test]
+fn freshness_never_mixes_an_older_sync_summary_into_a_newer_generation() {
+    use crate::service::test_support::{
+        DoublePublishSynchronizer, FINAL_TELEMETRY, STALE_TELEMETRY, generation_fixture,
+    };
+
+    let service = Arc::new(service());
+    let synchronizer = Arc::new(DoublePublishSynchronizer::default());
+    synchronizer.attach(&service);
+    synchronizer.script(generation_fixture(4), generation_fixture(5));
+    service.set_synchronizer(synchronizer);
+
+    let parsed = json_of(&call(&service, "status", &json!({})).expect("status 可用"));
+    let snapshot = service.snapshot();
+
+    assert_eq!(
+        parsed["freshness"]["generation"].as_u64(),
+        Some(snapshot.generation),
+        "freshness 代次必须等于返回快照的代次: {parsed}"
+    );
+    assert_eq!(snapshot.generation, 3, "初始 1 代 + 同步器连发两代");
+    assert_eq!(
+        parsed["freshness"]["sync_ms"].as_u64(),
+        Some(snapshot.last_sync.sync_ms),
+        "sync_ms 必须与这一代的权威摘要一致: {parsed}"
+    );
+    assert_eq!(
+        parsed["freshness"]["parsed_files"].as_u64(),
+        Some(snapshot.last_sync.parsed_files as u64)
+    );
+    assert_eq!(
+        parsed["freshness"]["removed_files"].as_u64(),
+        Some(snapshot.last_sync.removed_files as u64)
+    );
+    assert_eq!(
+        parsed["freshness"]["sync_ms"].as_u64(),
+        Some(FINAL_TELEMETRY.2),
+        "必须是最终那一代的摘要,不能是旧代的 {}ms",
+        STALE_TELEMETRY.2
+    );
+    assert_eq!(parsed["freshness"]["parsed_files"], FINAL_TELEMETRY.0);
+    assert_eq!(parsed["freshness"]["removed_files"], FINAL_TELEMETRY.1);
+    // 状态体的 last_sync 与信封同源(不是旧代的)。
+    assert_eq!(
+        parsed["last_sync"]["sync_ms"].as_u64(),
+        Some(FINAL_TELEMETRY.2)
+    );
+    assert_eq!(
+        parsed["last_sync"]["generation"].as_u64(),
+        Some(snapshot.generation)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// R2-H1 / Low:严格路径键 vs 模糊符号/端点键
+// ---------------------------------------------------------------------------
+
+/// 带假同步器的业务流夹具(HTTP 端点标签就是 `/api/orders`)。
+fn synchronized_flow_service() -> (
+    Arc<GraphService>,
+    Arc<crate::service::test_support::FakeSynchronizer>,
+) {
+    let service = Arc::new(flow_service());
+    let fake = Arc::new(crate::service::test_support::FakeSynchronizer::default());
+    fake.attach(&service);
+    service.set_synchronizer(fake.clone());
+    (service, fake)
+}
+
+/// R2-H1 回归:Karta 的 HTTP 端点标签本身以 `/` 开头(`/api/orders`),不是绝对路径。
+///
+/// `find_symbol.query`、`entry_flow.entry`、`callers`/`callees.symbol`、
+/// `trace_path.from`/`to` 都接受"端点标签 / 节点 ID / 符号名 / 路径";把路由当逃逸路径
+/// 拒绝会让这些**正常查询**整体失败(`INVALID_ARGUMENT`),宿主因此以为工具不可用。
+#[test]
+fn http_route_queries_are_not_rejected_as_absolute_paths() {
+    let (service, fake) = synchronized_flow_service();
+
+    // find_symbol:路由标签要能直接命中端点节点。
+    let parsed = json_of(
+        &call(&service, "find_symbol", &json!({ "query": "/api/orders" }))
+            .expect("find_symbol 不能把 HTTP 路由当绝对路径拒绝"),
+    );
+    assert!(
+        parsed["hits"].as_array().is_some_and(|hits| hits
+            .iter()
+            .any(|hit| hit["id"] == "endpoint:http:GET:/api/orders")),
+        "路由应命中端点: {parsed}"
+    );
+
+    // entry_flow:路由本身就能当业务流入口。
+    let parsed = json_of(
+        &call(&service, "entry_flow", &json!({ "entry": "/api/orders" }))
+            .expect("entry_flow 不能把 HTTP 路由当绝对路径拒绝"),
+    );
+    assert_eq!(
+        parsed["entry"]["id"], "endpoint:http:GET:/api/orders",
+        "{parsed}"
+    );
+    assert_eq!(parsed["entry"]["kind"], "api_endpoint", "{parsed}");
+
+    // callers / callees:路由同样能当符号查。
+    let parsed = json_of(
+        &call(&service, "callers", &json!({ "symbol": "/api/orders" }))
+            .expect("callers 不能把 HTTP 路由当绝对路径拒绝"),
+    );
+    assert_eq!(
+        parsed["target"], "endpoint:http:GET:/api/orders",
+        "{parsed}"
+    );
+    let parsed = json_of(
+        &call(&service, "callees", &json!({ "symbol": "/api/orders" }))
+            .expect("callees 不能把 HTTP 路由当绝对路径拒绝"),
+    );
+    assert_eq!(
+        parsed["target"], "endpoint:http:GET:/api/orders",
+        "{parsed}"
+    );
+
+    // trace_path:起点写路由、终点写源码节点都要能走通。
+    let parsed = json_of(
+        &call(
+            &service,
+            "trace_path",
+            &json!({
+                "from": "/api/orders",
+                "to": "crates/api/src/handler.rs::load",
+                "relations": ["handled_by", "calls"],
+            }),
+        )
+        .expect("trace_path 不能把 HTTP 路由当绝对路径拒绝"),
+    );
+    assert!(
+        parsed["paths"]
+            .as_array()
+            .is_some_and(|paths| !paths.is_empty()),
+        "路由 → 处理函数 → 存取函数应有一条路径: {parsed}"
+    );
+
+    // 路由一律不进 hint;只有真正的源码路径(终点)进。
+    let hints = fake.hints();
+    assert_eq!(hints.len(), 5);
+    for (index, hint) in hints.iter().take(4).enumerate() {
+        assert!(
+            hint.target_paths.is_empty(),
+            "第 {index} 次查询的路由取值不是源码路径: {:?}",
+            hint.target_paths
+        );
+    }
+    assert_eq!(
+        hints[4].target_paths,
+        vec!["crates/api/src/handler.rs".to_string()],
+        "终点是源码节点 ID,只留文件部分"
+    );
+    assert!(hints.iter().all(|hint| hint.changed_paths.is_empty()));
+}
+
+/// R2-H1 回归(hint 层):模糊符号/端点键遇到非源码路径形态一律**跳过**;
+/// 同样取值放在严格路径键上仍然是 `INVALID_ARGUMENT`。
+#[test]
+fn fuzzy_symbol_keys_skip_non_path_values_while_strict_keys_still_reject() {
+    let hint = query_sync_hint(&json!({
+        "query": "/api/orders",
+        "symbol": [
+            "/api/orders",
+            r"\\server\share\a.rs",
+            "C:/Windows/a.rs",
+            "c:relative.rs",
+            "../../etc/passwd",
+            "src/../../outside.rs",
+            "run",
+            "src/lib.rs",
+        ],
+        "entry": "/api/orders",
+        "focus": "/api/orders",
+        "from": "/api/orders",
+        "to": "crates/api/src/handler.rs::load",
+    }))
+    .expect("模糊键里的路由/绝对路径只是'不是路径',绝不能中止工具调用");
+    assert_eq!(
+        hint.target_paths,
+        vec![
+            "src/lib.rs".to_string(),
+            "crates/api/src/handler.rs".to_string()
+        ],
+        "只有真正的相对源码路径进 hint:路由/绝对路径/盘符/`..` 跳过,短符号 `run` 也跳过"
+    );
+
+    // 严格路径键:同样的逃逸形态必须报错(不能因为换了键就静默放过)。
+    for args in [
+        json!({ "targets": ["/api/orders"] }),
+        json!({ "scope": "/api" }),
+        json!({ "file": "/etc/passwd" }),
+        json!({ "path": "C:/Windows/a.rs" }),
+        json!({ "src": "../outside.rs" }),
+        json!({ "dst": "./../outside.rs" }),
+        json!({ "expanded": ["src/../../outside.rs"] }),
+        json!({ "expand": r"crates/a,\\server\share" }),
+    ] {
+        let error = query_sync_hint(&args).expect_err("严格路径键必须拒绝逃逸路径");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{args}: {error:?}");
+    }
+
+    // 严格键上的普通相对路径照常进 hint。
+    let hint = query_sync_hint(&json!({
+        "target": "src/lib.rs",
+        "targets": ["src/lib.rs::run", "run"],
+        "scope": "crates/karta-mcp",
+    }))
+    .expect("普通相对路径可用");
+    assert_eq!(
+        hint.target_paths,
+        vec!["crates/karta-mcp".to_string(), "src/lib.rs".to_string()],
+        "相对路径按键顺序去重后进 hint,纯符号名 `run` 不进"
+    );
+}
+
+/// R2-H1 回归:显式 `file:` 前缀在模糊键上仍是**严格**路径声明。
+#[test]
+fn file_scheme_prefix_in_symbol_keys_still_extracts_relative_paths() {
+    let hint = query_sync_hint(&json!({ "symbol": "file:src/lib.rs" }))
+        .expect("`file:` 前缀应被剥成相对路径");
+    assert_eq!(hint.target_paths, vec!["src/lib.rs".to_string()]);
+
+    let service = service();
+    for bad in [
+        "file:/etc/passwd",
+        "file:../../etc/passwd",
+        "file:C:/Windows/a.rs",
+    ] {
+        let error = query_sync_hint(&json!({ "query": bad }))
+            .expect_err("`file:` 前缀下的逃逸路径必须拒绝");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
+
+        // 端到端一致:`callers.symbol` 走公共边界时也必须是硬错误,而不是静默查不到。
+        let error = call(&service, "callers", &json!({ "symbol": bad }))
+            .expect_err("`file:` 前缀下的逃逸路径必须拒绝");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
+    }
+}
+
+/// Low 回归:`changed_files` 含 NUL(`\0`)必须报 `INVALID_ARGUMENT`,不能静默成功。
+#[test]
+fn changed_files_rejects_nul_bytes_instead_of_silently_succeeding() {
+    let (service, fake) = synchronized_service();
+    for changed in [
+        json!(["src/lib.rs\u{0}"]),
+        json!("src/\u{0}.rs"),
+        json!(["src/ok.rs", "src/bad\u{0}.rs"]),
+    ] {
+        let error = call(
+            &service,
+            "find_symbol",
+            &json!({ "query": "run", "changed_files": changed.clone() }),
+        )
+        .expect_err("changed_files 含 NUL 必须报错");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{changed}: {error:?}");
+
+        // `refresh` 只校验类型/形态,同样不能把坏数据当成功。
+        let error = call(
+            &service,
+            "refresh",
+            &json!({ "changed_files": changed.clone() }),
+        )
+        .expect_err("refresh 的 changed_files 含 NUL 也必须报错");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{changed}: {error:?}");
+    }
+    assert_eq!(fake.hint_count(), 0, "坏参数不该触发读屏障同步");
+    assert_eq!(fake.forces(), 0, "坏参数不该触发强制同步");
+
+    let hint = query_sync_hint(&json!({ "changed_files": ["src/lib.rs", "Makefile"] }))
+        .expect("合法 changed_files 仍可用");
+    assert_eq!(
+        hint.changed_paths,
+        vec!["src/lib.rs".to_string(), "Makefile".to_string()],
+        "没有后缀的写入也要原样收下"
+    );
+
+    // 契约文案也要如实:客户端能从 schema 看出 NUL 会被拒绝。
+    let description = definitions()
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == "find_symbol"))
+        .and_then(|tool| tool["inputSchema"]["properties"]["changed_files"]["description"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        description.contains("NUL"),
+        "changed_files 描述应说明含 NUL 的路径会被拒绝: {description}"
     );
 }

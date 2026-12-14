@@ -1,22 +1,32 @@
 //! MCP 工具契约入口与调度。
 //!
 //! 本文件只保留契约层,重实现与单元测试在子目录:
-//! - [`definitions`] —`tools/list` 返回的工具 schema(19 个);
+//! - [`definitions`] —`tools/list` 返回的工具 schema(20 个);
 //! - [`call`] —按工具名分发(分发臂里的裸函数名是契约提取器的 `handled_by` 来源,
 //!   所以必须留在本文件且不能写成 `query::xxx(...)`);
+//! - [`QueryContext`] —一次调用的**同代**上下文(读屏障后克隆的唯一快照);
 //! - [`ToolError`] —工具级错误(以 `isError: true` 返回,不是协议错误);
-//! - 18 个一行委托的薄入口函数(`query::*` / `views::*`);
+//! - 19 个一行委托的薄入口函数(`query::*` / `views::*`,覆盖全部 20 个工具名);
 //! - 共享基础设施:`hints`(空结果口径)、`add_notes`、`graph`、`resolve`、
 //!   `json_text` / `ui_json_text`、参数读取(`required_str` / `optional_usize` /
 //!   `optional_text` / `strict_text_argument` / `argument_tokens` / `split_tokens`)、
-//!   `check_root`、`normalize_path`。
+//!   `check_root`、`normalize_path`、`query_sync_hint`(零 I/O 同步提示:严格路径键
+//!   [`STRICT_PATH_ARG_KEYS`] 拒绝逃逸路径,模糊符号/端点键 [`FUZZY_PATH_ARG_KEYS`]
+//!   只把路径样取值当提示,HTTP 路由等非路径形态直接跳过)。
+//!
+//! 同步语义:除 `refresh` 外,每个工具都在**工具名校验 + 参数校验**之后构造
+//! [`QuerySyncHint`](见 [`query_sync_hint`])并穿过 `GraphService::sync_before_query_with_telemetry`
+//! 读屏障;屏障返回本次请求级的 `(Arc<ServiceSnapshot>, SyncTelemetry)`,两者一起交给
+//! [`QueryContext`]。本次调用的图、清单/过期状态、未解析盲区与同步摘要因此永远同代同源:
+//! 后台中途发布新代、或另一条并发查询失败,都不会污染这条响应。
+//! `refresh` 自己就是同步入口(`refresh_with_telemetry`,纯静态图才回退磁盘重载)。
 //!
 //! 子模块分工:
-//! - `query` —查询/状态类 10 个工具(find_symbol、callers/callees、trace_path、impact、
+//! - `query` —查询/状态类 11 个工具(find_symbol、callers/callees、trace_path、impact、
 //!   symbol_context、code_map、graph_stats、import_cycles、status、refresh);
-//! - `views` —视图/治理/导出类 8 个工具(architecture、entry_flow、domain_model、
-//!   query_contracts、query_tables、query_architecture_check、query_events、export_diagram)
-//!   与只读装配辅助;
+//! - `views` —视图/治理/导出类 9 个工具(architecture、entry_flow、domain_model、
+//!   query_contracts、query_tables、query_domain_files、query_architecture_check、
+//!   query_events、export_diagram)与只读装配辅助;
 //! - `tests` —单元测试(仅 `cfg(test)`)。
 //!
 //! 工具面只暴露"任务级"查询(找符号、谁调用、影响面、仓库地图),不暴露整张图;
@@ -28,14 +38,20 @@ mod views;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use karta_core::{Graph, Node, NodeKind, ResolveError, resolve_target};
+use karta_core::{
+    BusinessFlowView, FlowOptions, Graph, Node, NodeKind, ResolveError, UnresolvedRef,
+    resolve_target,
+};
 use serde_json::{Value, json};
 
 use crate::micro;
 use crate::protocol;
-use crate::service::GraphService;
+use crate::service::{
+    GraphService, QuerySyncHint, ServiceSnapshot, ServiceStatus, SyncMode, SyncTelemetry,
+};
 
 /// 工具级错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,7 +302,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": "refresh",
-            "description": "从磁盘重新加载图文件(重新 index 后调用)。",
+            "description": "强制一次同步:有宿主同步器时做全量对账并发布新快照,纯静态图才从磁盘重载图与清单;返回与 status 同一份状态体并带 freshness,同步失败时旧图仍可查询但标 stale。",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -455,11 +471,24 @@ pub fn definitions() -> Value {
     for tool in definitions.as_array_mut().into_iter().flatten() {
         let name = tool["name"].as_str().unwrap_or_default();
         let ui_tool = micro::UI_TOOLS.contains(&name);
+        // `refresh` 例外:它必然强制同步,注入的同步参数只校验取值/类型,描述必须如实说清。
+        let forced = name == "refresh";
         if let Some(object) = tool.as_object_mut() {
             if ui_tool {
                 object.insert("_meta".into(), micro::definition_meta());
             }
-            // 20 个工具都不写工作区源码:`refresh` 只把磁盘图文件重载进内存,
+            // 20 个工具都接受同一组可选同步提示:`sync_mode` 决定读屏障档位,
+            // `changed_files` 是调用方显式声明的写入集(供同步器精准核验)。
+            // 加在这里而不是逐个 schema 手写,保证清单与 `check_arguments` 永不分叉。
+            if let Some(properties) = object
+                .get_mut("inputSchema")
+                .and_then(|schema| schema.get_mut("properties"))
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("sync_mode".into(), sync_mode_schema(forced));
+                properties.insert("changed_files".into(), changed_files_schema(forced));
+            }
+            // 20 个工具都不写工作区源码:`refresh` 只同步内存索引(静态模式才重载图文件),
             // 所以统一标只读 + 幂等 + 非破坏 + 不开外部世界。
             object.insert(
                 "annotations".into(),
@@ -474,6 +503,65 @@ pub fn definitions() -> Value {
     }
     definitions
 }
+
+/// 所有工具共用的 `sync_mode` 参数 schema。
+///
+/// `forced` = 这个工具的同步档位不生效(`refresh` 必然强制同步),描述必须如实说明,
+/// 不能把"决定读屏障档位"的语义贴到一个只做取值校验的参数上。
+fn sync_mode_schema(forced: bool) -> Value {
+    let description = if forced {
+        "可选:refresh 只校验取值,不改变行为——刷新必然强制一次全量对账。"
+    } else {
+        "可选:读前同步档位。auto(默认)按脏集增量同步;strict 强制全量 stat 对账;snapshot 跳过同步直接读当前代快照(自担陈旧风险)。"
+    };
+    json!({
+        "type": "string",
+        "enum": ["auto", "strict", "snapshot"],
+        "default": "auto",
+        "description": description
+    })
+}
+
+/// 所有工具共用的 `changed_files` 参数 schema。
+fn changed_files_schema(forced: bool) -> Value {
+    let description = if forced {
+        "可选:refresh 只校验类型(非数组/非字符串报 INVALID_ARGUMENT),不参与核验——刷新本身就是全量对账。"
+    } else {
+        "可选:本次刚改过的工作区相对路径。同步器会优先核验这些文件,避免监听延迟造成的陈旧读;绝对路径、`..` 穿越与含 NUL 的路径会被拒绝。"
+    };
+    json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "description": description
+    })
+}
+
+/// 全部工具名(与 [`definitions`] 的声明顺序一一对应)。
+///
+/// `call` 先用它做分发校验:未知工具必须在触发任何同步/全扫**之前**报错。
+/// 新增工具时两处一起改,`tool_names_match_tool_list_order` 测试会盯着不让它们分叉。
+pub const TOOL_NAMES: [&str; 20] = [
+    "find_symbol",
+    "callers",
+    "callees",
+    "trace_path",
+    "impact",
+    "symbol_context",
+    "architecture",
+    "code_map",
+    "graph_stats",
+    "import_cycles",
+    "status",
+    "refresh",
+    "entry_flow",
+    "domain_model",
+    "query_contracts",
+    "query_tables",
+    "query_domain_files",
+    "query_architecture_check",
+    "query_events",
+    "export_diagram",
+];
 
 /// 首轮精简核心面暴露的 10 个高正交工具名。
 pub const CORE_TOOLS: [&str; 10] = [
@@ -562,39 +650,373 @@ pub fn call_response(service: &GraphService, name: &str, args: &Value) -> Value 
     }
 }
 
-/// 查询入口的轻量脏检间隔:每 3 秒最多扫一次 size+mtime,不读源码内容。
-const STALE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+/// 一次工具调用的**同代**上下文:屏障后克隆的唯一快照 + 本次请求级同步遥测。
+///
+/// 图、清单/过期状态、未解析盲区全部从这一个 `Arc<ServiceSnapshot>` 派生,
+/// `freshness` 的同步字段全部来自这一个 `SyncTelemetry`,两者都**只属于本次请求**:
+/// 即使后台在本次调用中途发布了新代、或另一条并发查询失败了,响应仍然整体出自同一代、
+/// 同一份同步摘要(不会跨代撕裂,也不会串用别人的 `sync_ms`/`degraded_reason`)。
+/// 代价是这一代可能"老一点点"——那正好由 `freshness.generation` 如实报出。
+pub(super) struct QueryContext<'a> {
+    service: &'a GraphService,
+    snapshot: Arc<ServiceSnapshot>,
+    telemetry: SyncTelemetry,
+    sync_mode: SyncMode,
+}
+
+impl<'a> QueryContext<'a> {
+    pub(super) fn new(
+        service: &'a GraphService,
+        snapshot: Arc<ServiceSnapshot>,
+        telemetry: SyncTelemetry,
+        sync_mode: SyncMode,
+    ) -> Self {
+        Self {
+            service,
+            snapshot,
+            telemetry,
+            sync_mode,
+        }
+    }
+
+    /// 本次调用的快照(本文件里唯一的图/清单/盲区数据源)。
+    pub(super) fn snapshot(&self) -> &Arc<ServiceSnapshot> {
+        &self.snapshot
+    }
+
+    /// 本次调用的同步摘要(请求级,绝不读全局快照的 `last_sync`)。
+    pub(super) fn telemetry(&self) -> &SyncTelemetry {
+        &self.telemetry
+    }
+
+    /// 本次调用使用的同步档位(写进 `freshness.sync_mode`)。
+    pub(super) fn sync_mode(&self) -> SyncMode {
+        self.sync_mode
+    }
+
+    /// 当前图;未加载时给出可操作错误(同 [`GraphService::graph`] 语义)。
+    pub(super) fn graph(&self) -> karta_core::Result<Arc<Graph>> {
+        self.snapshot.graph()
+    }
+
+    /// 工作区根(展示路径)。
+    pub(super) fn root(&self) -> String {
+        self.snapshot.root.clone()
+    }
+
+    /// 本次调用这一代的索引状态(图、清单统计与过期结论同代,`last_sync` 来自请求遥测)。
+    pub(super) fn status(&self) -> ServiceStatus {
+        self.service.status_of_with(&self.snapshot, &self.telemetry)
+    }
+
+    /// 指定文件内没能连上的引用(同代 `dropped`)。
+    pub(super) fn unresolved_in_file(&self, file: &str) -> Vec<UnresolvedRef> {
+        self.snapshot.unresolved_in_file(file)
+    }
+
+    /// 业务流视图:用本次调用的图与清单构建,不会读到后台刚发布的新代。
+    pub(super) fn business_flow(
+        &self,
+        entry: Option<&str>,
+        options: &FlowOptions,
+        expanded: &BTreeSet<String>,
+    ) -> karta_core::Result<BusinessFlowView> {
+        self.service
+            .business_flow_in(&self.snapshot, entry, options, expanded)
+    }
+}
 
 /// 调度一次工具调用。
+///
+/// 顺序:工具名校验 → 参数校验 → (除 `refresh` 外)构造零 I/O 同步提示并过读屏障 →
+/// 用返回的**同一份**快照与请求级遥测回答。`refresh` 自己就是同步入口,不走读前屏障。
+///
+/// 未知工具名必须在**任何**同步/全扫之前被拒绝:否则一次拼错名字的调用会先触发宿主
+/// `Strict` 全量对账,然后才报"未知工具"。
 pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, ToolError> {
-    // `refresh` 自己会重载图,不用在它前面再扫一遍。
-    if name != "refresh" {
-        service.refresh_stale_if_older_than(STALE_CHECK_INTERVAL);
+    if !TOOL_NAMES.contains(&name) {
+        return Err(ToolError::invalid(format!(
+            "未知工具: {name};可用工具: {}",
+            TOOL_NAMES.join(", ")
+        )));
     }
+    // 再校验参数:非法调用同样不该触发任何同步/扫盘。
     check_arguments(name, args)?;
-    check_root(service, args)?;
+    let refresh = name == "refresh";
+    let hint = if refresh {
+        // `refresh` 必然强制同步:这里只校验取值与类型(含 `changed_files`,不能静默成功),
+        // 不参与增量提示。
+        parse_sync_mode(args)?;
+        changed_files_argument(args)?;
+        QuerySyncHint::default()
+    } else {
+        query_sync_hint(args)?
+    };
+    // 读屏障(有同步器时由宿主批量排空/增量同步并发布新快照)。
+    // 返回值里的遥测只属于本次请求,不再写回全局快照。
+    let (snapshot, telemetry) = if refresh {
+        let snapshot = service.snapshot();
+        let telemetry = SyncTelemetry::untouched(snapshot.generation);
+        (snapshot, telemetry)
+    } else {
+        service.sync_before_query_with_telemetry(&hint)
+    };
+    let qctx = QueryContext::new(service, snapshot, telemetry, hint.mode);
+    check_root(qctx.root().as_str(), args)?;
     match name {
-        "find_symbol" => find_symbol(service, args),
-        "callers" => walk_tool(service, args, WalkDirection::Callers),
-        "callees" => walk_tool(service, args, WalkDirection::Callees),
-        "trace_path" => trace_path_tool(service, args),
-        "impact" => impact_tool(service, args),
-        "symbol_context" => symbol_context_tool(service, args),
-        "architecture" => architecture_tool(service, args),
-        "code_map" => code_map_tool(service, args),
-        "graph_stats" => graph_stats_tool(service),
-        "import_cycles" => import_cycles_tool(service, args),
-        "status" => status_tool(service),
-        "refresh" => refresh_tool(service),
-        "entry_flow" => entry_flow_tool(service, args),
-        "domain_model" => domain_model_tool(service, args),
-        "query_contracts" => query_contracts_tool(service, args),
-        "query_tables" => query_tables_tool(service, args),
-        "query_domain_files" => query_domain_files_tool(service, args),
-        "query_architecture_check" => query_architecture_check_tool(service, args),
-        "query_events" => query_events_tool(service, args),
-        "export_diagram" => export_diagram_tool(service, args),
+        "find_symbol" => find_symbol(&qctx, args),
+        "callers" => walk_tool(&qctx, args, WalkDirection::Callers),
+        "callees" => walk_tool(&qctx, args, WalkDirection::Callees),
+        "trace_path" => trace_path_tool(&qctx, args),
+        "impact" => impact_tool(&qctx, args),
+        "symbol_context" => symbol_context_tool(&qctx, args),
+        "architecture" => architecture_tool(&qctx, args),
+        "code_map" => code_map_tool(&qctx, args),
+        "graph_stats" => graph_stats_tool(&qctx),
+        "import_cycles" => import_cycles_tool(&qctx, args),
+        "status" => status_tool(&qctx),
+        "refresh" => refresh_tool(service, args),
+        "entry_flow" => entry_flow_tool(&qctx, args),
+        "domain_model" => domain_model_tool(&qctx, args),
+        "query_contracts" => query_contracts_tool(&qctx, args),
+        "query_tables" => query_tables_tool(&qctx, args),
+        "query_domain_files" => query_domain_files_tool(&qctx, args),
+        "query_architecture_check" => query_architecture_check_tool(&qctx, args),
+        "query_events" => query_events_tool(&qctx, args),
+        "export_diagram" => export_diagram_tool(&qctx, args),
         _ => Err(ToolError::invalid(format!("未知工具: {name}"))),
+    }
+}
+
+/// **严格路径键**:取值被声明成源码路径,逃逸形态直接 `INVALID_ARGUMENT`。
+///
+/// 覆盖纯路径语义的参数:`impact.target`/`targets`、`architecture.src`/`dst`/`expanded`、
+/// `entry_flow.expanded`、`export_diagram.expand`,以及治理类工具的 `scope`
+/// (`crates/karta-core` 这类顶层分组路径)。`file`/`path` 目前还没有工具暴露,保留在
+/// 这里是为了让将来新增的纯路径参数默认落在严格一侧。
+///
+/// `changed_files` 同样是严格路径键,但它是**显式写入声明**,单独走
+/// [`changed_files_argument`] 进 [`QuerySyncHint::changed_paths`]。
+///
+/// 是否真的当路径交给 [`normalize_path_argument`] + "含 `/` 或已知源码后缀"过滤:
+/// 纯符号名(`run`)与 HTTP 端点 ID(`endpoint:http:GET:/api/x`)都会被挡在门外。
+/// **不**收 HTTP 语义的 `path_prefix`——那是路由前缀,不是源码路径。
+const STRICT_PATH_ARG_KEYS: [&str; 9] = [
+    "file", "path", "scope", "target", "targets", "src", "dst", "expanded", "expand",
+];
+
+/// **模糊符号/端点键**:取值可能是符号名、节点 ID、源码路径,**也可能是 HTTP 路由**。
+///
+/// `find_symbol.query`、`callers`/`callees`/`symbol_context` 的 `symbol`、
+/// `entry_flow.entry`、`export_diagram.focus`、`trace_path.from`/`to` 与
+/// `query_architecture_check.from`/`to` 都接受"路径 / 节点 ID / 符号名 / 端点"。
+///
+/// Karta 的 HTTP 端点标签本身就以 `/` 开头(`/api/orders`),所以这些键**绝不能**当
+/// 路径校验闸门:非源码路径形态的取值(以 `/` 开头、绝对路径、盘符、`..` 穿越)只表示
+/// "这不是源码路径",由 [`normalize_symbol_argument`] 静默跳过,工具调用照常继续。
+/// 只有显式 `file:` 前缀(调用方在声明"这是文件")才回到严格路径校验。
+const FUZZY_PATH_ARG_KEYS: [&str; 6] = ["query", "symbol", "entry", "focus", "from", "to"];
+
+/// 已知源码/清单后缀:只用来判断"这看起来是路径",不是语言白名单。
+const PATH_SUFFIXES: [&str; 28] = [
+    ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".java", ".kt", ".kts",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".sql", ".proto", ".vue",
+    ".toml", ".json", ".yaml", ".yml",
+];
+
+/// 读取 `sync_mode`(严格):未知取值直接报参数错误,不静默回落。
+fn parse_sync_mode(args: &Value) -> Result<SyncMode, ToolError> {
+    match args.get("sync_mode") {
+        None | Some(Value::Null) => Ok(SyncMode::Auto),
+        Some(Value::String(text)) => SyncMode::from_token(text).ok_or_else(|| {
+            ToolError::invalid(format!(
+                "sync_mode 仅支持 auto / strict / snapshot;收到 {text}"
+            ))
+        }),
+        Some(_) => Err(ToolError::invalid("sync_mode 必须是字符串")),
+    }
+}
+
+/// 构造查询前同步提示:**零磁盘 I/O**,只做参数读取与保守的路径规范化。
+///
+/// 三类参数严格分开:
+/// - `target_paths`(严格路径键,见 [`STRICT_PATH_ARG_KEYS`]):安全边界在这里**强制**
+///   ——绝对路径、盘符与 `..` 穿越一律 `INVALID_ARGUMENT`;
+/// - `target_paths`(模糊符号/端点键,见 [`FUZZY_PATH_ARG_KEYS`]):只是"顺带提一下"的
+///   提示,非源码路径形态(HTTP 路由 `/api/orders`、绝对路径、盘符、`..`)直接跳过,
+///   绝不让一次正常查询因为查询词长得像路由而失败;显式 `file:` 前缀仍走严格校验;
+/// - `changed_paths`:`changed_files` 声明的**写入集**,按路径原样收下(不再做后缀过滤,
+///   `Makefile`/`Dockerfile` 这类没有后缀的写入同样要可见),宿主会无条件记脏并强制复核。
+///
+/// 两路 `target_paths` 只收"路径样取值"(含 `/` 或已知源码后缀),符号名与端点 ID 不会
+/// 被当成路径(否则同步器会去 `stat` 一个不存在的文件)。
+pub(super) fn query_sync_hint(args: &Value) -> Result<QuerySyncHint, ToolError> {
+    let mode = parse_sync_mode(args)?;
+    let mut target_paths: Vec<String> = Vec::new();
+    for key in STRICT_PATH_ARG_KEYS {
+        for raw in string_list_argument(args, key)? {
+            if let Some(path) = normalize_path_argument(&raw)? {
+                push_target_path(&mut target_paths, path);
+            }
+        }
+    }
+    for key in FUZZY_PATH_ARG_KEYS {
+        for raw in string_list_argument(args, key)? {
+            if let Some(path) = normalize_symbol_argument(&raw)? {
+                push_target_path(&mut target_paths, path);
+            }
+        }
+    }
+    let mut changed_paths: Vec<String> = Vec::new();
+    for path in changed_files_argument(args)? {
+        push_unique(&mut changed_paths, path);
+    }
+    Ok(QuerySyncHint {
+        target_paths,
+        changed_paths,
+        mode,
+    })
+}
+
+/// 只有"看起来像路径"的取值才进 `target_paths`:含 `/` 或已知源码后缀。
+fn push_target_path(target_paths: &mut Vec<String>, path: String) {
+    if path.contains('/') || PATH_SUFFIXES.iter().any(|suffix| ends_with(&path, suffix)) {
+        push_unique(target_paths, path);
+    }
+}
+
+/// 模糊符号/端点键的取值 → 可选路径形态(**软校验:绝不中止工具调用**)。
+///
+/// - 显式 `file:` 前缀:调用方明确说"这是文件",仍按 [`normalize_path_argument`] 严格
+///   校验(`file:/etc/passwd`、`file:../../etc/passwd` 照样 `INVALID_ARGUMENT`);
+/// - 其它取值:可能就是符号名、节点 ID 或 HTTP 路由标签,非源码路径形态一律 `Ok(None)`
+///   跳过。例如 `entry_flow.entry = "/api/orders"` 是端点标签,不是绝对路径。
+fn normalize_symbol_argument(value: &str) -> Result<Option<String>, ToolError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.strip_prefix("file:") {
+        Some(file) => normalize_path_argument(file),
+        // 非源码路径形态(HTTP 路由、绝对路径、盘符、`..`)只是"不是路径":
+        // `.ok().flatten()` 把拒绝折叠成"这条 hint 不贡献",绝不外传成工具错误。
+        None => Ok(normalize_path_argument(trimmed).ok().flatten()),
+    }
+}
+
+/// `changed_files` 的写入集(严格校验类型并拒绝逃逸路径)。
+///
+/// 非数组/非字符串(如 `changed_files: 123`)必须报 `INVALID_ARGUMENT`,不能静默成功;
+/// 含 NUL(`\0`)的路径同样必须报错:它既不可能落盘,也说明调用方给的是坏数据,
+/// 静默丢弃会让"写完即查"看起来成功、实际没有把写入记脏。
+/// `refresh` 也走这里做类型校验(它忽略取值,但绝不接受坏类型)。
+fn changed_files_argument(args: &Value) -> Result<Vec<String>, ToolError> {
+    let mut paths = Vec::new();
+    for raw in string_list_argument(args, "changed_files")? {
+        if raw.contains('\0') {
+            return Err(ToolError::invalid(
+                "changed_files 里的路径不能包含 NUL(`\\0`)字符",
+            ));
+        }
+        if let Some(path) = normalize_path_argument(&raw)? {
+            push_unique(&mut paths, path);
+        }
+    }
+    Ok(paths)
+}
+
+/// 单值或字符串数组参数;字符串形态兼容逗号分隔,数组元素按原样收(路径里可能有逗号)。
+fn string_list_argument(args: &Value, key: &str) -> Result<Vec<String>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(text)) => Ok(split_tokens(text)),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| ToolError::invalid(format!("{key} 数组元素必须是字符串")))
+            })
+            .collect(),
+        Some(_) => Err(ToolError::invalid(format!(
+            "{key} 必须是字符串或字符串数组"
+        ))),
+    }
+}
+
+/// 参数值 → 工作区相对路径形态;逃逸路径在此**拒绝**(`INVALID_ARGUMENT`)。
+///
+/// 规范化内容:
+/// - 去掉规范文件节点 ID 的 `file:` 前缀(`file:src/lib.rs` → `src/lib.rs`);
+/// - 去掉 `<file>::<symbol>` 的符号尾巴,只留文件部分;
+/// - 统一 `/`、折叠 `./` 与重复分隔符、去尾部 `/`。
+///
+/// 拒绝(工作区边界):绝对路径(`/etc/passwd`、`\\server\share`)、盘符(`C:/...`、
+/// `C:foo`)、任何 `..` 组件(`../../etc/passwd`)。宿主实现的 `GraphSynchronizer`
+/// 是公共嵌入 API,不能指望它在自己内部兜底。
+///
+/// 含 NUL(`\0`)的取值在这里按"不是路径"返回 `Ok(None)`(文件系统里不可能存在);
+/// 唯一的例外是 [`changed_files_argument`]——那是显式写入声明,含 NUL 直接报参数错误。
+fn normalize_path_argument(value: &str) -> Result<Option<String>, ToolError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    // 规范文件节点 ID 不是路径形态:`file:` 之后才是相对文件路径。
+    let trimmed = trimmed.strip_prefix("file:").unwrap_or(trimmed).trim();
+    // 节点 ID 不是路径:只取 `::` 前的文件部分。
+    let file = trimmed
+        .split_once("::")
+        .map_or(trimmed, |(file, _symbol)| file)
+        .trim();
+    let path = file.replace('\\', "/");
+    if path.is_empty() || path.contains('\0') {
+        return Ok(None);
+    }
+    if path.starts_with('/') || is_drive_prefixed(&path) {
+        return Err(ToolError::invalid(format!(
+            "路径必须是工作区相对路径,收到绝对路径: {value}"
+        )));
+    }
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                return Err(ToolError::invalid(format!(
+                    "路径不能包含 `..` 穿越: {value}"
+                )));
+            }
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    // 含 `:` 的段是节点 ID 的一部分(Windows 文件名里不允许 `:`),不是路径样取值。
+    if segments.iter().any(|segment| segment.contains(':')) {
+        return Ok(None);
+    }
+    Ok(Some(segments.join("/")))
+}
+
+/// 盘符形态(`C:` / `c:`)——跨平台一律按绝对路径处理。
+fn is_drive_prefixed(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn ends_with(value: &str, suffix: &str) -> bool {
+    value.len() >= suffix.len()
+        && value
+            .get(value.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn push_unique(paths: &mut Vec<String>, path: String) {
+    if !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
     }
 }
 
@@ -680,36 +1102,42 @@ pub(super) struct EnvelopeContext<'a> {
 
 /// 给工具结果挂上 `freshness` 新鲜度、静态盲区警示与未解析引用计数。
 ///
+/// 所有字段都取自 [`QueryContext`] 的那**一个**快照与**那一份**请求级遥测:
+/// `freshness.generation`、`sync_*`、过期统计与 `unresolved_in_file` 不会因为后台
+/// 中途发布、或另一条并发查询失败而跨代/串扰。
 /// 只追加缺失字段:已有同名字段(例如 `symbol_context` 自己的
 /// `unresolved_in_file{count,sample}`)不会被覆盖;已有 `note`/`notes` 也只在
 /// 后面并入新提示,不替换业务原文。
 pub(super) fn attach_envelope(
-    service: &GraphService,
+    qctx: &QueryContext<'_>,
     result: &mut Value,
     ctx: EnvelopeContext<'_>,
 ) {
-    let status = service.status();
-    let stale = status.index.stale.as_ref();
+    let snapshot = qctx.snapshot();
+    let telemetry = qctx.telemetry();
+    let stale = snapshot.stale.as_ref();
     let stale_changed = stale.map_or(0, |report| report.changed);
     let stale_removed = stale.map_or(0, |report| report.removed);
-    let state = if stale.is_some_and(|report| report.is_stale()) {
-        "stale"
-    } else {
-        match status.index.state {
-            karta_core::IndexState::Ready => "ready",
-            karta_core::IndexState::Missing => "missing",
-            karta_core::IndexState::Failed => "failed",
-        }
-    };
+    // 同步字段只取自**本次请求**的遥测(snapshot 模式是明确的零值),绝不复用上一次查询的摘要。
+    // `degraded_reason` 只在真降级时出现(协议里是可选项):没有降级就不占一个字段。
+    let mut freshness = json!({
+        "state": snapshot.freshness_state_with(telemetry),
+        "stale_changed": stale_changed,
+        "stale_removed": stale_removed,
+        "generation": snapshot.generation,
+        "sync_mode": qctx.sync_mode(),
+        "sync_ms": telemetry.sync_ms,
+        "parsed_files": telemetry.parsed_files,
+        "removed_files": telemetry.removed_files,
+        "fallback_full_rescan": telemetry.fallback_full_rescan,
+    });
+    if let Some(reason) = snapshot.degraded_reason_with(telemetry)
+        && let Some(object) = freshness.as_object_mut()
+    {
+        object.insert("degraded_reason".into(), Value::String(reason.to_string()));
+    }
     if let Some(object) = result.as_object_mut() {
-        object.insert(
-            "freshness".into(),
-            json!({
-                "state": state,
-                "stale_changed": stale_changed,
-                "stale_removed": stale_removed,
-            }),
-        );
+        object.insert("freshness".into(), freshness);
         if ctx.zero_callers {
             object.insert(
                 "blindspot_warning".into(),
@@ -720,7 +1148,7 @@ pub(super) fn attach_envelope(
             );
         }
         if let Some(file) = ctx.target_file.filter(|file| !file.is_empty()) {
-            let unresolved = service.unresolved_in_file(file).len();
+            let unresolved = snapshot.unresolved_in_file(file).len();
             if unresolved > 0 && !object.contains_key("unresolved_in_file") {
                 object.insert("unresolved_in_file".into(), json!(unresolved));
             }
@@ -730,7 +1158,7 @@ pub(super) fn attach_envelope(
     // **目标语言明确**时才相关——否则一条非空查询也会被无关语言的覆盖率缺口污染
     // (本仓有一个 `.sh` 文件,就会往每次调用里塞一句 `shell 0/1`)。
     let coverage_relevant = ctx.zero_callers || ctx.target_lang.is_some();
-    let extra_notes: Vec<String> = hints(service, false, ctx.target_lang)
+    let extra_notes: Vec<String> = hints_from(snapshot, false, ctx.target_lang)
         .into_iter()
         .filter(|note| coverage_relevant || note.contains("索引已过期"))
         .collect();
@@ -740,10 +1168,10 @@ pub(super) fn attach_envelope(
 /// 视图/治理类工具的统一出口:先挂信封再序列化成单行 JSON。
 ///
 /// 视图工具的返回体本来就是整块 `json!({...})`,统一走这里可以保证
-/// 8 个视图工具都带同一份 `freshness`,不会漏掉某条早退分支。
-pub(super) fn json_enveloped(service: &GraphService, mut payload: Value) -> Value {
+/// 9 个视图工具都带同一份 `freshness`,不会漏掉某条早退分支。
+pub(super) fn json_enveloped(qctx: &QueryContext<'_>, mut payload: Value) -> Value {
     attach_envelope(
-        service,
+        qctx,
         &mut payload,
         EnvelopeContext {
             zero_callers: false,
@@ -754,13 +1182,12 @@ pub(super) fn json_enveloped(service: &GraphService, mut payload: Value) -> Valu
     json_text(payload)
 }
 
-/// 目标文件内的未解析/多义引用样本(`detailed` 模式用;只读清单,不读源码)。
-pub(super) fn unresolved_sample(service: &GraphService, file: &str, max: usize) -> Vec<Value> {
+/// 目标文件内的未解析/多义引用样本(`detailed` 模式用;只读同代快照)。
+pub(super) fn unresolved_sample(qctx: &QueryContext<'_>, file: &str, max: usize) -> Vec<Value> {
     if file.is_empty() {
         return Vec::new();
     }
-    service
-        .unresolved_in_file(file)
+    qctx.unresolved_in_file(file)
         .iter()
         .take(max)
         .map(|item| {
@@ -816,7 +1243,7 @@ fn append_notes(result: &mut Value, extra: &[String]) {
 }
 
 // ---------------------------------------------------------------------------
-// 契约入口:18 个薄委托函数。
+// 契约入口:19 个薄委托函数(覆盖 20 个工具名,`callers`/`callees` 共用一个入口)。
 //
 // 契约提取器(`karta-artifacts::mcp`)按「同一文件的 `inputSchema` + 工具名注册表 +
 // 分发臂」的交集识别工具端点,并把 `handled_by` 指到分发臂右侧的裸函数名;
@@ -826,115 +1253,129 @@ fn append_notes(result: &mut Value, extra: &[String]) {
 // ---------------------------------------------------------------------------
 
 /// `find_symbol` 契约入口。
-fn find_symbol(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::find_symbol(service, args)
+fn find_symbol(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::find_symbol(qctx, args)
 }
 
 /// `callers` / `callees` 共用的契约入口。
 fn walk_tool(
-    service: &GraphService,
+    qctx: &QueryContext<'_>,
     args: &Value,
     direction: WalkDirection,
 ) -> Result<Value, ToolError> {
-    query::walk(service, args, direction)
+    query::walk(qctx, args, direction)
 }
 
 /// `trace_path` 契约入口。
-fn trace_path_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::trace_path(service, args)
+fn trace_path_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::trace_path(qctx, args)
 }
 
 /// `impact` 契约入口。
-fn impact_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::impact(service, args)
+fn impact_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::impact(qctx, args)
 }
 
 /// `symbol_context` 契约入口。
-fn symbol_context_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::symbol_context(service, args)
+fn symbol_context_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::symbol_context(qctx, args)
 }
 
 /// `code_map` 契约入口。
-fn code_map_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::code_map(service, args)
+fn code_map_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::code_map(qctx, args)
 }
 
 /// `graph_stats` 契约入口。
-fn graph_stats_tool(service: &GraphService) -> Result<Value, ToolError> {
-    query::graph_stats(service)
+fn graph_stats_tool(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
+    query::graph_stats(qctx)
 }
 
 /// `import_cycles` 契约入口。
-fn import_cycles_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::import_cycles(service, args)
+fn import_cycles_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    query::import_cycles(qctx, args)
 }
 
 /// `status` 契约入口。
-fn status_tool(service: &GraphService) -> Result<Value, ToolError> {
-    query::status(service)
+fn status_tool(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
+    query::status(qctx)
 }
 
 /// `refresh` 契约入口。
-fn refresh_tool(service: &GraphService) -> Result<Value, ToolError> {
-    query::refresh(service)
+///
+/// 唯一不走读前屏障的工具:它本身就是同步入口,所以拿服务本身而**不是**屏障后的快照
+/// ——强制同步之后要读到的就是新发布的那一代。
+fn refresh_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+    query::refresh(service, args)
 }
 
 /// `architecture` 契约入口。
-fn architecture_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::architecture(service, args)
+fn architecture_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::architecture(qctx, args)
 }
 
 /// `entry_flow` 契约入口。
-fn entry_flow_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::entry_flow(service, args)
+fn entry_flow_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::entry_flow(qctx, args)
 }
 
 /// `domain_model` 契约入口。
-fn domain_model_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::domain_model(service, args)
+fn domain_model_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::domain_model(qctx, args)
 }
 
 /// `query_contracts` 契约入口。
-fn query_contracts_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::query_contracts(service, args)
+fn query_contracts_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::query_contracts(qctx, args)
 }
 
 /// `query_tables` 契约入口。
-fn query_tables_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::query_tables(service, args)
+fn query_tables_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::query_tables(qctx, args)
 }
 
 /// `query_domain_files` 契约入口。
-fn query_domain_files_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::query_domain_files(service, args)
+fn query_domain_files_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::query_domain_files(qctx, args)
 }
 
 /// `query_architecture_check` 契约入口。
-fn query_architecture_check_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::query_architecture_check(service, args)
+fn query_architecture_check_tool(
+    qctx: &QueryContext<'_>,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    views::query_architecture_check(qctx, args)
 }
 
 /// `query_events` 契约入口。
-fn query_events_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::query_events(service, args)
+fn query_events_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::query_events(qctx, args)
 }
 
 /// `export_diagram` 契约入口。
-fn export_diagram_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    views::export_diagram(service, args)
+fn export_diagram_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    views::export_diagram(qctx, args)
 }
 
 /// 空结果时附带的口径提示:索引过期 / 相关语言未被抽取。
 ///
 /// 传入 `target_lang` 时只汇报该目标自身的未覆盖语言，避免查已抽取的 TS/Rust 时误报无关的 shell 覆盖率。
 pub(super) fn hints(
-    service: &GraphService,
+    qctx: &QueryContext<'_>,
     file_only: bool,
     target_lang: Option<&str>,
 ) -> Vec<String> {
-    let status = service.status();
+    hints_from(qctx.snapshot(), file_only, target_lang)
+}
+
+/// [`hints`] 的同代版本:只读调用上下文那一个快照的过期统计与覆盖率。
+fn hints_from(
+    snapshot: &ServiceSnapshot,
+    file_only: bool,
+    target_lang: Option<&str>,
+) -> Vec<String> {
     let mut notes = Vec::new();
-    if let Some(stale) = status.index.stale.as_ref()
+    if let Some(stale) = snapshot.stale.as_ref()
         && stale.is_stale()
     {
         notes.push(format!(
@@ -942,10 +1383,12 @@ pub(super) fn hints(
             stale.changed, stale.removed
         ));
     }
-    let uncovered: Vec<String> = status
-        .index
-        .coverage
-        .iter()
+    let uncovered: Vec<String> = snapshot
+        .manifest
+        .as_deref()
+        .map(|manifest| &manifest.coverage)
+        .into_iter()
+        .flatten()
         .filter(|(language, coverage)| {
             coverage.extracted < coverage.files
                 && target_lang.is_none_or(|expected| expected == language.as_str())
@@ -972,8 +1415,8 @@ pub(super) fn hints(
 ///
 /// 语言覆盖率缺口只对"空结果/目标语言明确"有意义,否则每次非空查询都会被
 /// 无关语言的 `shell 0/1` 污染(见 [`attach_envelope`])。
-pub(super) fn stale_hints(service: &GraphService) -> Vec<String> {
-    hints(service, false, None)
+pub(super) fn stale_hints(qctx: &QueryContext<'_>) -> Vec<String> {
+    hints(qctx, false, None)
         .into_iter()
         .filter(|note| note.contains("索引已过期"))
         .collect()
@@ -1052,8 +1495,8 @@ pub(super) fn strict_text_argument(args: &Value, key: &str) -> Result<Option<Str
     }
 }
 
-pub(super) fn graph(service: &GraphService) -> Result<Arc<Graph>, ToolError> {
-    service.graph().map_err(|error| match &error {
+pub(super) fn graph(qctx: &QueryContext<'_>) -> Result<Arc<Graph>, ToolError> {
+    qctx.graph().map_err(|error| match &error {
         // 未建索引是常态入口(agent 第一次调用还没 index),要可恢复而不是内部错误。
         karta_core::KartaError::NotFound(_) => ToolError::graph_missing(error.to_string()),
         _ => ToolError::internal(&error),
@@ -1123,15 +1566,14 @@ pub(super) fn optional_usize(args: &Value, key: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-fn check_root(service: &GraphService, args: &Value) -> Result<(), ToolError> {
+fn check_root(expected: &str, args: &Value) -> Result<(), ToolError> {
     let Some(root) = args.get("root").and_then(Value::as_str) else {
         return Ok(());
     };
-    let expected = service.root();
     if expected.is_empty() {
         return Ok(());
     }
-    if normalize_path(root) != normalize_path(&expected) {
+    if normalize_path(root) != normalize_path(expected) {
         return Err(ToolError::invalid(format!(
             "本 server 只服务 {expected};收到 root={root}。多 workspace 在 P2 支持。"
         )));

@@ -14,3 +14,5 @@
 
 # 只在本机使用,不入库
 AGENTS.md
+review.md
+docs/reviews/

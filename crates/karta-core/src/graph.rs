@@ -529,8 +529,14 @@ impl Graph {
         self.nodes.insert(node.id.clone(), node);
     }
 
-    /// 加边;完全相同的边只保留一条。
+    /// 加边；完全相同的边只保留一条。
+    ///
+    /// [`Graph::seal`] 之后去重集被回收：在非空边表上再次加边会先按现有边重建去重集，
+    /// 保证「封存后再加边」仍不会静默接受重复边，邻接索引也不受影响。
     pub fn add_edge(&mut self, edge: Edge) {
+        if !self.edges.is_empty() && self.edge_keys.is_empty() {
+            self.edge_keys = self.edges.iter().cloned().collect();
+        }
         if !self.edge_keys.insert(edge.clone()) {
             return;
         }
@@ -538,6 +544,20 @@ impl Graph {
         self.out.entry(edge.src.clone()).or_default().push(index);
         self.inn.entry(edge.dst.clone()).or_default().push(index);
         self.edges.push(edge);
+    }
+
+    /// 建图与链接完成后回收去重集，释放与边数等量的内存。
+    ///
+    /// 去重集只服务 `add_edge` 去重；封存后图仍可查询、导出、克隆。若之后还要加边，
+    /// [`Graph::add_edge`] 会按现有边惰性重建去重集，语义与未封存时一致。
+    pub fn seal(&mut self) {
+        self.edge_keys.clear();
+        self.edge_keys.shrink_to_fit();
+    }
+
+    /// 去重集是否已被 [`Graph::seal`] 回收（有边但去重集为空）。
+    pub fn is_sealed(&self) -> bool {
+        !self.edges.is_empty() && self.edge_keys.is_empty()
     }
 
     /// 批量保留满足条件的边，并重建去重键与正反邻接索引。
@@ -910,5 +930,75 @@ mod tests {
         assert_eq!(symbol.visibility_heuristic(), "restricted");
         symbol.label = "main".into();
         assert!(symbol.is_entry_point_heuristic());
+    }
+
+    #[test]
+    fn seal_reclaims_dedup_set_and_add_edge_rebuilds_it() {
+        let mut graph = Graph::new();
+        for id in ["a", "b", "c"] {
+            graph.add_node(node(id, NodeKind::Function));
+        }
+        let edge = |dst: &str| Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "a".into(),
+            dst: dst.into(),
+            relation: Relation::Calls,
+            confidence: Confidence::Extracted,
+            file: Some("src/lib.rs".into()),
+            line: 3,
+        };
+        graph.add_edge(edge("b"));
+        graph.add_edge(edge("b"));
+        assert_eq!(graph.edge_count(), 1, "未封存时按完整字段去重");
+        assert!(!graph.is_sealed());
+
+        graph.seal();
+        assert!(graph.is_sealed(), "封存后去重集必须为空");
+        assert_eq!(graph.edge_count(), 1, "封存不改边表");
+
+        // 封存后重复边仍被拒绝:惰性重建去重集,邻接不乱。
+        graph.add_edge(edge("b"));
+        assert_eq!(graph.edge_count(), 1);
+        assert_eq!(graph.out_edges("a").count(), 1);
+        assert_eq!(graph.in_edges("b").count(), 1);
+
+        // 新边正常加入,正反邻接都要指向它。
+        graph.add_edge(edge("c"));
+        assert_eq!(graph.edge_count(), 2);
+        assert_eq!(graph.out_edges("a").count(), 2);
+        assert_eq!(graph.in_edges("c").count(), 1);
+        assert!(graph.validate().is_empty());
+
+        // 幂等:再次封存不改边表;空图封存不越界。
+        graph.seal();
+        assert_eq!(graph.edge_count(), 2);
+        let mut empty = Graph::new();
+        empty.seal();
+        assert!(!empty.is_sealed(), "空图没有可回收的去重集");
+        assert_eq!(empty.edge_count(), 0);
+    }
+
+    #[test]
+    fn seal_keeps_queries_and_export_stable() {
+        let mut graph = Graph::new();
+        graph.add_node(node("a", NodeKind::Function));
+        graph.add_node(node("b", NodeKind::Struct));
+        graph.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "a".into(),
+            dst: "b".into(),
+            relation: Relation::References,
+            confidence: Confidence::Inferred,
+            file: None,
+            line: 0,
+        });
+        let before = graph.stats();
+        graph.seal();
+        assert_eq!(graph.stats(), before);
+        assert_eq!(graph.degree("a"), 1);
+        assert_eq!(graph.in_edges("b").count(), 1);
+        assert_eq!(graph.edges().len(), 1);
     }
 }

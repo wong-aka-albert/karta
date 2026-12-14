@@ -34,6 +34,8 @@ mod ordered;
 pub mod pipeline;
 pub mod query;
 pub mod route;
+#[cfg(feature = "fs")]
+pub mod session;
 pub mod store;
 pub mod view;
 
@@ -91,15 +93,19 @@ pub use icfg::{
 };
 #[cfg(feature = "fs")]
 pub use index::{
-    CancelToken, IndexCache, IndexOptions, IndexResult, ManifestProvider, ScanOutcome, build_index,
-    build_index_cached, build_index_cached_with_artifacts,
-    build_index_cached_with_artifacts_and_manifests, build_index_with_artifacts, detect_stale,
-    scan_files,
+    CancelToken, ConsistentSource, IndexCache, IndexOptions, IndexResult, ManifestProvider,
+    ScanOutcome, build_index, build_index_cached, build_index_cached_with_artifacts,
+    build_index_cached_with_artifacts_and_manifests, build_index_with_artifacts, content_hash,
+    detect_stale, read_source_consistent, scan_files,
 };
-pub use link::{LinkOutcome, LinkStats, Linker, link_into, link_into_detailed};
+pub use link::{
+    FileLinkReport, LinkByFile, LinkOutcome, LinkStats, Linker, canonical_reference_kind,
+    link_detailed_by_file, link_into, link_into_detailed, link_with, link_with_prelinked,
+    linker_build_count, prelink_event_channels,
+};
 pub use manifest::{
     EXTRACTOR_VERSION, FileStamp, IndexManifest, IndexState, IndexStats, IndexStatus,
-    LanguageCoverage, LinkSummary, StaleReport,
+    LanguageCoverage, LinkSummary, RACY_WINDOW_MS, StaleReport,
 };
 pub use pipeline::{
     CallModalityFact, ClientInterceptorFact, DiBinding, EffectKind, EntryKind, ExceptionMapping,
@@ -113,6 +119,11 @@ pub use query::{
     impact_many, import_cycles, resolve_target, search, symbol_context, trace_paths,
 };
 pub use route::{RouteMatch, RouteTrie, Segments};
+#[cfg(feature = "fs")]
+pub use session::{
+    CachedFragment, CochangeInputs, CochangeRefresh, IncrementalSession, SessionFallback,
+    SessionSync, collect_cochange_inputs,
+};
 pub use store::{GraphFile, SCHEMA_VERSION, display_path};
 pub use view::{
     ALLOWLIST_VIOLATION_REASON, ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ARCH_SPEC_FILE,

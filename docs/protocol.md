@@ -69,11 +69,38 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 
 除 `code_map`（纯文本）外，所有成功结果额外带一份诚实度信封：
 
-- `freshness`：`{state:"ready"|"stale"|"missing"|"failed",stale_changed,stale_removed}`；
-  `state` 为 `stale` 表示索引比源码旧，结论要打折扣；
+- `freshness`：`{state:"ready"|"stale"|"missing"|"failed",stale_changed,stale_removed,generation,sync_ms,sync_mode,parsed_files,removed_files,fallback_full_rescan,degraded_reason?}`；
+  `state` 为 `stale` 表示索引比源码旧或本次读屏障同步失败，结论要打折扣；
+  `generation` 是进程内单调递增的不可变快照代际，`sync_ms` 是本次查询实际等待同步的毫秒数，
+  `sync_mode` 回显 `auto/strict/snapshot`；`parsed_files`/`removed_files` 是本次同步重新解析/
+  删除的文件数，`fallback_full_rescan` 表示本次是否执行了全量文件发现或全链装配。摘要严格属于
+  响应最终读到的那个快照代次；若同步期间后台又发布了新代，服务改用该快照自己的权威摘要，
+  绝不把旧代数值改个 generation 混入。`snapshot` 模式返回零值同步摘要。
+  `degraded_reason` 非空时说明降级原因，绝不把旧图伪报为 `ready`；
 - `blindspot_warning`：零调用方时的静态盲区提示——**不构成"可以安全删除"的证明**；
 - `unresolved_in_file`：目标文件里解析不了的引用数（`symbol_context` 用
   `{count,sample}` 形式；`format:"detailed"` 另有 `unresolved_refs` 数组，最多 10 条）。
+
+### 3.3 Sync-on-Read 公共参数
+
+所有工具都接受以下可选参数；它们只控制读取哪一代快照，不改变查询本身的过滤与预算：
+
+| 参数 | 默认 | 语义 |
+|---|---|---|
+| `sync_mode` | `auto` | `auto`：查询前经过事件脏集、热集与平台围栏组成的读屏障；`strict`：强制全量文件发现与元数据对账，再同步；`snapshot`：明确跳过同步，直接读取当前已发布快照 |
+| `changed_files` | `[]` | 调用方刚刚写入的工作区相对路径数组；与监听脏集合并，用于绕过 OS 事件延迟。绝对路径、盘符或含 `..` 的路径会被 MCP 边界拒绝为 `INVALID_ARGUMENT`；`file:` 规范 ID 会正规化为相对路径 |
+
+`changed_files` 是一致性提示，不是过滤器，也不要求调用方先调用 `refresh`。AI Agent 写完文件后可立即在同一轮
+`find_symbol` / `callers` / `impact` 等请求中携带这些路径。正常本地监听下通常无需显式传入；Docker、WSL2、
+网络文件系统与 Windows 大仓冷文件写入场景可用它消除事件信道的残余盲窗。
+
+`file` / `path` / `scope` / `targets` / `changed_files` 等路径样参数都在 MCP 边界统一校验：
+绝对路径、盘符、UNC 与含 `..` 的穿越返回 `INVALID_ARGUMENT`；`file:src/lib.rs` 及
+`src/lib.rs::symbol` 会正规化为 `src/lib.rs`，不会绕过读屏障。
+
+查询在读屏障后只克隆一次不可变 `ServiceSnapshot`，同一响应里的图、清单、未解析盲区与 `freshness.generation`
+必须来自同一代。并发写入由 singleflight 合并；同步失败时上一代快照仍可用于降级查询，但响应必须带
+`freshness.state="stale"` 与 `degraded_reason`。`snapshot` 是调用方显式选择旧快照的逃生口，不代表磁盘已核验。
 
 ## 4. 工具
 
@@ -389,11 +416,23 @@ src — 5 files, 30 symbols
   "link": {"resolved": 296, "ambiguous": 72, "missing": 307, "pruned_edges": 230},
   "stats": {"files": 19, "parsed": 2, "reused": 17, "removed": 0, "failed": 0},
   "graph_path": ".karta/graph.json",
+  "generation": 12,
+  "last_sync": {
+    "generation": 12,
+    "parsed_files": 2,
+    "removed_files": 0,
+    "sync_ms": 7,
+    "fallback_full_rescan": false
+  },
+  "synchronizer": true,
   "warnings": []
 }
 ```
 
 - `state`：`ready` / `missing` / `failed`；
+- `generation` / `last_sync`：本次状态体读到的同一快照代次及最近一次同步摘要；
+  `last_sync` 与图、清单、盲区同代，`sync_mode:"snapshot"` 不会把旧查询的摘要冒充成本次耗时；
+- `synchronizer`：是否注入了读取屏障；`false` 表示纯静态图（`refresh` 只能做磁盘重载）；
 - `coverage`：按语言的抽取覆盖度（`files` / `extracted`）；两者不等的语言表示"有文件
   但没接解析器"，此时空查询结果是**未分析**而不是不存在。没有解析器的语言也会计数
   （按扩展名标 `php`/`csharp`/`ruby`/`sql`/`shell`…，只产文件节点），所以
@@ -408,9 +447,11 @@ src — 5 files, 30 symbols
   跟踪状态再决定），`kept_dirs` 是按证据保留下来的目录，`excluded_files` 是被
   `--exclude`/`.kartaignore` 模式忽略的单个文件数。查询结果偏少时先看这三项：
   它区分"代码里没有"和"根本没扫"；
-- `stale`：`{ "changed": N, "removed": M, "sample": [...] }`——索引之后源码变了多少
-  （只比 size+mtime）。`changed > 0` 时应重跑 `karta index`，或在启动时加
-  `--auto-index` / `--watch <秒>`；
+- `stale`：`{ "changed": N, "removed": M, "sample": [...] }`——索引之后源码变了多少。
+  注入同步器的查询已在入口经过 Sync-on-Read，正常 `ready` 响应不应再携带未吸收的源码变化；
+  `snapshot` 模式或同步失败时仍可通过 `stale`/`degraded_reason` 看见旧快照边界。
+  纯静态图模式才需要重跑 `karta index`，或依赖 `--auto-index`；`mcp` 的原生监听默认开启，
+  `--watch` 仅为旧脚本兼容参数；
 - 图文件缺失时 server 仍可启动，`state=missing`，查询返回 `NOT_FOUND`；
 - 图文件损坏（JSON 坏、悬空边、schema 不兼容）同样启动：`state=failed`，原因在
   `warnings`，查询返回 `[INTERNAL] 图数据非法: ...`（带具体原因，提示重建索引）。
@@ -444,22 +485,26 @@ src — 5 files, 30 symbols
 ### 参数校验
 
 工具调用按 `inputSchema` 严格校验参数名：传了 schema 里没有的键（例如给 `code_map`
-传 `path`）会返回 `[INVALID_ARGUMENT] 未知参数 path；code_map 接受: budget`，
-而不是静默忽略、返回一份没过滤的结果。
+传 `path`）会返回 `[INVALID_ARGUMENT] 未知参数 path；code_map 接受: budget,
+changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结果。
 - `link`：链接阶段计数。`resolved` = 落成 `INFERRED` 的引用数；`ambiguous` = 多义被
   丢弃的引用数（想减少就写完整路径或缩小 root）；`missing` = 目标不在图里的引用数
   （标准库/第三方调用居多，正常）；`pruned_edges` = 候选文件不存在而丢弃的边。
-- `stats`：上次 `karta index` 的增量统计。`parsed` 高说明改得多，`reused` 高
-  说明增量生效；`failed` > 0 表示有文件读取/解析失败（见 `warnings`），这些文件
-  保留了旧分片且没有写入新戳，下次 index 会重试。
+- `stats`：上次构建的增量统计。`parsed` 高说明改得多，`reused` 高说明增量生效；
+  `failed` > 0 表示有文件读取/解析失败（见 `warnings`）。稳定读失败会保留旧分片并把戳标成
+  `racy`；仍在写入且最后字节也解析失败时会丢弃旧分片/旧哈希，避免空分片永久驻留。两者都会通过
+  `failed_paths`/`unstable_paths` 延迟回推，下一次查询/索引重试，不会被伪报成“没有变化”。
 
 ### 4.10 `refresh`
 
-从磁盘重新加载图文件（重新 `karta index` 后调用）。
+宿主注入了 `GraphSynchronizer` 时，强制执行一次全量文件发现与元数据对账，在内存中同步并原子发布新快照；
+它不是旧版本那种只读 `graph.json` 的磁盘 `reload()`。纯静态图嵌入模式没有同步器，才保留磁盘重载行为。
 
-请求：`{ "name": "refresh", "arguments": {} }`
+请求：`{ "name": "refresh", "arguments": { "sync_mode": "strict", "changed_files": ["src/lib.rs"] } }`
 
-响应：同 `status`。
+响应：同 `status`，并携带当前代际的同步摘要。`refresh` 已做全量对账，因此不需要、也不会单独消费
+`changed_files`；普通查询才会把该数组合入热集。`refresh` 即使收到 `sync_mode:"snapshot"` 也不会把强制刷新
+降级成空操作。
 
 ### 4.11 `symbol_context`
 
@@ -1012,7 +1057,17 @@ src — 5 files, 30 symbols
   "reason": "前端不得直接调用核心",
   "allowed_targets": ["bridge"],
   "suggested_bridges": ["bridge"],
-  "freshness": { "state": "ready", "stale_changed": 0, "stale_removed": 0 }
+  "freshness": {
+    "state": "ready",
+    "stale_changed": 0,
+    "stale_removed": 0,
+    "generation": 12,
+    "sync_mode": "auto",
+    "sync_ms": 7,
+    "parsed_files": 1,
+    "removed_files": 0,
+    "fallback_full_rescan": false
+  }
 }
 ```
 

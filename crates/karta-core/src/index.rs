@@ -2,7 +2,8 @@
 //!
 //! 本文件包含:
 //! - [`IndexOptions`] —文件上限、大小上限、语言过滤、忽略规则;
-//! - [`FileStamp`]/[`IndexManifest`] —逐文件戳(size + mtime + 内容戳)与索引清单;
+//! - [`FileStamp`]/[`IndexManifest`] —逐文件戳(size + mtime + 亚毫秒余数 + 内容戳 + 竞态标记)与索引清单;
+//! - [`ConsistentSource`]/[`read_source_consistent`] —读前/读后元数据核验的一致性源码读;
 //! - [`IndexCache`]/[`IndexStats`]/[`IndexResult`] —增量重建的输入、统计与输出;
 //! - [`ScanOutcome`]/[`scan_files`] —遵守 `.gitignore` 的代码文件发现(含制品白名单);
 //! - [`build_index`]/[`build_index_cached`](以及 `*_with_artifacts`)— 发现 →
@@ -20,6 +21,12 @@
 //!
 //! 增量:未变文件的节点/边/未解析引用从上一次的图文件里原样复用,变了才重新解析;
 //! 链接阶段始终全量重跑,避免"新增同名符号让旧边变成多义"这类陈旧结果。
+//!
+//! 新鲜度纪律(对抗 AI 高频连改):粗时钟会让同一滴答内的等字节原地覆写不改变
+//! `(size, mtime)`,所以只比元数据会永久漏检。清单里 `racy` 置位或 `mtime` 距本轮同步
+//! 起点不足 [`crate::manifest::RACY_WINDOW_MS`] 的条目一律读盘比对内容哈希;读盘经
+//! [`read_source_consistent`] 做读前/读后元数据核验,看见写入中的半成品时宁可本轮少符号、
+//! 标 `racy` 等下次收敛,也绝不退回更旧的缓存。
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -42,7 +49,7 @@ use crate::extract::{
 use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Provenance, Relation};
 use crate::hierarchy::{HierarchyModel, ManifestModel};
 use crate::link::link_into_detailed;
-use crate::store::{GraphFile, SCHEMA_VERSION, display_path};
+use crate::store::{GraphFile, SCHEMA_VERSION, display_path, is_transient_io, now_ms};
 
 pub use crate::manifest::{
     EXTRACTOR_VERSION, FileStamp, IndexManifest, IndexState, IndexStats, IndexStatus,
@@ -533,7 +540,8 @@ pub fn build_index_with_artifacts(
 /// - 图文件 `root` 与本次一致;
 /// - 工程清单(`Cargo.toml`/`package.json`/`tsconfig.json`/`go.mod`/`compile_commands.json` 等)
 ///   没有新增、删除或内容变更(允许仅 `mtime` 抖动);
-/// - 单文件 `size`+`mtime` 未变,或 `size` 未变且内容戳一致(mtime 抖动)。
+/// - 单文件戳可信(未标 `racy`、`mtime` 已离开 25 ms 竞态窗)且 `size`+`mtime`+亚毫秒余数未变,
+///   或读盘后内容戳一致(mtime 抖动/回拨)。
 ///
 /// 未变文件的节点/边/未解析引用直接复用;变了或新出现的文件重新解析。**链接阶段
 /// 每次都全量重跑**:新增一个同名符号可能让旧 `INFERRED` 边变成多义,必须重算。
@@ -573,6 +581,8 @@ pub fn build_index_cached_with_artifacts_and_manifests(
     manifest_provider: Option<&dyn ManifestProvider>,
     cache: &IndexCache,
 ) -> Result<IndexResult> {
+    // 本轮同步起点：竞态窗的参照时刻，必须尽量早取（含扫描耗时更保守）。
+    let sync_started_ms = now_ms();
     let root = fs::canonicalize(root).map_err(|error| KartaError::Index {
         path: root.to_path_buf(),
         message: format!("无法解析工作区根: {error}"),
@@ -609,6 +619,7 @@ pub fn build_index_cached_with_artifacts_and_manifests(
         &root,
         &scan.manifests,
         cache.manifest.as_ref().map(|old| &old.manifests),
+        sync_started_ms,
     )?;
     manifest.manifests = manifest_stamps;
     manifest.warnings.extend(manifest_stamp_warnings);
@@ -682,6 +693,7 @@ pub fn build_index_cached_with_artifacts_and_manifests(
         registry,
         artifacts,
         old_stamps,
+        sync_started_ms,
         options,
     );
     if processed.cancelled() {
@@ -724,10 +736,16 @@ pub fn build_index_cached_with_artifacts_and_manifests(
                 stats.parsed += 1;
                 (relative, true)
             }
-            FileOutcome::Failed { relative, warning } => {
+            FileOutcome::Failed {
+                relative,
+                warning,
+                recover,
+            } => {
                 manifest.warnings.push(warning);
                 stats.failed += 1;
-                let recovered = reuse_failed(&relative, old_graph, &mut reused);
+                // 半写文件解析失败时 `recover == false`:宁可这一轮少符号,也不把更旧的
+                // 分片冒充成本轮结果(下次检查会因 `racy`/缺少新戳重新读盘)。
+                let recovered = recover && reuse_failed(&relative, old_graph, &mut reused);
                 if recovered {
                     stats.reused += 1;
                 }
@@ -854,28 +872,7 @@ pub fn build_index_cached_with_artifacts_and_manifests(
     }
 
     // 包导入要按目录找文件:预建一次索引,否则每条导入都扫全图节点(大仓上是平方级)。
-    // 工作区根目录用空串作键(包节点 `dir:.`),只有直接放在根下的文件属于它。
-    let mut directory_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for relative in &files {
-        let mut directory = relative.rsplit_once('/').map(|(dir, _)| dir);
-        while let Some(current) = directory {
-            directory_files
-                .entry(current.to_string())
-                .or_default()
-                .push(format!("file:{relative}"));
-            directory = current.rsplit_once('/').map(|(dir, _)| dir);
-        }
-        if !relative.contains('/') {
-            directory_files
-                .entry(String::new())
-                .or_default()
-                .push(format!("file:{relative}"));
-        }
-    }
-    for candidates in directory_files.values_mut() {
-        candidates.sort();
-        candidates.dedup();
-    }
+    let directory_files = directory_files(&files);
 
     let mut pruned_edges = 0usize;
     if let Some(old_graph) = old_graph {
@@ -1066,6 +1063,9 @@ pub fn build_index_cached_with_artifacts_and_manifests(
     manifest.flow_facts = flow_facts.clone();
     graph.set_flow_index(Some(crate::effects::FlowIndex::build(&graph, flow_facts)));
 
+    // 图已建完并链接封存:回收与边数等量的去重集内存,之后只读查询。
+    graph.seal();
+
     Ok(IndexResult {
         graph,
         manifest,
@@ -1075,15 +1075,24 @@ pub fn build_index_cached_with_artifacts_and_manifests(
 }
 
 /// 模块解析所需的只读索引上下文。
-struct ModuleResolveContext<'a> {
-    provider: &'a dyn ManifestProvider,
-    root: &'a Path,
-    manifests: &'a [PathBuf],
-    source_files: &'a [PathBuf],
+///
+/// `pub(crate)`:`crate::session` 的内存装配与全量构建共用同一份模块解析入口,
+/// 不复制 `resolve_modules` 的去重与 `ExactCompiler` 覆盖规则。
+pub(crate) struct ModuleResolveContext<'a> {
+    /// 宿主注入的清单提供器。
+    pub(crate) provider: &'a dyn ManifestProvider,
+    /// 工作区根(规范化绝对路径)。
+    pub(crate) root: &'a Path,
+    /// 本轮扫描出的工程清单绝对路径。
+    pub(crate) manifests: &'a [PathBuf],
+    /// 本轮参与索引的源码绝对路径。
+    pub(crate) source_files: &'a [PathBuf],
 }
 
 /// 解析原始模块说明符并在符号链接前补上直接文件导入，供后续候选收窄复用。
-fn resolve_module_imports(
+///
+/// `pub(crate)`:内存增量会话复用同一实现(见 [`ModuleResolveContext`])。
+pub(crate) fn resolve_module_imports(
     context: ModuleResolveContext<'_>,
     references: &[UnresolvedRef],
     graph: &mut Graph,
@@ -1154,15 +1163,29 @@ fn resolve_module_imports(
         }
     }
     if !compiler_sites.is_empty() {
-        graph.retain_edges(|edge| {
-            edge.relation != Relation::Imports
-                || edge.provenance == Provenance::ExactCompiler
-                || !compiler_sites
-                    .get(&edge.src)
-                    .is_some_and(|lines| edge.file.is_some() && lines.contains(&edge.line))
-        });
+        suppress_relative_imports_at(graph, &compiler_sites);
     }
     pruned
+}
+
+/// 编译器已给出精确 include 目标时,同一位置的相对候选 `Imports` 边必须让位。
+///
+/// `pub(crate)`:内存增量会话在局部重链里用继承来的 `ExactCompiler` 边重建同一份
+/// `compiler_sites`,再调用这里——保留"精确目标覆盖相对候选"的唯一口径。
+pub(crate) fn suppress_relative_imports_at(
+    graph: &mut Graph,
+    compiler_sites: &BTreeMap<String, BTreeSet<u32>>,
+) {
+    if compiler_sites.is_empty() {
+        return;
+    }
+    graph.retain_edges(|edge| {
+        edge.relation != Relation::Imports
+            || edge.provenance == Provenance::ExactCompiler
+            || !compiler_sites
+                .get(&edge.src)
+                .is_some_and(|lines| edge.file.is_some() && lines.contains(&edge.line))
+    });
 }
 
 /// 工作区根目录的规范目标 token(`karta_artifacts::module_resolver` 的目录型根形态)。
@@ -1194,7 +1217,9 @@ fn safe_module_target(target: &str) -> bool {
 }
 
 /// 将内部包依赖落到可核实的入口文件，并把缺失入口作为非致命警告报告。
-fn apply_manifest_model(
+///
+/// `pub(crate)`:内存增量会话复用同一实现,`ManifestDep` 口径只此一份。
+pub(crate) fn apply_manifest_model(
     graph: &mut Graph,
     model: &ManifestModel,
     manifest_files: &[String],
@@ -1324,12 +1349,17 @@ enum FileOutcome {
         /// 非致命问题(例如制品补充扫描失败);不影响本文件其他分片入图。
         warnings: Vec<String>,
     },
-    /// 读取/解析失败(含 panic 隔离):调用方决定是否回退旧分片。
+    /// 读取/解析失败(含 panic 隔离):调用方按 `recover` 决定是否回退旧分片。
     Failed {
         /// 工作区相对路径。
         relative: String,
         /// 记入清单的警告文本。
         warning: String,
+        /// 是否许可回退旧分片。
+        ///
+        /// 读取期间文件仍在写入（半写）时为 `false`：半成品解析失败**不得**复用更旧的
+        /// 分片，否则会把刚写进去的符号静默藏起来；下一次检查会按 `racy` 重新读盘。
+        recover: bool,
     },
     /// 被取消信号打断。
     Cancelled,
@@ -1361,12 +1391,15 @@ impl ProcessOutcome {
 }
 
 /// 并行/串行地处理所有文件;合并顺序固定为扫描顺序,保证确定性。
+///
+/// `sync_started_ms` 是本轮同步起点,用于判定"新落盘文件的 `mtime` 是否还在竞态窗内"。
 fn process_files(
     paths: &[PathBuf],
     relatives: &[String],
     registry: &ExtractorRegistry,
     artifacts: &ArtifactRegistry,
     old_stamps: Option<&BTreeMap<String, FileStamp>>,
+    sync_started_ms: u64,
     options: &IndexOptions,
 ) -> ProcessOutcome {
     let threads = effective_threads(options.threads, paths.len());
@@ -1376,7 +1409,15 @@ fn process_files(
             .iter()
             .zip(relatives)
             .map(|(path, relative)| {
-                process_file(path, relative, registry, artifacts, old_stamps, cancel)
+                process_file(
+                    path,
+                    relative,
+                    registry,
+                    artifacts,
+                    old_stamps,
+                    sync_started_ms,
+                    cancel,
+                )
             })
             .collect();
         return ProcessOutcome::from_items(items);
@@ -1395,7 +1436,15 @@ fn process_files(
                         .iter()
                         .zip(relative_chunk)
                         .map(|(path, relative)| {
-                            process_file(path, relative, registry, artifacts, old_stamps, cancel)
+                            process_file(
+                                path,
+                                relative,
+                                registry,
+                                artifacts,
+                                old_stamps,
+                                sync_started_ms,
+                                cancel,
+                            )
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1421,41 +1470,46 @@ fn effective_threads(requested: usize, jobs: usize) -> usize {
     requested.clamp(1, jobs.max(1))
 }
 
-/// 处理单个文件:元数据短路 → 内容戳 → (制品抽取 | AST 抽取 + 制品补充)→ 结果。
+/// 处理单个文件:元数据短路 → 一致性读 → 内容戳 → (制品抽取 | AST 抽取 + 制品补充)→ 结果。
+///
+/// 增量判定纪律：
+/// - 只有「旧戳不带 `racy`、`mtime` 已离开 25 ms 竞态窗、`(size, mtime, 亚毫秒余数)` 完全
+///   一致且已有 LOC」才允许不读盘直接复用；
+/// - 其余情况一律经 [`read_source_consistent`] 读盘比对内容哈希，避免同滴答等字节覆写漏检；
+/// - 新戳的 `racy` 由「本轮读得稳不稳」+「`mtime` 是否仍在竞态窗」共同决定。
 fn process_file(
     path: &Path,
     relative: &str,
     registry: &ExtractorRegistry,
     artifacts: &ArtifactRegistry,
     old_stamps: Option<&BTreeMap<String, FileStamp>>,
+    sync_started_ms: u64,
     cancel: Option<&CancelToken>,
 ) -> FileOutcome {
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return FileOutcome::Cancelled;
     }
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let meta = match metadata_consistent(path) {
+        Ok(meta) => meta,
         Err(error) => {
             return FileOutcome::Failed {
                 relative: relative.to_string(),
                 warning: format!("{relative}: 无法读取元数据: {error}"),
+                recover: true,
             };
         }
     };
-    let size = metadata.len();
-    let mtime_ms = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
     let previous = old_stamps.and_then(|stamps| stamps.get(relative));
 
-    // 元数据没变且已有 LOC:连文件都不读,直接用旧分片。旧清单缺 LOC 时读一次补齐。
+    // 元数据没变、旧戳可信(不在竞态窗、未标 racy)且已有 LOC:连文件都不读,直接用旧分片。
+    // 旧清单缺 LOC 时读一次补齐;racy 条目必须读盘复核后才可能洗掉标记。
+    //
+    // `lines == 0` 只有在 0 字节文件上成立(如 Python 的 `__init__.py`):它们没有符号,
+    // 不该为了确认"还是空的"每次读盘。用 `size == 0` 兜住这个等价类。
     if let Some(previous) = previous
-        && previous.size == size
-        && previous.mtime_ms == mtime_ms
-        && previous.lines > 0
+        && !previous.needs_content_check(sync_started_ms)
+        && previous.matches_metadata(meta.size, meta.mtime_ms, meta.mtime_subms_ns)
+        && (previous.lines > 0 || previous.size == 0)
     {
         return FileOutcome::Reused {
             relative: relative.to_string(),
@@ -1463,42 +1517,44 @@ fn process_file(
         };
     }
 
-    let (source, lossy) = match read_source(path) {
-        Ok(source) => source,
+    let read = match read_source_consistent(path) {
+        Ok(read) => read,
         Err(error) => {
             return FileOutcome::Failed {
                 relative: relative.to_string(),
                 warning: format!("{relative}: 读取失败: {error}"),
+                // 完全读不到时保留旧分片,比把已有符号丢光更接近真相。
+                recover: true,
             };
         }
     };
-    // LOC 必须与内容戳来自同一次 read_source，避免为算行数二次读盘。
+    // 读不稳说明看见的是写入中的半成品:本轮绝不允许回退更旧的分片。
+    let stable = read.stable;
+    let (source, lossy) = read.decode();
+    // LOC 必须与内容戳来自同一次读取,避免为算行数二次读盘。
     let lines = u32::try_from(source.lines().count()).unwrap_or(u32::MAX);
     let hash = content_hash(source.as_bytes());
+    let stamp = FileStamp {
+        size: read.size,
+        mtime_ms: read.mtime_ms,
+        mtime_subms_ns: read.mtime_subms_ns,
+        hash: hash.clone(),
+        lines,
+        racy: FileStamp::racy_flag(read.mtime_ms, sync_started_ms, stable),
+    };
 
     // 内容没变(mtime 抖动/回拨):跳过解析,只更新戳；行数沿用本次读取的结果。
+    // 走到这里说明已经读盘并比对过哈希,旧的 racy 标记可以被这份新戳安全接管。
     if let Some(previous) = previous
         && !previous.hash.is_empty()
-        && previous.size == size
         && previous.hash == hash
     {
         return FileOutcome::Reused {
             relative: relative.to_string(),
-            stamp: FileStamp {
-                size,
-                mtime_ms,
-                hash,
-                lines,
-            },
+            stamp,
         };
     }
 
-    let stamp = FileStamp {
-        size,
-        mtime_ms,
-        hash,
-        lines,
-    };
     let Some(language) = Language::from_path(relative) else {
         // 独立的非 AST 制品文件(.sql/.proto/.prisma/OpenAPI JSON):
         // 由认领它的制品解析器直接产出分片,同样走 FileStamp 增量复用。
@@ -1506,7 +1562,7 @@ fn process_file(
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return FileOutcome::Cancelled;
             }
-            return run_artifact_extractor(extractor, relative, &source, stamp, lossy);
+            return run_artifact_extractor(extractor, relative, &source, stamp, lossy, stable);
         }
         return FileOutcome::Unparsed {
             relative: relative.to_string(),
@@ -1545,22 +1601,39 @@ fn process_file(
         }
         Ok(Err(error)) => FileOutcome::Failed {
             relative: relative.to_string(),
-            warning: format!("{relative}: 解析失败: {error}"),
+            warning: format!("{relative}: 解析失败: {error}{}", half_written_note(stable)),
+            recover: stable,
         },
         Err(_) => FileOutcome::Failed {
             relative: relative.to_string(),
-            warning: format!("{relative}: 解析器 panic,已隔离"),
+            warning: format!(
+                "{relative}: 解析器 panic,已隔离{}",
+                half_written_note(stable)
+            ),
+            recover: stable,
         },
     }
 }
 
-/// 跑一个独立制品文件的抽取;失败或 panic 都只影响这个文件(回退旧分片)。
+/// 半写场景的警告后缀：明确告诉调用方本轮没有回退旧分片。
+///
+/// `pub(crate)`：内存增量会话的半写路径用同一句措辞（警告文本只有一份口径）。
+pub(crate) fn half_written_note(stable: bool) -> &'static str {
+    if stable {
+        ""
+    } else {
+        "（读取期间文件仍在写入,本轮不回退旧分片,下次检查会重新读盘）"
+    }
+}
+
+/// 跑一个独立制品文件的抽取;失败或 panic 都只影响这个文件(稳定读时回退旧分片)。
 fn run_artifact_extractor(
     extractor: &dyn ArtifactExtractor,
     relative: &str,
     source: &str,
     stamp: FileStamp,
     lossy: bool,
+    stable: bool,
 ) -> FileOutcome {
     let name = extractor.name();
     let outcome = panic::catch_unwind(panic::AssertUnwindSafe(|| {
@@ -1576,11 +1649,19 @@ fn run_artifact_extractor(
         },
         Ok(Err(error)) => FileOutcome::Failed {
             relative: relative.to_string(),
-            warning: format!("{relative}: 制品解析失败({name}): {error}"),
+            warning: format!(
+                "{relative}: 制品解析失败({name}): {error}{}",
+                half_written_note(stable)
+            ),
+            recover: stable,
         },
         Err(_) => FileOutcome::Failed {
             relative: relative.to_string(),
-            warning: format!("{relative}: 制品解析器 {name} panic,已隔离"),
+            warning: format!(
+                "{relative}: 制品解析器 {name} panic,已隔离{}",
+                half_written_note(stable)
+            ),
+            recover: stable,
         },
     }
 }
@@ -1630,6 +1711,35 @@ fn reuse_failed(
     has_nodes
 }
 
+/// 目录 → 该目录(含更深层)下所有文件节点 ID;工作区根用空串作键。
+///
+/// 工作区根目录用空串作键(包节点 `dir:.`),只有直接放在根下的文件属于它。
+/// `pub(crate)`:全量构建与内存增量会话共用同一份包目录索引。
+pub(crate) fn directory_files(files: &[String]) -> BTreeMap<String, Vec<String>> {
+    let mut directory_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for relative in files {
+        let mut directory = relative.rsplit_once('/').map(|(dir, _)| dir);
+        while let Some(current) = directory {
+            directory_files
+                .entry(current.to_string())
+                .or_default()
+                .push(format!("file:{relative}"));
+            directory = current.rsplit_once('/').map(|(dir, _)| dir);
+        }
+        if !relative.contains('/') {
+            directory_files
+                .entry(String::new())
+                .or_default()
+                .push(format!("file:{relative}"));
+        }
+    }
+    for candidates in directory_files.values_mut() {
+        candidates.sort();
+        candidates.dedup();
+    }
+    directory_files
+}
+
 /// 加入一条边;端点是目录(`file:dir/`)时改指**包节点**。
 ///
 /// Java 的 `import a.b.C` 与 Go 的 `import "mod/pkg"` 天然是**包/目录**级的,解析器
@@ -1642,7 +1752,9 @@ fn reuse_failed(
 ///
 /// 工作区根包没有前缀可写,解析器用规范 token `./`([`ROOT_DIRECTORY_TARGET`])表示,这里
 /// 归一成稳定包节点 `dir:.`(label `.`、file `./`),目录键是空串。
-fn add_edge_or_prune(
+///
+/// `pub(crate)`:内存增量会话的装配与局部重链复用同一实现(包节点与 `contains` 边只此一份)。
+pub(crate) fn add_edge_or_prune(
     graph: &mut Graph,
     edge: Edge,
     directory_files: &BTreeMap<String, Vec<String>>,
@@ -1711,15 +1823,235 @@ fn add_edge_or_prune(
     0
 }
 
-/// 读源码:UTF-8 优先,非法编码按替换字符解码后继续解析。
+/// 一致性读的总尝试次数（首次 + 3 次退避重试）。
+const READ_ATTEMPTS: usize = 4;
+
+/// 一致性读的退避序列（毫秒）。
 ///
-/// 真实仓库里存在 GBK/latin-1 编码的文件(中文注释尤其常见)。为了几个字节就整文件
-/// 跳过,会让"查询没结果"变成假否定;解码后至少能拿到符号与调用边,行号不受影响。
-fn read_source(path: &Path) -> std::io::Result<(String, bool)> {
-    let bytes = fs::read(path)?;
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok((text, false)),
-        Err(error) => Ok((String::from_utf8_lossy(error.as_bytes()).into_owned(), true)),
+/// Windows 上并发读写/杀毒扫描会短暂锁文件（`ERROR_ACCESS_DENIED`/共享冲突/锁冲突），
+/// 而"读前读后元数据不一致"说明还在写；两者共用同一份退避预算，最多 3 次重试。
+const READ_BACKOFF_MS: [u64; 3] = [5, 15, 35];
+
+/// 一次"读前/读后元数据核验"读操作的结果。
+///
+/// 语义：
+/// - `stable == true`：读前与读后的 `(len, mtime)` 完全一致，`bytes` 就是磁盘上那一版
+///   完整内容；
+/// - 文件在被高频改写时可能始终不稳，此时返回**最后一次读到的字节**并置
+///   `stable == false, racy == true`：上层按最新内容（哪怕半成品）建索引，绝不退回更旧的
+///   缓存，下一次检查凭 `racy` 强制复核并收敛。
+///
+/// `size` 是 `bytes` 的实际长度，内容哈希就是对这些字节算的（不一定等于复核时磁盘长度）。
+#[derive(Debug, Clone)]
+pub struct ConsistentSource {
+    /// 最后一次读到的原始字节。
+    pub bytes: Vec<u8>,
+    /// 实际读到的字节数（内容戳的输入）。
+    pub size: u64,
+    /// 读后元数据里的 `mtime`（毫秒截断）。
+    pub mtime_ms: u64,
+    /// 读后元数据里 `mtime` 的毫秒以下纳秒余数（0..999_999）。
+    pub mtime_subms_ns: u32,
+    /// 读前/读后元数据一致：没有观测到读取期间的写入。
+    pub stable: bool,
+    /// 需要下次强制内容哈希复核：读取不稳，或落点仍在粗时钟竞态窗内。
+    pub racy: bool,
+    /// 实际尝试次数（首次即成功为 1）。
+    pub attempts: u32,
+}
+
+impl ConsistentSource {
+    /// 按 UTF-8 解码源码。
+    ///
+    /// 返回 `(文本, 是否有损)`：非法编码（GBK/latin-1 等）按替换字符解码后继续解析。
+    /// 为了几个字节就整文件跳过会让"查询没结果"变成假否定，行号也不受影响。
+    pub fn decode(&self) -> (String, bool) {
+        match std::str::from_utf8(&self.bytes) {
+            Ok(text) => (text.to_string(), false),
+            Err(_) => (String::from_utf8_lossy(&self.bytes).into_owned(), true),
+        }
+    }
+}
+
+/// 元数据里的 `(len, mtime)` 三元组：读前/读后核验与存戳共用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MetaStamp {
+    /// 字节数。
+    size: u64,
+    /// `mtime` 毫秒截断。
+    mtime_ms: u64,
+    /// `mtime` 毫秒以下的纳秒余数。
+    mtime_subms_ns: u32,
+}
+
+/// 取元数据里的 `(size, mtime_ms, mtime_subms_ns)`。
+fn meta_stamp(metadata: &fs::Metadata) -> MetaStamp {
+    let (mtime_ms, mtime_subms_ns) = mtime_parts(metadata);
+    MetaStamp {
+        size: metadata.len(),
+        mtime_ms,
+        mtime_subms_ns,
+    }
+}
+
+/// 拆出毫秒截断的 `mtime` 与亚毫秒余数；缺失或早于纪元一律 0。
+fn mtime_parts(metadata: &fs::Metadata) -> (u64, u32) {
+    let Ok(modified) = metadata.modified() else {
+        return (0, 0);
+    };
+    let Ok(duration) = modified.duration_since(UNIX_EPOCH) else {
+        return (0, 0);
+    };
+    (
+        duration.as_millis() as u64,
+        duration.subsec_nanos() % 1_000_000,
+    )
+}
+
+/// 读元数据，瞬态锁错误按 [`READ_BACKOFF_MS`] 重试。
+fn metadata_consistent(path: &Path) -> std::io::Result<MetaStamp> {
+    let mut attempt = 0usize;
+    loop {
+        match fs::metadata(path) {
+            Ok(metadata) => return Ok(meta_stamp(&metadata)),
+            Err(error) => {
+                if !is_transient_io(&error) || attempt >= READ_BACKOFF_MS.len() {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(READ_BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+        }
+    }
+}
+
+/// 组装一致性读结果。
+fn consistent_source(
+    bytes: Vec<u8>,
+    after: MetaStamp,
+    reference_ms: u64,
+    stable: bool,
+    attempts: u32,
+) -> ConsistentSource {
+    ConsistentSource {
+        size: bytes.len() as u64,
+        mtime_ms: after.mtime_ms,
+        mtime_subms_ns: after.mtime_subms_ns,
+        // 读不稳必须强制下次复核；仍留在竞态窗内同理。
+        racy: FileStamp::racy_flag(after.mtime_ms, reference_ms, stable),
+        stable,
+        bytes,
+        attempts,
+    }
+}
+
+/// 重试用尽时：有字节就交出最后一次读到的快照（标不稳），否则返回最后的错误。
+fn finish_unstable(
+    last: Option<(Vec<u8>, MetaStamp)>,
+    error: std::io::Error,
+    reference_ms: u64,
+    attempts: u32,
+) -> std::io::Result<ConsistentSource> {
+    match last {
+        Some((bytes, after)) => Ok(consistent_source(
+            bytes,
+            after,
+            reference_ms,
+            false,
+            attempts,
+        )),
+        None => Err(error),
+    }
+}
+
+/// 读源码并做读前/读后元数据核验，替换裸 `fs::read`。
+///
+/// 1. 读前 `metadata` 记录 `(len, mtime)`；
+/// 2. `fs::read` 取字节；Windows 上 `5`/`32`/`33`（拒绝访问/共享冲突/锁冲突）这类瞬态
+///    锁错误按 5/15/35 ms 退避重试，最多 3 次；
+/// 3. 读后立刻再 `metadata` 核对；不一致说明仍在写入，重读（共用同一份退避预算）；
+/// 4. 预算用尽仍活跃写入时，返回**最后一次**读到的字节并标 `stable = false`、
+///    `racy = true`——绝不退回更旧的缓存，交给 `racy` 守卫在下次检查收敛。
+///
+/// `NotFound` 是**确定性**结论（文件已被删除/改名），不是"读取不稳"：即便手里有一份
+/// 早先读到的字节，也必须把错误交出去，不能把已消失文件的旧内容当成当前快照。
+pub fn read_source_consistent(path: &Path) -> std::io::Result<ConsistentSource> {
+    // 参照时刻取"开始读"这一刻：比读完再取更保守（窗更宽），不会把刚落盘的文件当稳。
+    let reference_ms = now_ms();
+    let mut last: Option<(Vec<u8>, MetaStamp)> = None;
+    let mut last_error: Option<std::io::Error> = None;
+    for attempt in 0..READ_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(
+                READ_BACKOFF_MS[attempt - 1],
+            ));
+        }
+        let attempts = (attempt + 1) as u32;
+        let before = match fs::metadata(path) {
+            Ok(metadata) => meta_stamp(&metadata),
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                if is_transient_io(&error) && attempt + 1 < READ_ATTEMPTS {
+                    last_error = Some(error);
+                    continue;
+                }
+                return finish_unstable(last, error, reference_ms, attempts);
+            }
+        };
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                if is_transient_io(&error) && attempt + 1 < READ_ATTEMPTS {
+                    last_error = Some(error);
+                    continue;
+                }
+                return finish_unstable(last, error, reference_ms, attempts);
+            }
+        };
+        let after = match fs::metadata(path) {
+            Ok(metadata) => meta_stamp(&metadata),
+            Err(error) => {
+                // 读到一半文件被删掉：上一份字节已经不代表当前内容，NotFound 必须外传。
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                if is_transient_io(&error) && attempt + 1 < READ_ATTEMPTS {
+                    last_error = Some(error);
+                    continue;
+                }
+                return finish_unstable(last, error, reference_ms, attempts);
+            }
+        };
+        // 读前读后元数据一致，且读到的长度与复核长度一致，才算一版完整内容。
+        let stable = before == after && after.size == bytes.len() as u64;
+        if stable {
+            return Ok(consistent_source(
+                bytes,
+                after,
+                reference_ms,
+                true,
+                attempts,
+            ));
+        }
+        last = Some((bytes, after));
+    }
+    match last {
+        Some((bytes, after)) => Ok(consistent_source(
+            bytes,
+            after,
+            reference_ms,
+            false,
+            READ_ATTEMPTS as u32,
+        )),
+        None => {
+            Err(last_error
+                .unwrap_or_else(|| std::io::Error::other("读源码失败，且没有可用的错误信息")))
+        }
     }
 }
 
@@ -1727,7 +2059,7 @@ fn read_source(path: &Path) -> std::io::Result<(String, bool)> {
 ///
 /// 只用于"内容变没变"的判定,不是安全哈希;碰撞概率与文件规模无关(2^-64 量级),
 /// 做增量缓存够用,避免为此引入加密哈希依赖。
-fn content_hash(bytes: &[u8]) -> String {
+pub fn content_hash(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
         hash ^= u64::from(*byte);
@@ -1741,10 +2073,14 @@ fn content_hash(bytes: &[u8]) -> String {
 /// 清单（`Cargo.toml`/`package.json`/`tsconfig.json`/`go.mod`/`compile_commands.json` 等）
 /// 会影响包层级、`ManifestDep` 以及索引期跨文件模块解析结果（含 C++ `ExactCompiler` 对相对候选
 /// 边的去重）。只有当清单集合与各自内容均未改变时（允许仅 `mtime` 抖动），增量构建才允许复用旧分片。
+///
+/// 与代码文件同一套竞态纪律：`racy` 条目或 `mtime` 仍在 [`crate::manifest::RACY_WINDOW_MS`] 内的清单必须读盘
+/// 比对内容哈希；本轮未经复核的旧 `racy` 也不会被新戳静默洗掉（新戳按复核结果重新计算）。
 fn collect_manifest_stamps(
     root: &Path,
     manifest_paths: &[PathBuf],
     old_manifests: Option<&BTreeMap<String, FileStamp>>,
+    sync_started_ms: u64,
 ) -> Result<(BTreeMap<String, FileStamp>, bool, Vec<String>)> {
     let mut current: BTreeMap<String, FileStamp> = BTreeMap::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -1752,43 +2088,38 @@ fn collect_manifest_stamps(
 
     for path in manifest_paths {
         let relative = relative_path(root, path)?;
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) => metadata,
+        let meta = match metadata_consistent(path) {
+            Ok(meta) => meta,
             Err(error) => {
                 warnings.push(format!("{relative}: 无法读取清单元数据: {error}"));
                 unchanged = false;
                 continue;
             }
         };
-        let size = metadata.len();
-        let mtime_ms = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0);
         let previous = old_manifests.and_then(|manifests| manifests.get(&relative));
 
+        // 只有旧戳可信(未标 racy、已离开竞态窗)且元数据完全一致才允许不读盘。
         if let Some(previous) = previous
-            && previous.size == size
-            && previous.mtime_ms == mtime_ms
+            && !previous.needs_content_check(sync_started_ms)
+            && previous.matches_metadata(meta.size, meta.mtime_ms, meta.mtime_subms_ns)
             && !previous.hash.is_empty()
         {
             current.insert(relative, previous.clone());
             continue;
         }
 
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let read = match read_source_consistent(path) {
+            Ok(read) => read,
             Err(error) => {
                 warnings.push(format!("{relative}: 读取清单失败: {error}"));
                 unchanged = false;
                 continue;
             }
         };
-        let hash = content_hash(&bytes);
+        // 清单按原始字节算内容戳(与历史口径一致),不按解码文本。
+        let hash = content_hash(&read.bytes);
         let same_content = previous.is_some_and(|previous| {
-            !previous.hash.is_empty() && previous.size == size && previous.hash == hash
+            !previous.hash.is_empty() && previous.size == read.size && previous.hash == hash
         });
         if !same_content {
             unchanged = false;
@@ -1796,10 +2127,12 @@ fn collect_manifest_stamps(
         current.insert(
             relative,
             FileStamp {
-                size,
-                mtime_ms,
+                size: read.size,
+                mtime_ms: read.mtime_ms,
+                mtime_subms_ns: read.mtime_subms_ns,
                 hash,
                 lines: 0,
+                racy: FileStamp::racy_flag(read.mtime_ms, sync_started_ms, read.stable),
             },
         );
     }
@@ -1813,7 +2146,13 @@ fn collect_manifest_stamps(
 
 /// 对比清单与磁盘:索引之后哪些代码文件或工程清单变了。
 ///
-/// 只比 `size` + `mtime`(不读内容),用于回答"这张图还能不能信"。
+/// 基准判定仍是 `(size, mtime, 亚毫秒余数)`；但两类条目必须额外读盘核对内容哈希：
+/// - 上次同步标了 `racy` 的（同滴答等字节覆写无法靠元数据发现）；
+/// - `mtime` 距本次检测起点不足 [`crate::manifest::RACY_WINDOW_MS`] 的（刚刚被写过）；
+/// - `mtime` 距清单的 `generated_at_ms` 不足一个竞态窗的（老清单可能没写 `racy` 位，
+///   这条兜底让"生成清单那一滴答内写入的文件"仍按内容复核）。
+///
+/// 读不稳时按"已变更"计:宁可多重建一次,也不能把新内容判成新鲜。
 pub fn detect_stale(
     root: &Path,
     options: &IndexOptions,
@@ -1825,10 +2164,26 @@ pub fn detect_stale(
         path: root.to_path_buf(),
         message: format!("无法解析工作区根: {error}"),
     })?;
+    // 参照时刻取检测起点：比逐文件取时间更保守(窗更宽)。
+    let reference_ms = now_ms();
     let scan = scan_files(&root, options)?;
     let mut report = StaleReport::default();
-    check_stale_entries(&root, &scan.files, &manifest.files, &mut report)?;
-    check_stale_entries(&root, &scan.manifests, &manifest.manifests, &mut report)?;
+    check_stale_entries(
+        &root,
+        &scan.files,
+        &manifest.files,
+        &mut report,
+        reference_ms,
+        manifest.generated_at_ms,
+    )?;
+    check_stale_entries(
+        &root,
+        &scan.manifests,
+        &manifest.manifests,
+        &mut report,
+        reference_ms,
+        manifest.generated_at_ms,
+    )?;
     Ok(report)
 }
 
@@ -1838,23 +2193,49 @@ fn check_stale_entries(
     paths: &[PathBuf],
     stamps: &BTreeMap<String, FileStamp>,
     report: &mut StaleReport,
+    reference_ms: u64,
+    manifest_generated_ms: u64,
 ) -> Result<()> {
     let mut seen: HashSet<String> = HashSet::new();
     for path in paths {
         let relative = relative_path(root, path)?;
         seen.insert(relative.clone());
-        let Ok(metadata) = fs::metadata(path) else {
+        let Ok(meta) = metadata_consistent(path) else {
             continue;
         };
-        let mtime_ms = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0);
-        let changed = stamps
-            .get(&relative)
-            .is_none_or(|stamp| stamp.size != metadata.len() || stamp.mtime_ms != mtime_ms);
+        let changed = match stamps.get(&relative) {
+            None => true,
+            Some(stamp) => {
+                if !stamp.matches_metadata(meta.size, meta.mtime_ms, meta.mtime_subms_ns) {
+                    // 元数据已变:与历史口径一致,直接算变更(不读内容)。
+                    true
+                } else if stamp.needs_content_check(reference_ms)
+                    // 老清单没有 `racy` 位时的兜底:文件与清单在同一竞态窗内落盘,
+                    // 元数据相同也不能当成"内容相同"。`generated_at_ms == 0` 视为未知
+                    // (手工构造的清单),不做兜底以免把全仓退化成逐文件读盘。
+                    || (manifest_generated_ms != 0
+                        && FileStamp::in_racy_window(stamp.mtime_ms, manifest_generated_ms))
+                {
+                    // racy 或刚被写过:元数据相同也必须核对内容。
+                    match read_source_consistent(path) {
+                        Ok(read) => {
+                            if !read.stable || stamp.hash.is_empty() {
+                                true
+                            } else if stamp.hash == content_hash(&read.bytes) {
+                                false
+                            } else {
+                                // 代码文件的戳按"解码后的文本"算(非法编码按替换字符),
+                                // 清单的戳按原始字节算,两种口径都要认。
+                                stamp.hash != content_hash(read.decode().0.as_bytes())
+                            }
+                        }
+                        Err(_) => true,
+                    }
+                } else {
+                    false
+                }
+            }
+        };
         if changed {
             report.changed += 1;
             if report.sample.len() < 5 {
@@ -3027,6 +3408,303 @@ mod tests {
         assert_eq!(second.manifest.stats.reused, 3);
     }
 
+    /// 把文件的 `mtime` 钉到指定时刻:构造"同 size + 同 mtime"对抗夹具用。
+    fn set_mtime(path: &Path, time: std::time::SystemTime) {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("打开文件设置 mtime");
+        file.set_modified(time).expect("设置 mtime");
+    }
+
+    /// `NotFound` 是确定性结论,必须交出去——即便早先读到过字节,也不能当"当前快照"。
+    #[test]
+    fn consistent_read_propagates_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let error =
+            read_source_consistent(&dir.path().join("gone.rs")).expect_err("缺失文件必须报错");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// 老清单没写 `racy` 位时,`generated_at_ms` 必须兜底:与清单同窗落盘的文件仍要复核内容。
+    #[test]
+    fn detect_stale_falls_back_to_manifest_generated_at() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let source = dir.path().join("src/a.rs");
+        fs::write(&source, "fn alpha\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        set_mtime(&source, old);
+        let options = IndexOptions::default();
+        let (_, mut manifest) =
+            build_index(dir.path(), &options, &ExtractorRegistry::new()).expect("索引");
+        // 伪造"老清单":元数据一致、`racy = false`、哈希是错的,且 `generated_at_ms`
+        // 落在该文件 mtime 的竞态窗内(老版本不会写 `racy` 位)。
+        let stamp = manifest.files.get_mut("src/a.rs").expect("文件戳");
+        stamp.racy = false;
+        stamp.hash = "0123456789abcdef".into();
+        manifest.generated_at_ms = stamp.mtime_ms;
+        let stale = detect_stale(dir.path(), &options, &manifest).expect("检测");
+        assert_eq!(
+            stale.changed, 1,
+            "generated_at 兜底必须逼出内容复核: {stale:?}"
+        );
+    }
+
+    /// 0 字节文件命中元数据快捷(不再为"确认还是空的"读盘)。
+    ///
+    /// 用 Windows 独占句柄构造"读必定失败":命中快捷即证明没有读盘。
+    #[cfg(windows)]
+    #[test]
+    fn zero_byte_file_takes_the_metadata_shortcut() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("empty.rs");
+        fs::write(&source, "").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        set_mtime(&source, old);
+        let duration = fs::metadata(&source)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap();
+        let mut stamps = BTreeMap::new();
+        stamps.insert(
+            "empty.rs".to_string(),
+            FileStamp {
+                size: 0,
+                mtime_ms: duration.as_millis() as u64,
+                mtime_subms_ns: duration.subsec_nanos() % 1_000_000,
+                hash: content_hash(b""),
+                lines: 0,
+                racy: false,
+            },
+        );
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&source)
+            .expect("独占打开");
+        let outcome = process_file(
+            &source,
+            "empty.rs",
+            &ExtractorRegistry::new(),
+            &ArtifactRegistry::new(),
+            Some(&stamps),
+            now_ms(),
+            None,
+        );
+        assert!(
+            matches!(outcome, FileOutcome::Reused { .. }),
+            "0 字节文件必须走元数据快捷(读盘会因独占锁失败)"
+        );
+    }
+
+    #[test]
+    fn consistent_read_returns_stable_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        fs::write(&path, "fn alpha\n").unwrap();
+
+        let read = read_source_consistent(&path).expect("一致性读");
+        assert!(read.stable, "静止文件必须读到稳定快照");
+        assert_eq!(read.attempts, 1);
+        assert_eq!(read.size, 9);
+        assert_eq!(read.bytes, b"fn alpha\n");
+        let (text, lossy) = read.decode();
+        assert_eq!(text, "fn alpha\n");
+        assert!(!lossy);
+
+        // 非法编码不能被丢弃:按替换字符解码后继续解析(行号与符号不受影响)。
+        fs::write(&path, [b"fn ".as_slice(), &[0xff, 0xfe], b"\n"].concat()).unwrap();
+        let read = read_source_consistent(&path).expect("一致性读");
+        let (text, lossy) = read.decode();
+        assert!(lossy, "非法 UTF-8 必须标 lossy");
+        assert!(text.contains('\u{fffd}'), "text={text:?}");
+    }
+
+    #[test]
+    fn consistent_read_reports_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = read_source_consistent(&dir.path().join("missing.rs")).expect_err("缺失文件");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn consistent_read_retries_while_writer_is_active() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hot.rs");
+        let payload = |round: usize| format!("fn hot{round}\n// {}\n", "x".repeat(round % 37 + 1));
+        let payloads: Vec<Vec<u8>> = (0..64).map(|round| payload(round).into_bytes()).collect();
+        fs::write(&path, &payloads[0]).unwrap();
+        let stop = AtomicBool::new(false);
+        let target = path.as_path();
+
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut round = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    // 截断后写入(非原子保存)正是要防的半写来源。
+                    fs::write(target, &payloads[round % payloads.len()]).expect("写");
+                    round += 1;
+                }
+            });
+            for _ in 0..40 {
+                let read = read_source_consistent(target).expect("写入中的文件也必须给出内容");
+                assert!(
+                    (1..=READ_ATTEMPTS as u32).contains(&read.attempts),
+                    "attempts={} 越界",
+                    read.attempts
+                );
+                assert_eq!(read.size, read.bytes.len() as u64);
+                if read.stable && !read.racy {
+                    // 语义保证:稳定的、已离开竞态窗的读必须是某一版完整内容。
+                    assert!(
+                        payloads.contains(&read.bytes),
+                        "稳定读出了半成品: {:?}",
+                        String::from_utf8_lossy(&read.bytes)
+                    );
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            writer.join().expect("写线程");
+        });
+    }
+
+    #[test]
+    fn racy_same_size_mtime_still_detects_inplace_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let source = dir.path().join("src/a.rs");
+        fs::write(&source, "fn alpha\n").unwrap();
+        // 未来 mtime 让"竞态窗"判定不依赖机器速度:必然落在窗内。
+        let stamped = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        set_mtime(&source, stamped);
+
+        let registry = registry_of(Scripted);
+        let first = build_index_cached(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &IndexCache::default(),
+        )
+        .unwrap();
+        assert!(first.graph.node("src/a.rs::alpha").is_some());
+        let stamp = first.manifest.files["src/a.rs"].clone();
+        assert!(stamp.racy, "刚写过的文件必须标 racy");
+        let meta = metadata_consistent(&source).expect("元数据");
+        assert!(
+            stamp.matches_metadata(meta.size, meta.mtime_ms, meta.mtime_subms_ns),
+            "元数据必须与磁盘完全一致,否则测到的不是 racy 守卫"
+        );
+
+        // 等字节原地覆写:size 与 mtime 都不变,只有内容变了。
+        fs::write(&source, "fn omega\n").unwrap();
+        set_mtime(&source, stamped);
+        let meta = metadata_consistent(&source).expect("元数据");
+        assert!(stamp.matches_metadata(meta.size, meta.mtime_ms, meta.mtime_subms_ns));
+
+        let second = build_index_cached(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &cache_of(&first, dir.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            second.manifest.stats.parsed, 1,
+            "racy 条目必须跳过元数据短路并读盘复核"
+        );
+        assert!(
+            second.graph.node("src/a.rs::omega").is_some(),
+            "同 size + 同 mtime 的原地覆写必须被检出"
+        );
+        assert!(second.graph.node("src/a.rs::alpha").is_none());
+        assert!(second.graph.validate().is_empty());
+        assert!(
+            second.manifest.files["src/a.rs"].racy,
+            "仍在竞态窗内的新戳必须继续标 racy,等下一次读盘复核"
+        );
+    }
+
+    #[test]
+    fn racy_manifest_same_size_mtime_forces_full_rebuild() {
+        let dir = scripted_workspace();
+        let manifest_path = dir.path().join("Cargo.toml");
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let stamped = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        set_mtime(&manifest_path, stamped);
+
+        let registry = registry_of(Scripted);
+        let first = build_index_cached(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &IndexCache::default(),
+        )
+        .unwrap();
+        let first_manifest_stamp = first.manifest.manifests["Cargo.toml"].clone();
+        assert!(first_manifest_stamp.racy, "刚写过的清单必须标 racy");
+        assert_eq!(first.manifest.stats.parsed, 3);
+
+        // 等字节改写清单(0.1.0 → 0.2.0),mtime 保持不动。
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"demo\"\nversion = \"0.2.0\"\n",
+        )
+        .unwrap();
+        set_mtime(&manifest_path, stamped);
+        let second = build_index_cached(
+            dir.path(),
+            &IndexOptions::default(),
+            &registry,
+            &cache_of(&first, dir.path()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            second.manifest.stats.parsed, 3,
+            "清单内容变化必须让全部分片重建"
+        );
+        assert_eq!(second.manifest.stats.reused, 0);
+        assert_ne!(
+            second.manifest.manifests["Cargo.toml"].hash, first_manifest_stamp.hash,
+            "清单内容戳必须已更新"
+        );
+    }
+
+    #[test]
+    fn detect_stale_rechecks_racy_stamps_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let source = dir.path().join("src/a.rs");
+        fs::write(&source, "fn alpha\n").unwrap();
+        let stamped = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        set_mtime(&source, stamped);
+        let (_, manifest) = build_index(
+            dir.path(),
+            &IndexOptions::default(),
+            &ExtractorRegistry::new(),
+        )
+        .expect("索引");
+        assert!(manifest.files["src/a.rs"].racy);
+
+        // 等字节原地覆写,mtime 不变:只比元数据会漏检,racy 必须逼出内容复核。
+        fs::write(&source, "fn omega\n").unwrap();
+        set_mtime(&source, stamped);
+        let stale = detect_stale(dir.path(), &IndexOptions::default(), &manifest).expect("检测");
+        assert_eq!(stale.changed, 1, "racy 条目必须靠内容复核检出: {stale:?}");
+        assert_eq!(stale.sample, vec!["src/a.rs".to_string()]);
+    }
+
     #[test]
     fn new_ambiguous_symbol_invalidates_previous_inferred_edge() {
         let dir = scripted_workspace();
@@ -3945,9 +4623,12 @@ fn c() {}
             .expect("增量重建");
         assert_eq!(second.manifest.stats.parsed, 0, "内容未变不该重解析");
         assert_eq!(second.manifest.stats.reused, 3, "未变代码文件应保留复用");
-        assert_eq!(
-            second.manifest.manifests.get("Cargo.toml"),
-            first.manifest.manifests.get("Cargo.toml")
-        );
+        // 只比内容相关字段:`racy` 是"上次同步时是否在竞态窗"的时序标记,两轮同步起点
+        // 不同(且本轮复核后可能已离开窗),不能拿它当内容一致性比较。
+        let rebuilt = &second.manifest.manifests["Cargo.toml"];
+        let original = &first.manifest.manifests["Cargo.toml"];
+        assert_eq!(rebuilt.size, original.size);
+        assert_eq!(rebuilt.hash, original.hash);
+        assert_eq!(rebuilt.lines, original.lines);
     }
 }

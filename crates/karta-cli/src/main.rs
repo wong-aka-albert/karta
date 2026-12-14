@@ -24,8 +24,9 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use karta_core::{
     AuditOptions, CallSite, CfgExtractorRegistry, DEFAULT_IMPACT_RELATIONS, ExtractorRegistry,
-    Graph, GraphFile, Impact, IndexCache, IndexOptions, IndexResult, QueryOptions, SymbolQuery,
-    audit, callees, callers, display_path, impact_many, import_cycles, resolve_target, search,
+    Graph, GraphFile, Impact, IndexCache, IndexManifest, IndexOptions, IndexResult, QueryOptions,
+    SymbolQuery, audit, callees, callers, display_path, impact_many, import_cycles, resolve_target,
+    search,
 };
 use karta_mcp::{GraphService, McpServer, Toolset};
 use karta_viz_server::Bridge;
@@ -34,6 +35,7 @@ mod arch_cmd;
 mod export_cmd;
 mod flow_cmd;
 mod install_cmd;
+mod sync;
 mod watch;
 
 /// karta:给 AI coding agent 的确定性代码图服务。
@@ -213,7 +215,7 @@ enum Command {
         /// 启动时先跑一次增量索引,保证图是新的。
         #[arg(long)]
         auto_index: bool,
-        /// 监听源码变化并防抖自动增量重建热换图(默认防抖 2 秒;兼容 `--watch 5`)。
+        /// 兼容旧脚本:原生监听与静默预热默认开启,该参数值不再控制防抖。
         #[arg(long, value_name = "SECS", num_args = 0..=1, default_missing_value = "2")]
         watch: Option<u64>,
         /// 额外排除的路径模式(gitignore 语法,可重复);自动索引与看守都用它。
@@ -225,7 +227,7 @@ enum Command {
         /// 不读 `.gitignore`。
         #[arg(long)]
         no_gitignore: bool,
-        /// 向模型暴露的工具档位:`core`(默认 9 个高正交工具)或 `full`(全量 19 个)。
+        /// 向模型暴露的工具档位:`core`(默认 10 个高正交工具)或 `full`(全量 20 个)。
         #[arg(long, value_enum, default_value_t = McpToolset::Core)]
         toolset: McpToolset,
     },
@@ -312,9 +314,9 @@ enum Command {
 /// `karta mcp --toolset` 的档位。
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum McpToolset {
-    /// 9 个高频正交工具(推荐默认,压缩首轮 Schema 上下文)。
+    /// 10 个高频正交工具(推荐默认,压缩首轮 Schema 上下文)。
     Core,
-    /// 全量 19 个工具。
+    /// 全量 20 个工具。
     Full,
 }
 
@@ -969,13 +971,11 @@ fn mcp(
     scan: ScanOptions,
     toolset: Toolset,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = root.or_else(|| infer_root(graph_path));
+    let plan = sync_attach_plan(root.as_deref(), graph_path);
     let mut options = IndexOptions::default();
     scan.apply(&mut options);
 
-    if let Some(root) = &root
-        && auto_index
-    {
+    if auto_index && let Some(root) = plan.root() {
         match run_index(root, graph_path, &options, false) {
             Ok(result) => eprintln!(
                 "karta-mcp: 已增量索引 {} 文件(重解析 {})",
@@ -999,36 +999,147 @@ fn mcp(
         toolset
     );
 
-    if let (Some(root), Some(interval)) = (root, watch) {
-        watch::spawn_watcher(
-            root,
-            graph_path.to_path_buf(),
-            interval,
-            service.clone(),
-            options.clone(),
+    // 读屏障:只有"源码树在图里"才注入同步器。
+    //
+    // 导入图(`karta mcp --graph /tmp/imported.json`)必须保持**纯静态**:既不能递归监听
+    // 父目录 `/tmp`,也不能在首次查询时把 `/tmp` 的扫描结果原地覆写进导入图。
+    let synchronizer = match &plan {
+        SyncAttach::Attach { root, .. } => match sync::WorkspaceSynchronizer::open(
+            sync::SyncConfig::new(root.clone(), graph_path.to_path_buf(), options.clone()),
+        ) {
+            Ok(synchronizer) => {
+                // 只持 Weak<GraphService>:服务持 Arc<dyn GraphSynchronizer>,不形成环。
+                synchronizer.attach(&service);
+                if watch.is_some() {
+                    eprintln!(
+                        "karta-mcp: --watch 已并入实时同步器(监听默认开启,旧防抖重建链已移除)"
+                    );
+                }
+                if !watch::spawn_watcher(&synchronizer) {
+                    eprintln!("karta-mcp: 原生文件监听不可用,查询前将对账全量扫描");
+                }
+                Some(synchronizer)
+            }
+            Err(error) => {
+                eprintln!("karta-mcp: 同步器启动失败(退回静态脏检): {error}");
+                None
+            }
+        },
+        SyncAttach::Static(reason) => {
+            eprintln!("karta-mcp: 未挂载实时同步器({reason});图按静态快照服务");
+            if watch.is_some() {
+                eprintln!("karta-mcp: --watch 需要可同步的源码根,本次忽略");
+            }
+            None
+        }
+    };
+
+    let served = McpServer::with_toolset(service, toolset).run_stdio();
+    // stdio EOF:把最新一代图与清单同步刷盘,不把落盘留给进程退出竞态。
+    if let Some(synchronizer) = &synchronizer {
+        synchronizer.flush();
+        eprintln!(
+            "karta-sync: 退出前已刷盘(代次 {},共 {} 批构建,已同步代次 {})",
+            synchronizer.generation(),
+            synchronizer.builds(),
+            synchronizer.synced_epoch()
         );
     }
-
-    McpServer::with_toolset(service, toolset).run_stdio()?;
+    served?;
     Ok(())
 }
 
-/// 从图文件路径推断源码根:认 `<root>/.karta/graph.json`,否则用父目录。
-fn infer_root(graph_path: &std::path::Path) -> Option<PathBuf> {
-    let parent = graph_path.parent()?;
+/// `karta mcp` 是否给这张图挂实时同步器(纯决策,便于单测)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncAttach {
+    /// 挂同步器:`root` 是已解析的源码根,`why` 说明依据。
+    Attach {
+        /// 工作区根。
+        root: PathBuf,
+        /// 判定依据(诊断日志)。
+        why: &'static str,
+    },
+    /// 纯静态:不监听、不索引、绝不覆写图文件。
+    Static(&'static str),
+}
+
+impl SyncAttach {
+    /// 可用的源码根(静态模式为 `None`)。
+    fn root(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Attach { root, .. } => Some(root),
+            Self::Static(_) => None,
+        }
+    }
+}
+
+/// 决定 `karta mcp` 要不要挂 `WorkspaceSynchronizer`。
+///
+/// 只有三种情况可以挂:
+/// 1. 用户显式 `--root`:他明确说了源码在哪;
+/// 2. 图就在 `<root>/.karta/graph.json`:那是 karta 自己的索引产物,源码根无歧义;
+/// 3. 图旁边有**同源**的有效清单(`manifest.json` 记的根 == 图的父目录):说明这张图
+///    就是从这个目录索引出来的。
+///
+/// 其它情况(典型的 `karta mcp --graph /tmp/imported.json`)一律保持纯静态:导入图既
+/// 不该被递归监听父目录,更不该被扫描结果原地覆写。
+pub(crate) fn sync_attach_plan(
+    explicit_root: Option<&std::path::Path>,
+    graph: &std::path::Path,
+) -> SyncAttach {
+    if let Some(root) = explicit_root {
+        return SyncAttach::Attach {
+            root: root.to_path_buf(),
+            why: "显式指定 --root",
+        };
+    }
+    let Some(parent) = graph.parent() else {
+        return SyncAttach::Static("图文件没有父目录,无法推断源码根");
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    };
     if parent.file_name().is_some_and(|name| name == ".karta") {
-        let root = parent.parent().unwrap_or(std::path::Path::new(""));
-        return Some(if root.as_os_str().is_empty() {
+        let root = parent.parent().unwrap_or(std::path::Path::new("."));
+        let root = if root.as_os_str().is_empty() {
             PathBuf::from(".")
         } else {
             root.to_path_buf()
-        });
+        };
+        return SyncAttach::Attach {
+            root,
+            why: "图位于 .karta/ 下",
+        };
     }
-    Some(if parent.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        parent.to_path_buf()
-    })
+    // 同源清单:清单里记录的根必须就是这个目录(规范化后比较,失败退回词法比较)。
+    let manifest_path = graph.with_file_name("manifest.json");
+    if let Ok(manifest) = IndexManifest::load(&manifest_path)
+        && same_source_root(&manifest.root, parent)
+    {
+        return SyncAttach::Attach {
+            root: parent.to_path_buf(),
+            why: "图与同源清单同级",
+        };
+    }
+    SyncAttach::Static("图不在 .karta/ 下,也没有与该图同源的索引清单(保持静态快照)")
+}
+
+/// 清单记录的根是否就是 `dir`(规范化比较;规范化失败退回词法比较)。
+fn same_source_root(manifest_root: &str, dir: &std::path::Path) -> bool {
+    if manifest_root.trim().is_empty() {
+        return false;
+    }
+    let recorded = std::path::Path::new(manifest_root);
+    if let (Ok(recorded), Ok(dir)) = (std::fs::canonicalize(recorded), std::fs::canonicalize(dir)) {
+        return recorded == dir;
+    }
+    // 词法兜底(路径可能已被移动/是展示路径):至少要求它指向同一个目录名。
+    match (recorded.file_name(), dir.file_name()) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// 真正干活的部分:增量构建 + 原子落盘;不打印(调用方决定怎么汇报)。
@@ -1253,6 +1364,76 @@ mod tests {
         assert_eq!(
             bundle.views["endpoint:http:GET:/api/orders"].analysis_mode,
             karta_core::AnalysisMode::DegradedSummaryOnly
+        );
+    }
+
+    // -- H7:`karta mcp` 的同步器挂载决策 ------------------------------------
+
+    /// 显式 `--root` 优先:用户已经说清源码在哪。
+    #[test]
+    fn sync_attach_prefers_explicit_root() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let graph = dir.path().join("imported.json");
+        let root = dir.path().join("workspace");
+        assert_eq!(
+            sync_attach_plan(Some(&root), &graph),
+            SyncAttach::Attach {
+                root: root.clone(),
+                why: "显式指定 --root",
+            }
+        );
+    }
+
+    /// `<root>/.karta/graph.json` 是 karta 自己的索引产物:源码根无歧义。
+    #[test]
+    fn sync_attach_recognizes_dot_karta_graph() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let graph = dir.path().join(".karta").join("graph.json");
+        assert_eq!(
+            sync_attach_plan(None, &graph),
+            SyncAttach::Attach {
+                root: dir.path().to_path_buf(),
+                why: "图位于 .karta/ 下",
+            }
+        );
+    }
+
+    /// 外部导入图(`/tmp/imported.json` 这类)必须保持纯静态:不监听父目录、不覆写图。
+    #[test]
+    fn sync_attach_keeps_imported_graphs_static() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let graph = dir.path().join("imported.json");
+        std::fs::write(&graph, "{\"nodes\":[],\"links\":[]}").expect("写导入图");
+        let plan = sync_attach_plan(None, &graph);
+        assert!(matches!(plan, SyncAttach::Static(_)), "{plan:?}");
+        assert!(plan.root().is_none(), "静态模式不能给出源码根");
+
+        // 有 manifest.json 但与图不同源(记录的根是别处):仍然静态。
+        let manifest = karta_core::IndexManifest::new(&dir.path().join("somewhere-else"), "test");
+        manifest
+            .save_atomic(&graph.with_file_name("manifest.json"))
+            .expect("写清单");
+        let plan = sync_attach_plan(None, &graph);
+        assert!(
+            matches!(plan, SyncAttach::Static(_)),
+            "不同源清单不能当挂载依据: {plan:?}"
+        );
+    }
+
+    /// 图旁边有**同源**清单:说明这张图就是从这个目录索引出来的,可以挂同步器。
+    #[test]
+    fn sync_attach_accepts_same_source_manifest() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let graph = dir.path().join("graph.json");
+        karta_core::IndexManifest::new(dir.path(), "test")
+            .save_atomic(&graph.with_file_name("manifest.json"))
+            .expect("写清单");
+        assert_eq!(
+            sync_attach_plan(None, &graph),
+            SyncAttach::Attach {
+                root: dir.path().to_path_buf(),
+                why: "图与同源清单同级",
+            }
         );
     }
 }

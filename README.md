@@ -57,7 +57,7 @@ Code Scanning。
 契约图给出 HTTP/RPC/MCP 端点的联通、悬空、孤立健康态，数据模型图给出表读写所有权、`⚠ 多域共写`
 与 1–2 跳局部 ERD。
 
-**MCP**　stdio server 提供 19 个工具（见下文），另声明 `resources/list` / `resources/read` 与
+**MCP**　stdio server 提供 20 个工具（见下文），另声明 `resources/list` / `resources/read` 与
 `ui://karta/micro-view` 离线单文件微视图。
 
 **导出**　`karta export --view <kind> --format mermaid|d2|likec4` 把任一视图导成工程图 DSL
@@ -94,7 +94,7 @@ pnpm build:wasm
 | `karta export --view … --format …` | 导出 Mermaid / D2 / LikeC4 |
 | `karta export --sync doc.md --check` | 文档围栏一致性门禁 |
 | `karta viz [--port 5173]` | Web 工作台 |
-| `karta mcp [--watch 2]` | stdio MCP server |
+| `karta mcp` | stdio MCP server（原生监听与 Sync-on-Read 默认开启；`--watch` 仅兼容旧脚本） |
 | `karta install` / `uninstall` | 把 MCP 条目与架构终检 Hook 合入宿主配置 |
 
 ## 接入 MCP
@@ -109,13 +109,13 @@ karta install --target all --with-hooks
 
 ```json
 {"mcpServers": {"karta": {"command": "karta",
-  "args": ["mcp", "--graph", "/abs/path/.karta/graph.json", "--watch", "2"]}}}
+  "args": ["mcp", "--graph", "/abs/path/.karta/graph.json"]}}}
 ```
 
 工具：`find_symbol`、`callers`、`callees`、`trace_path`、`impact`、`symbol_context`、
 `architecture`、`code_map`、`entry_flow`、`domain_model`、`query_contracts`、`query_tables`、
-`query_architecture_check`、`query_events`、`export_diagram`、`graph_stats`、`import_cycles`、
-`status`、`refresh`。普通客户端的 `content[0].text` 契约保持不变。
+`query_domain_files`、`query_architecture_check`、`query_events`、`export_diagram`、`graph_stats`、
+`import_cycles`、`status`、`refresh`。普通客户端的 `content[0].text` 契约保持不变。
 
 ## 结构
 

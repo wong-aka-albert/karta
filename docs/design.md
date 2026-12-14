@@ -142,26 +142,26 @@ flowchart TB
   n13["karta-core"]
   n14["(root) · 孤立"]
   n15["scripts · 孤立"]
-  n11 -->|×164| n13
-  n0 -->|×2| n3
-  n0 -->|×2| n4
-  n0 -->|×2| n5
-  n0 -->|×2| n6
-  n0 -->|×11| n7
-  n0 -->|×2| n8
-  n0 -->|×2| n9
-  n0 -->|×3| n10
-  n3 -->|×48| n12
-  n4 -->|×46| n12
-  n5 -->|×41| n12
-  n6 -->|×62| n12
+  n11 -->|×311| n13
+  n0 -->|×3| n3
+  n0 -->|×3| n4
+  n0 -->|×3| n5
+  n0 -->|×3| n6
+  n0 -->|×27| n7
+  n0 -->|×3| n8
+  n0 -->|×3| n9
+  n0 -->|×7| n10
+  n3 -->|×86| n12
+  n4 -->|×87| n12
+  n5 -->|×74| n12
+  n6 -->|×93| n12
   n7 -->|×3| n11
-  n8 -->|×60| n12
-  n9 -->|×46| n12
+  n8 -->|×97| n12
+  n9 -->|×84| n12
   n12 -->|×2| n13
-  n10 -->|×91| n13
-  n1 -->|×43| n13
-  n2 -->|×26| n10
+  n10 -->|×128| n13
+  n1 -->|×48| n13
+  n2 -->|×27| n10
 ```
 <!-- karta:end -->
 
@@ -636,11 +636,11 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 {
   "schema": 1,
   "extractor": "cpp,go,java,javascript,python,rust,typescript,artifact:contracts,artifact:data,artifact:events,manifest:manifests",
-  "extractor_version": 12,
+  "extractor_version": 13,
   "root": "/abs/path",
   "generated_at_ms": 0,
   "files": {
-    "src/lib.rs": {"size": 1234, "mtime_ms": 1795922285082, "hash": "9f2c1b7a43d0e551", "lines": 42}
+    "src/lib.rs": {"size": 1234, "mtime_ms": 1795922285082, "mtime_subms_ns": 123456, "hash": "9f2c1b7a43d0e551", "lines": 42, "racy": true}
   },
   "link": {"resolved": 296, "ambiguous": 72, "missing": 307, "pruned_edges": 230},
   "mounts": {
@@ -658,12 +658,15 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
   但清单只要新增字段带默认值就仍兼容，不该跟着一起失效；
 - `mounts` 按文件记录挂载事实：挂载点可能出自一个**没变**的文件（`lib.rs`），而前缀要作用到
   另一个文件里注册的端点，所以这份事实必须跨增量持久化；
-- 变更判定按 `size + mtime` 短路，mtime 变了再比内容戳（`hash`，64 位 FNV-1a），
-  避免 `touch`/`git checkout` 造成无谓重解析；
+- 变更判定按 `size + mtime_ms + mtime_subms_ns` 短路，元数据变化或竞态窗内条目再比内容戳
+  （`hash`，64 位 FNV-1a），避免 `touch`/`git checkout` 造成无谓重解析；
+- `racy` 采用 25 ms 保守窗口，覆盖粗时钟与 NTFS 时间戳刷新粒度：旧条目带 `racy`、文件修改时间
+  距上次同步不足 25 ms，或完整时间戳不等时，不允许被 `(size,mtime)` 相等短路，必须读内容复核；
+  本轮未读盘复核的旧 `racy` 条目继续保留该位。`mtime_subms_ns`/`racy` 都有 serde 默认值，清单 schema 仍为 1；
 - `lines` 持久化真实行数且带 `#[serde(default)]`：旧清单缺省为 0，下一次构建只在
-  这类旧条目上补读一次源码；行数与 `hash` 都来自同一次 `read_source`，不二次读盘；
+  这类旧条目上补读一次源码；行数与 `hash` 都来自同一次一致读，不二次读盘；
 - `extractor` 是**语言集 + 制品解析器名 + 清单提供器**（`artifact:<name>` / `manifest:<name>`）的逗号串，
-  `extractor_version` 当前为 **12**（引号 include 原始请求与 Go 根包解析口径）；解析器集合、注册名、
+  `extractor_version` 当前为 **13**；解析器集合、注册名、
   root 或图 schema 任一变化都全量重建，不混用旧分片；
 - `stats` 是本次构建的增量统计，`status` 工具直接透出。
 
@@ -678,7 +681,10 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 4. 制品文件的处理与普通源码完全同构：独立制品（`.sql`/`.proto`/`.prisma`/OpenAPI）
    直接产出分片并进 `FileStamp`；普通源码的 `enrich_source` 产物在**同一次解析**里
    合并进该文件分片，因此复用旧分片就等于复用契约/读写边，增量路径不需要为它们写特例；
-5. 解析失败（含 panic）的文件保留旧分片，且**不写新戳**，下次构建自动重试；
+5. 一致读**稳定**后的解析失败（含 panic）保留旧分片，旧戳标 `racy`，下次构建自动重试；
+   一致读确认文件仍在写入时，能解析就使用最后读到的字节并强制 `racy`，不得用更旧分片冒充本次写入；
+   半写字节仍解析失败则**丢弃该文件的旧分片并清空内容哈希**，图里如实少这些符号并在下次查询重试，
+   不能让一份空分片依靠旧哈希永久顶替真实源码；
 6. 合并后重写图与清单；
 7. 迁移不满足（语言集/制品解析器集合/解析器版本/root/schema 不一致）→ 静默降级为全量重建。
 
@@ -712,20 +718,51 @@ C++ 引号与尖括号 include 都保留原始请求，同时保留引号 includ
   取消不打断正在跑的解析，代价最多是"当前文件白解析一次"；
 - 查询读旧图，重建写新图后原子换指针；重建期间不长时间持写锁。
 
-### 8.5 新鲜度闭环（已实现）
+### 8.5 Sync-on-Read 新鲜度闭环（已实现）
 
-"图是旧的"比"没有图"更危险:它会用确定的口吻给出假否定。三件事一起解决:
+"图是旧的"比"没有图"更危险：它会用确定的口吻给出假否定。实时路径把事件采集、查询同步与磁盘落盘拆开：
 
-1. **过期检测**(`detect_stale`):拿清单里的 `size`+`mtime` 和磁盘现状对比,只比戳不读
-   内容,所以可以在 `open`/`reload`/每次 `status` 前跑。结果进 `IndexStatus::stale`
-   (`changed`/`removed`/`sample`);
-2. **空结果时明说**:`find_symbol`/`callers`/`callees`/`impact` 命不中时,如果索引过期
-   或有语言没接解析器,结果里带 `note`/`notes`——让 agent 知道"没找到"不等于"没有";
-3. **自动更新**:`karta mcp --auto-index` 启动时先跑一次增量索引;
-   `--watch <秒>` 起后台线程,发现源码变了就增量重建并热换图(失败保留旧图,
-   只写 stderr)。本仓 21 文件重建 0.04 s,602 文件 0.5 s,看守开销可以忽略。
+1. **事件只记脏集**：`notify` 仍只在 `karta-cli`。OS 回调只把事件投入通道；泵线程再分类到
+   `BTreeSet`、64 项热集和原子 `dirty_epoch`，回调本身零 I/O。`Err`、`need_rescan()`、监听初始化
+   失败或通道断开都置 `rescan_needed`。原子保存保留重命名目标，工程清单与 ignore 文件置
+   `structural_dirty`。Linux 按有效源码目录做非递归注册（嵌套新目录递归补挂、启动空目录也注册），
+   Windows/macOS 用递归监听并在用户态套用同一排除口径。Linux cookie 只由泵线程在处理完前置事件后
+   推进 `AtomicU64` 并广播 Condvar，多个并发围栏各等自己的序号，既不会抢跑于脏集也不会互相窃取；
+2. **查询入口读屏障**：`karta-mcp` 定义 `GraphSynchronizer`，由 CLI 注入会话实现。`auto` 排空事件，
+   核验脏集/查询直指路径/热集/工程清单，再按平台执行 stat、目录 mtime 或同步 cookie 围栏；
+   `strict` 与溢出/监听不可用走全量发现和 stat 对账；`snapshot` 是显式跳过同步的旧快照逃生口。
+   `changed_files` 允许 Agent 把刚写的路径直接并入脏集，并对这批显式写入强制内容哈希复核，
+   即使 `(size,mtime)` 被保留也不能短路复用；普通 `file/scope` 关注路径只做 L0 核验，不白白触发构建。
+   MCP 边界区分严格路径键与模糊符号/端点键：`/api/...` HTTP 路由查询不会被当成绝对文件路径拒绝，
+   显式 `file:` 仍走严格规范化。查询链不再存在固定 3 秒脏检盲窗；
+3. **单飞与可取消预热**：同代同步由 Mutex/Condvar 合流，等待者复用同一代结果；静默 250 ms 的后台预热
+   若已过时会被 `CancelToken` 取消。`FlightGuard` 的 `Drop` 保证即使构建 panic 也清 running 并广播，
+   不会把后续所有查询永久挂死。所有发布经同一发布锁串行，并带会话源版本守卫，晚到的旧图不能覆盖
+   新图或回滚 state/围栏/落盘；共变 `git log` 在 backend 锁外采集，再短锁应用。单飞明确区分
+   Completed/Coalesced/Preempted/Skipped，只有真正被新写入取消才消耗追赶预算；发布前按
+   structural/rescan、parsed/removed 与完整清单影响字段判断是否有实质重建，图数据变了绝不做
+   “只 adopt 围栏”的空发布；
+4. **纯内存增量会话**：`IncrementalSession` 复用每文件 AST/制品分片与旧共变快照，热路径不重读
+   `graph.json`/`manifest.json`、不重跑 `git log`。满足「无结构变化、无增删、脏文件 <5%、
+   mount/规范中间节点/imports 签名不变」时，符号桶局部重链只处理脏文件与受影响名字（含完整节点 ID）
+   的引用方；生产 `StaticManifestProvider` 也走同一局部路径。函数体编辑符号签名不变走 early cutoff。
+   继承边只能恢复规范占位节点，绝不从旧图复活已删除源码符号；任一守卫不满足即回退内存全链；
+5. **不可变单快照**：图、清单、dropped、stale 与同步摘要一次以 `Arc<ServiceSnapshot>` 发布。
+   工具调用在屏障后只取一次快照，整个响应使用同一 `generation`；同步器绑定服务时对齐初始代次，
+   干净查询的解析/删除计数归零，不会继承上一轮发布摘要。同步摘要按请求返回，不写全局快照。
+   若同步期间后台又发布了新代，响应改用该快照自己的权威摘要，绝不把旧代耗时改个 generation 冒充新代。
+   失败保留旧代，但 `freshness` 必须标 `stale`/`degraded_reason`。`refresh` 有同步器时执行
+   `force_refresh`，纯静态嵌入才磁盘 reload，且 static `strict` 不受节流；
+6. **异步合并落盘**：`DiskCheckpointer` 单槽保存最新代，静默 1.5 s、最长 10 s 后原子写图与清单；
+   写失败保留该代等待重试，stdio EOF 后同步 `flush` 并对旧线程 join。Viz Bridge 在 API 入口用
+   「manifest_before → graph → manifest_after → graph_after」成对窗口和解析后复核热重载自己的不可变
+   单快照；启动装载也走同一 seqlock，无法合窗时标未提交并在下一次请求纠正，损坏/半提交不覆盖旧代。
 
-`refresh` 的语义保持"重新读盘",不隐式重建:重建要解析器,而 MCP 层不持有语言 provider。
+普通源码读取使用读前/读后元数据核验，Windows 短锁与活跃写入最多三次 `5/15/35 ms` 退避。
+最终仍在写入时使用最后一次字节做容错解析并保留 `racy`，而不是退回更旧的 `reuse_failed` 分片；
+半写/解析失败路径会作为 `SessionSync.failed_paths`/`unstable_paths` 返回，CLI 延迟到下一次查询重试，
+当次响应标 `stale`，既静默丢失更新也不当场空转追赶。`Graph::seal()` 在链接完成后释放永久去重集，
+后续变更再惰性重建。
 
 ### 8.6 语言覆盖度（已实现）
 
@@ -825,9 +862,10 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 实测（602 个 Rust 文件、约 9k 节点 / 15.6k 边，debug 构建，取 3 次中位数）：
 串行 1.18 s，自动线程数 0.50 s（≈2.4×），两种线程数产出完全相同的图。
 
-### 8.5 落盘
+### 8.5.1 落盘
 
-- 临时文件 + rename；Windows 先摘旧文件再 rename；
+- 同目录临时文件采用 `.<文件名>.<pid>.<seq>.tmp`，序号来自进程内 `AtomicU64`，不同线程/进程不共用临时名；
+- 写完后 rename 替换；Windows 短锁与替换冲突按有界退避重试，失败清理本轮临时文件；
 - 目录不存在时自动创建；
 - 索引损坏 → 全量重建；不静默降级。
 
@@ -1187,9 +1225,9 @@ client → tools/call {name, arguments}
 | `refresh` | — | JSON |
 
 `tools/list` 按档位暴露（`karta mcp --toolset core|full`，CLI 默认 `core`）：
-`core` 是上表里的 9 个高正交工具（`find_symbol`、`symbol_context`、`impact`、`trace_path`、
-`code_map`、`query_contracts`、`query_tables`、`query_architecture_check`、`status`），`full` 是
-进 `tools/call` 的全量 20 个。档位只压缩首轮 Schema 上下文，不限制调度，旧 Prompt 与内嵌
+`core` 是上表里的 10 个高正交工具（`find_symbol`、`symbol_context`、`impact`、`trace_path`、
+`code_map`、`query_contracts`、`query_tables`、`query_domain_files`、`query_architecture_check`、
+`status`），`full` 是进 `tools/call` 的全量 20 个。档位只压缩首轮 Schema 上下文，不限制调度，旧 Prompt 与内嵌
 微视图的内部调用照常工作；每个工具都带只读 `annotations`。
 
 `karta verify`（边精度审计）与夹具差分测试属于**维护手段**，不进 agent 工具面：
@@ -1420,8 +1458,8 @@ client → tools/call {name, arguments}
 | `--graph <file>` | `.karta/graph.json` | 查询/服务用图 |
 | `--root <dir>` | 从图路径推断 | `mcp` 的源码根(`<root>/.karta/graph.json`) |
 | `--auto-index` | 关 | `mcp` 启动时先跑一次增量索引 |
-| `--watch [secs]` | 关 | `mcp` 后台看守:原生 OS 文件事件 + 静默防抖(默认 2 秒)增量重建并热换图;监听不可用时退回同间隔轮询 |
-| `--toolset <core\|full>` | `core` | `mcp` 向模型暴露的工具档位(9 / 20);`tools/call` 不受档位限制 |
+| `--watch [secs]` | 兼容保留 | 原生监听与静默预热在 `mcp` 默认开启；该参数只兼容旧脚本，数值不再控制防抖。监听不可用时查询期自动升级全量对账 |
+| `--toolset <core\|full>` | `core` | `mcp` 向模型暴露的工具档位(10 / 20);`tools/call` 不受档位限制 |
 | `arch check --format <text\|json\|sarif>` | `text` | 架构校验输出;`--json` 仍是 `--format json` 的别名 |
 | `arch check --changed` | 关 | 只校验 Git 变更(`git diff` + 未跟踪文件)波及的模块 |
 | `arch check --baseline <file>` | — | 只把超出基线的违规当阻断(存量债务只提示) |
@@ -1653,7 +1691,7 @@ max_file_bytes = 1048576
 | `tree-sitter-python` / `-go` / `-java` / `-cpp` | 各语言语法树 | 分别仅 `karta-python` / `karta-go` / `karta-java` / `karta-cpp` |
 | `sqlparser` 0.58.0 | `.sql` DDL/迁移与源码嵌入式 SQL 的 AST 解析 | **Apache-2.0**；`default-features=false` + `features=["std"]`（serde/bigdecimal/visitor/recursive-protection 全关）；**仅** `karta-artifacts` 依赖，`karta-core` 与 `karta-viz-web` 的依赖树里没有它 |
 | `clap` | CLI 参数 | 仅 CLI |
-| `notify` 8 | `karta mcp --watch` 的原生 OS 文件事件（inotify / ReadDirectoryChangesW / FSEvents） | CC0-1.0 或 Artistic-2.0；**仅** `karta-cli` 依赖，`karta-core` / `karta-mcp` / `karta-viz-web` 的依赖树里没有它；不可用时退回轮询，不阻断启动 |
+| `notify` 8 | `karta mcp` 的原生 OS 文件事件（inotify / ReadDirectoryChangesW / FSEvents） | CC0-1.0 或 Artistic-2.0；**仅** `karta-cli` 依赖，`karta-core` / `karta-mcp` / `karta-viz-web` 的依赖树里没有它；不可用时查询期自动升级全量对账，不阻断启动 |
 | `tempfile` | 测试临时目录 | 仅 dev |
 | `react` / `react-dom` | Web 工作台组件 | MIT；仅 `web/` |
 | `@xyflow/react` | 富节点关系图与交互 | MIT；仅 `web/` |

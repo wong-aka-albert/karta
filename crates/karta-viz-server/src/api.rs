@@ -26,7 +26,7 @@ use karta_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Bridge, CachedArchSpec, flow_source_stale_warning};
+use crate::{Bridge, CachedArchSpec, VizSnapshot, flow_source_stale_warning};
 
 /// 查询串里的非空字符串参数。
 fn non_empty(query: &Query, key: &str) -> Option<String> {
@@ -296,7 +296,10 @@ impl Bridge {
         if_match: Option<&str>,
     ) -> ApiResponse {
         if target.starts_with("/api/") {
-            return match self.api(method, target, body, if_match) {
+            // 全请求只克隆一次快照:图、清单、盲区与流程快照锁定在同一代,绝不跨锁/跨代混读。
+            // 惰性热重载也发生在这里(路由前),所有 API 入口共用同一口径。
+            let snapshot = self.current_snapshot();
+            return match self.api(&snapshot, method, target, body, if_match) {
                 Ok(response) => response,
                 Err(error) => error.response(),
             };
@@ -312,6 +315,7 @@ impl Bridge {
 
     fn api(
         &self,
+        snapshot: &VizSnapshot,
         method: &str,
         target: &str,
         body: &str,
@@ -321,15 +325,21 @@ impl Bridge {
         let query = Query::parse(raw_query)?;
         match (method, path) {
             ("GET", "/api/status") => {
-                let mut status = IndexStatus::from_parts(&self.graph, Some(&self.manifest));
-                status.root = display_path(&self.root);
+                let mut status = IndexStatus::from_parts(&snapshot.graph, Some(&snapshot.manifest));
+                status.root = display_path(&snapshot.root);
                 status.stale = detect_stale(
-                    &self.root,
+                    &snapshot.root,
                     &karta_core::IndexOptions::default(),
-                    &self.manifest,
+                    &snapshot.manifest,
                 )
                 .ok();
-                Ok(ApiResponse::json(200, status))
+                // 热重载状态必须诚实:失败时仍服务上一代,但 state/error 明确写出来。
+                let mut body = serde_json::to_value(&status)
+                    .map_err(|error| ApiError::new(500, format!("状态序列化失败: {error}")))?;
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("hot_reload".into(), self.hot_reload_status(snapshot));
+                }
+                Ok(ApiResponse::json(200, body))
             }
             ("GET", "/api/search") => {
                 let kind = query
@@ -340,7 +350,7 @@ impl Bridge {
                     return Err(ApiError::new(400, "未知节点 kind"));
                 }
                 let hits = search(
-                    &self.graph,
+                    &snapshot.graph,
                     &SymbolQuery {
                         text: query.required("q")?.to_string(),
                         kind,
@@ -370,7 +380,7 @@ impl Bridge {
                     None
                 };
                 let view = architecture_view_with_spec(
-                    &self.graph,
+                    &snapshot.graph,
                     spec.as_ref(),
                     &ArchOptions {
                         filters: filters(&query, FilterOptions::default())?,
@@ -384,15 +394,15 @@ impl Bridge {
                 );
                 Ok(ApiResponse::json(200, view))
             }
-            ("GET", "/api/view/flow") => self.flow_view(&query),
-            ("POST", "/api/view/flow/batch-snapshots") => self.flow_batch_snapshots(body),
+            ("GET", "/api/view/flow") => self.flow_view(snapshot, &query),
+            ("POST", "/api/view/flow/batch-snapshots") => self.flow_batch_snapshots(snapshot, body),
             ("GET", "/api/view/domain") => {
                 let defaults = FilterOptions {
                     hide_tests: true,
                     ..FilterOptions::default()
                 };
                 let view = domain_model_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &DomainOptions {
                         filters: filters(&query, defaults)?,
                         scope: query
@@ -412,7 +422,7 @@ impl Bridge {
             ("GET", "/api/view/contracts") => {
                 let defaults = ContractOptions::default();
                 let view = contracts_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &ContractOptions {
                         filters: filters(&query, defaults.filters)?,
                         protocols: protocols(&query)?,
@@ -445,7 +455,7 @@ impl Bridge {
                     _ => return Err(ApiError::new(400, "mode 仅支持 ownership/erd")),
                 };
                 let view = data_model_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &DataModelOptions {
                         filters: filters(&query, defaults.filters)?,
                         mode,
@@ -476,7 +486,7 @@ impl Bridge {
                     None
                 };
                 let view = contributing_view_with_spec(
-                    &self.graph,
+                    &snapshot.graph,
                     spec.as_ref(),
                     src,
                     dst,
@@ -494,14 +504,14 @@ impl Bridge {
                 let target = query
                     .get("target")
                     .filter(|target| !target.is_empty())
-                    .map(|target| self.resolve(target))
+                    .map(|target| self.resolve(snapshot, target))
                     .transpose()?;
                 let defaults = FilterOptions {
                     relations: vec![Relation::Calls],
                     ..FilterOptions::default()
                 };
                 let view = butterfly_view(
-                    &self.graph,
+                    &snapshot.graph,
                     target.as_ref(),
                     &ButterflyOptions {
                         filters: filters(&query, defaults)?,
@@ -515,10 +525,10 @@ impl Bridge {
                 Ok(ApiResponse::json(200, view))
             }
             ("GET", "/api/view/path") => {
-                let from = self.resolve(query.required("from")?)?;
-                let to = self.resolve(query.required("to")?)?;
+                let from = self.resolve(snapshot, query.required("from")?)?;
+                let to = self.resolve(snapshot, query.required("to")?)?;
                 let view = trace_paths(
-                    &self.graph,
+                    &snapshot.graph,
                     &from,
                     &to,
                     &query.relations(vec![Relation::Calls]),
@@ -560,7 +570,7 @@ impl Bridge {
                     .filter(|value| !value.is_empty())
                     .map(str::to_string);
                 let view = dsm_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &DsmOptions {
                         filters: filters(&query, FilterOptions::default())?,
                         granularity,
@@ -581,8 +591,8 @@ impl Bridge {
                 };
                 let spec = self.current_spec()?;
                 let view = treemap_view_with_spec(
-                    &self.graph,
-                    &self.graph_file,
+                    &snapshot.graph,
+                    &snapshot.graph_file,
                     spec.as_ref(),
                     &TreemapOptions {
                         filters: filters(&query, FilterOptions::default())?,
@@ -594,14 +604,20 @@ impl Bridge {
             }
             ("GET", "/api/view/domains") => {
                 let spec = self.current_spec()?;
-                let output =
-                    compute_domains_with_spec(&self.graph, spec.as_ref(), &domain_options(&query)?);
+                let output = compute_domains_with_spec(
+                    &snapshot.graph,
+                    spec.as_ref(),
+                    &domain_options(&query)?,
+                );
                 Ok(ApiResponse::json(200, output.view))
             }
             ("GET", "/api/view/alignment") => {
                 let spec = self.current_spec()?;
-                let output =
-                    compute_domains_with_spec(&self.graph, spec.as_ref(), &domain_options(&query)?);
+                let output = compute_domains_with_spec(
+                    &snapshot.graph,
+                    spec.as_ref(),
+                    &domain_options(&query)?,
+                );
                 Ok(ApiResponse::json(200, domain_alignment_view(&output.view)))
             }
             ("GET", "/api/arch/spec") => {
@@ -689,7 +705,7 @@ impl Bridge {
                     _ => defaults.resolution,
                 };
                 let view = cluster_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &ClusterOptions {
                         filters: filters(&query, defaults.filters)?,
                         resolution,
@@ -723,7 +739,7 @@ impl Bridge {
                     load_arch_spec(&path).map_err(|error| ApiError::new(400, error.to_string()))?;
                 let defaults = ReflexionOptions::default();
                 let view = reflexion_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &spec,
                     &ReflexionOptions {
                         filters: filters(&query, defaults.filters)?,
@@ -752,7 +768,7 @@ impl Bridge {
             ("GET", "/api/view/events") => {
                 let defaults = EventsOptions::default();
                 let view = events_view(
-                    &self.graph,
+                    &snapshot.graph,
                     &EventsOptions {
                         filters: filters(&query, defaults.filters)?,
                         brokers: event_brokers(&query)?,
@@ -813,7 +829,7 @@ impl Bridge {
                     hops_out: query.usize("hops_out", 2)?,
                 };
                 let spec = if view == ExportView::Reflexion {
-                    let root = Path::new(&self.graph_file.root);
+                    let root = Path::new(&snapshot.graph_file.root);
                     let path = find_arch_spec(root).ok_or_else(|| {
                         ApiError::new(400, "没找到 karta.arch.toml;先 `karta arch init`")
                     })?;
@@ -824,8 +840,8 @@ impl Bridge {
                     None
                 };
                 let document = export_view(
-                    &self.graph,
-                    &self.graph_file,
+                    &snapshot.graph,
+                    &snapshot.graph_file,
                     view,
                     &request,
                     &options,
@@ -836,7 +852,7 @@ impl Bridge {
             }
             ("GET", "/api/overlay/audit") => Ok(ApiResponse::json(
                 200,
-                audit_overlay(&self.graph, &self.graph_file, &self.manifest),
+                audit_overlay(&snapshot.graph, &snapshot.graph_file, &snapshot.manifest),
             )),
             ("POST", "/api/overlay/impact") => {
                 let value: Value = serde_json::from_str(body)
@@ -850,7 +866,7 @@ impl Bridge {
                     let target = value
                         .as_str()
                         .ok_or_else(|| ApiError::new(400, "targets 必须是字符串数组"))?;
-                    match self.resolve(target) {
+                    match self.resolve(snapshot, target) {
                         Ok(target) => targets.push(target),
                         // git diff 常含未纳入索引的文件；这些文件没有图内波及面。
                         Err(_) if target.starts_with("file:") => continue,
@@ -869,7 +885,7 @@ impl Bridge {
                     .unwrap_or(50);
                 Ok(ApiResponse::json(
                     200,
-                    impact_overlay(&self.graph, &targets, depth, limit),
+                    impact_overlay(&snapshot.graph, &targets, depth, limit),
                 ))
             }
             ("GET", "/api/git-diff") => Ok(ApiResponse::json(200, self.git_diff())),
@@ -883,7 +899,7 @@ impl Bridge {
                     _ => defaults.resolution,
                 };
                 let draft = arch_init_draft(
-                    &self.graph,
+                    &snapshot.graph,
                     &ArchInitOptions {
                         cluster: ClusterOptions {
                             filters: filters(&query, defaults.filters.clone())?,
@@ -906,9 +922,41 @@ impl Bridge {
                     }),
                 ))
             }
-            ("GET", "/api/source") => self.source(&query),
+            ("GET", "/api/source") => self.source(snapshot, &query),
             _ => Err(ApiError::new(404, "未知 API 或方法")),
         }
+    }
+
+    /// `/api/status` 的 `hot_reload` 段:哪一代、是否保持静态、最近一次换代失败原因。
+    ///
+    /// 热重载失败时服务继续读上一代(可读),但这里必须 `state: "error"` 并给出原因,
+    /// 不让用户把旧图当成磁盘现状。失败状态只在与**本响应这一代**同代时报告:
+    /// `generation`、图数据与 `hot_reload` 全部来自同一份 [`VizSnapshot`](crate::VizSnapshot),
+    /// 不会出现「旧代的错误 + 新代的代号」这种跨锁撕裂。
+    fn hot_reload_status(&self, snapshot: &VizSnapshot) -> Value {
+        let failure = self
+            .reload_failure()
+            .filter(|failure| failure.generation == snapshot.generation);
+        let state = if failure.is_some() {
+            "error"
+        } else if self.graph_path.is_some() {
+            "ready"
+        } else {
+            "static"
+        };
+        json!({
+            "enabled": self.graph_path.is_some(),
+            "generation": snapshot.generation,
+            "state": state,
+            "graph_path": self.graph_path.as_deref().map(display_path),
+            "manifest_present": snapshot.manifest_present,
+            "pair_uncommitted": snapshot.pair_uncommitted,
+            "manifest_warning": snapshot.manifest_warning,
+            "flow_snapshots": snapshot.flow_snapshot_count(),
+            "flow_snapshot_error": snapshot.flow_snapshot_error,
+            "error": failure.as_ref().map(|failure| failure.message.clone()),
+            "error_age_ms": failure.as_ref().map(|failure| failure.age_ms),
+        })
     }
 
     /// 每次读取都按磁盘原文 SHA-256 校验内存缓存，外部修改立即失效。
@@ -973,8 +1021,9 @@ impl Bridge {
         Ok(path)
     }
 
-    fn resolve(&self, value: &str) -> Result<String, ApiError> {
-        resolve_target(&self.graph, value).map_err(|error| ApiError::new(400, error.to_string()))
+    fn resolve(&self, snapshot: &VizSnapshot, value: &str) -> Result<String, ApiError> {
+        resolve_target(&snapshot.graph, value)
+            .map_err(|error| ApiError::new(400, error.to_string()))
     }
 
     /// `GET /api/view/flow`:入口可以是 HTTP/RPC/MCP 端点、事件通道或函数/方法。
@@ -986,7 +1035,7 @@ impl Bridge {
     /// `snapshot_mode` 缺省为 `auto`:命中预构快照**只发生在**请求口径与快照生成口径一致、
     /// 且源码没有 stale 时;传入任何预算/过滤/展开参数都会改为现场构建(见
     /// [`snapshot_options_compatible`]),不会出现「参数被旧快照屏蔽」。
-    fn flow_view(&self, query: &Query) -> Result<ApiResponse, ApiError> {
+    fn flow_view(&self, snapshot: &VizSnapshot, query: &Query) -> Result<ApiResponse, ApiError> {
         let options = flow_options(query)?;
         let mode = snapshot_mode(query)?;
         let expanded = expanded_fn_ids(query);
@@ -994,17 +1043,17 @@ impl Bridge {
             .into_iter()
             .find_map(|key| non_empty(query, key));
         let entry = match requested {
-            Some(token) => Some(self.resolve_entry(&token)?),
+            Some(token) => Some(self.resolve_entry(snapshot, &token)?),
             None => None,
         };
-        let view = self.build_flow_view(entry.as_deref(), &options, &expanded, mode);
+        let view = self.build_flow_view(snapshot, entry.as_deref(), &options, &expanded, mode);
         Ok(ApiResponse::json(200, view))
     }
 
     /// 解析入口并核对它确实是业务入口(端点/事件通道/函数/方法)。
-    fn resolve_entry(&self, token: &str) -> Result<String, ApiError> {
-        let id = self.resolve(token)?;
-        match self.graph.node(&id).map(|node| node.kind) {
+    fn resolve_entry(&self, snapshot: &VizSnapshot, token: &str) -> Result<String, ApiError> {
+        let id = self.resolve(snapshot, token)?;
+        match snapshot.graph.node(&id).map(|node| node.kind) {
             Some(kind) if is_business_entry_kind(kind) => Ok(id),
             Some(_) => Err(ApiError::new(
                 400,
@@ -1020,14 +1069,15 @@ impl Bridge {
     /// 任一不满足就按请求参数现场构建,并把原因写进 `upgrade_hint`。
     fn build_flow_view(
         &self,
+        snapshot: &VizSnapshot,
         entry: Option<&str>,
         options: &FlowOptions,
         expanded: &BTreeSet<String>,
         mode: SnapshotMode,
     ) -> BusinessFlowView {
         let Some(entry) = entry else {
-            let mut view = business_flow_view(&self.graph, None, options);
-            let snapshots = self.flow_snapshot_count();
+            let mut view = business_flow_view(&snapshot.graph, None, options);
+            let snapshots = snapshot.flow_snapshot_count();
             if snapshots > 0 {
                 view.upgrade_hint = Some(format!(
                     "已装载 {snapshots} 个预构 ICFG 快照;传入 entry 命中后返回 cached_snapshot"
@@ -1038,13 +1088,13 @@ impl Bridge {
         // 预构快照能不能用,取决于「请求口径 == 快照生成口径」且「源码没在索引后改动」。
         let compatible = snapshot_options_compatible(options, expanded);
         let cached = matches!(mode, SnapshotMode::Auto | SnapshotMode::Cached)
-            .then(|| self.flow_snapshot(entry))
+            .then(|| snapshot.flow_snapshot(entry))
             .flatten();
         // `auto` 下跳过快照的原因;必须写进 `upgrade_hint`,不让用户参数或源码刷新静默失效。
         let mut snapshot_skip: Option<&'static str> = None;
         if let Some(mut view) = cached {
             view.analysis_mode = AnalysisMode::CachedSnapshot;
-            view.source_stale_warning = self.flow_stale_warning(&view);
+            view.source_stale_warning = self.flow_stale_warning(snapshot, &view);
             let skip = snapshot_skip_reason(compatible, view.source_stale_warning.is_some());
             if mode == SnapshotMode::Cached {
                 // 显式 `cached`:用户点名要预构快照,偏差只写进提示,不偷偷换成实时构建。
@@ -1067,7 +1117,7 @@ impl Bridge {
                 .is_some_and(|registry| !registry.is_empty());
         if use_live && let Some(registry) = self.cfg_extractors.as_deref() {
             let icfg = build_business_icfg(
-                &self.graph,
+                &snapshot.graph,
                 entry,
                 &IcfgBuildOptions {
                     flow: options.clone(),
@@ -1078,20 +1128,20 @@ impl Bridge {
                 &self.cfg_cache,
             );
             let mut view = business_flow_view_from_icfg(
-                &self.graph,
+                &snapshot.graph,
                 &entry.to_string(),
                 options,
                 icfg,
                 AnalysisMode::FullIcfg,
             );
-            view.source_stale_warning = self.flow_stale_warning(&view);
+            view.source_stale_warning = self.flow_stale_warning(snapshot, &view);
             if let Some(reason) = snapshot_skip {
                 view.upgrade_hint = Some(format!("本次未复用预构快照(已按请求口径构建):{reason}"));
             }
             return view;
         }
-        let mut view = business_flow_view(&self.graph, Some(&entry.to_string()), options);
-        view.source_stale_warning = self.flow_stale_warning(&view);
+        let mut view = business_flow_view(&snapshot.graph, Some(&entry.to_string()), options);
+        view.source_stale_warning = self.flow_stale_warning(snapshot, &view);
         if mode == SnapshotMode::Cached {
             view.upgrade_hint = Some(
                 "没有该入口的预构快照;生成 `.karta/flow-snapshots.json` 或注入 CFG 降级器后可升级"
@@ -1110,12 +1160,20 @@ impl Bridge {
     ///
     /// 「源文件改动」这条路绝不静默:命中时把文件样本写进 `source_stale_warning`,
     /// 让 agent 知道当前分支可能已经不是磁盘上的代码。
-    fn flow_stale_warning(&self, view: &BusinessFlowView) -> Option<String> {
-        flow_source_stale_warning(&self.manifest, &self.source_reader, view)
+    fn flow_stale_warning(
+        &self,
+        snapshot: &VizSnapshot,
+        view: &BusinessFlowView,
+    ) -> Option<String> {
+        flow_source_stale_warning(&snapshot.manifest, &self.source_reader, view)
     }
 
     /// `POST /api/view/flow/batch-snapshots`:一次为多个入口生成预构快照包。
-    fn flow_batch_snapshots(&self, body: &str) -> Result<ApiResponse, ApiError> {
+    fn flow_batch_snapshots(
+        &self,
+        snapshot: &VizSnapshot,
+        body: &str,
+    ) -> Result<ApiResponse, ApiError> {
         let request: Value = serde_json::from_str(body)
             .map_err(|error| ApiError::new(400, format!("请求体不是合法 JSON: {error}")))?;
         let entries = match request.get("entries") {
@@ -1142,18 +1200,19 @@ impl Bridge {
                 .map(str::trim)
                 .filter(|token| !token.is_empty())
                 .ok_or_else(|| ApiError::new(400, "entries 元素必须是非空字符串"))?;
-            let id = self.resolve_entry(token)?;
+            let id = self.resolve_entry(snapshot, token)?;
             // 批量生成快照时强制现场构建(不把已有快照再抄一遍);没有降级器则降级。
-            let view = self.build_flow_view(Some(&id), &options, &expanded, SnapshotMode::Full);
+            let view =
+                self.build_flow_view(snapshot, Some(&id), &options, &expanded, SnapshotMode::Full);
             bundle.views.insert(id, view);
         }
         Ok(ApiResponse::json(200, bundle))
     }
 
-    fn source(&self, query: &Query) -> Result<ApiResponse, ApiError> {
+    fn source(&self, snapshot: &VizSnapshot, query: &Query) -> Result<ApiResponse, ApiError> {
         let file = query.required("file")?.replace('\\', "/");
         let relative = safe_relative(&file)?;
-        let candidate = self.root.join(&relative);
+        let candidate = snapshot.root.join(&relative);
         let canonical = fs::canonicalize(&candidate).map_err(|error| {
             let status = if error.kind() == std::io::ErrorKind::NotFound {
                 404
@@ -3254,6 +3313,7 @@ reason = "a 不得依赖别人"
                 // 故意写错:磁盘内容戳一定与它不同。
                 hash: "0000000000000000".into(),
                 lines: 3,
+                ..karta_core::FileStamp::default()
             },
         );
         manifest.files.insert(
@@ -3263,6 +3323,7 @@ reason = "a 不得依赖别人"
                 mtime_ms: 1,
                 hash: crate::fnv1a64_hex(store_source.as_bytes()),
                 lines: 1,
+                ..karta_core::FileStamp::default()
             },
         );
         (dir, graph, manifest)
@@ -3357,6 +3418,11 @@ reason = "a 不得依赖别人"
     /// 快照节点的 `file` 固定指向 `crates/api/src/handler.rs`,这样清单内容戳写错时
     /// `source_stale_warning`(以及 `auto` 的 stale 判定)都会命中。
     fn write_flow_snapshot(dir: &TempDir, entry: &str) {
+        write_flow_bundle(dir, entry, "snapshot::entry");
+    }
+
+    /// 按入口写单视图快照包;`node_id` 让不同代快照内容可辨识(热重载测试用)。
+    fn write_flow_bundle(dir: &TempDir, entry: &str, node_id: &str) {
         let mut bundle = FlowSnapshotBundle::default();
         let mut view = BusinessFlowView {
             analysis_mode: AnalysisMode::FullIcfg,
@@ -3375,15 +3441,15 @@ reason = "a 不得依赖别人"
             ..BusinessFlowView::default()
         };
         view.icfg_nodes.push(karta_core::IcfgNode {
-            id: "snapshot::entry".into(),
-            label: "snapshot entry".into(),
+            id: node_id.into(),
+            label: node_id.into(),
             file: "crates/api/src/handler.rs".into(),
             line: 1,
             ..karta_core::IcfgNode::default()
         });
         view.decision_tree.push(karta_core::DecisionTreeNode {
-            id: "snapshot::entry".into(),
-            label: "snapshot entry".into(),
+            id: node_id.into(),
+            label: node_id.into(),
             ..karta_core::DecisionTreeNode::default()
         });
         bundle.views.insert(entry.into(), view);
@@ -3693,5 +3759,1120 @@ reason = "a 不得依赖别人"
                 "符号链接逃逸必须被拒绝"
             );
         }
+    }
+
+    /// 解析一次 API 响应体;`handle` 是 crate 内部入口,与 HTTP 服务共用同一条路由。
+    fn api_json(bridge: &Bridge, method: &str, target: &str, body: &str) -> (u16, Value) {
+        let response = bridge.handle(method, target, body);
+        (
+            response.status,
+            serde_json::from_slice(&response.body).expect("JSON 响应"),
+        )
+    }
+
+    /// 按 `karta index` 的落盘顺序把 (图, 清单) 原子写到 `<dir>/.karta/`:
+    /// 先 `graph.json` 后 `manifest.json`,热重载据此后置的清单判定一次提交。
+    fn write_index_pair(dir: &TempDir, graph: &Graph, manifest: &IndexManifest) {
+        write_graph_file(dir, graph);
+        write_manifest_file(dir, manifest);
+    }
+
+    /// 只写 `graph.json`(模拟索引提交窗口的前半程)。
+    fn write_graph_file(dir: &TempDir, graph: &Graph) {
+        write_graph_at(&dir.path().join(".karta"), graph);
+    }
+
+    /// 往指定 `.karta` 目录写 `graph.json`(路径版,供测试探针在别的线程/闭包里使用)。
+    fn write_graph_at(karta: &Path, graph: &Graph) {
+        fs::create_dir_all(karta).unwrap();
+        let root = fs::canonicalize(karta.parent().unwrap()).unwrap();
+        let graph_file = GraphFile::from_parts(graph, &display_path(&root), Vec::new());
+        let graph_path = karta.join("graph.json");
+        let mut attempts = 0;
+        while let Err(error) = graph_file.save_atomic(&graph_path) {
+            attempts += 1;
+            assert!(
+                attempts < 40,
+                "写 {} 失败: {error}",
+                display_path(&graph_path)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// 只写 `manifest.json`(模拟索引提交窗口的后半程/提交标记)。
+    fn write_manifest_file(dir: &TempDir, manifest: &IndexManifest) {
+        write_manifest_at(&dir.path().join(".karta"), manifest);
+    }
+
+    /// 往指定 `.karta` 目录写 `manifest.json`(路径版)。
+    fn write_manifest_at(karta: &Path, manifest: &IndexManifest) {
+        fs::create_dir_all(karta).unwrap();
+        let manifest_path = karta.join("manifest.json");
+        let mut attempts = 0;
+        while let Err(error) = manifest.save_atomic(&manifest_path) {
+            attempts += 1;
+            assert!(
+                attempts < 40,
+                "写 {} 失败: {error}",
+                display_path(&manifest_path)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// 把文件的 mtime 显式设成已知值(用于复现「同一 mtime 滴答落盘」)。
+    fn set_modified(path: &Path, modified: std::time::SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    /// 把 `target` 的 mtime 设成与 `reference` 完全相同。
+    fn force_same_mtime(target: &Path, reference: &Path) {
+        let modified = fs::metadata(reference).unwrap().modified().unwrap();
+        set_modified(target, modified);
+    }
+
+    /// 把字节直接写到 `path` 并强制 mtime(用于构造「同 metadata、不同内容」的产物)。
+    fn write_bytes_at(path: &Path, bytes: &[u8], modified: std::time::SystemTime) {
+        fs::write(path, bytes).unwrap();
+        set_modified(path, modified);
+    }
+
+    /// 清单的序列化字节(`serde_json` 口径,字段顺序固定)。
+    fn manifest_json(manifest: &IndexManifest) -> Vec<u8> {
+        serde_json::to_vec(manifest).unwrap()
+    }
+
+    /// 用 `kept_dirs` 里的填充串把清单补到与 `reference` 逐字节等长。
+    ///
+    /// 用于复现「同一 mtime 滴答、**同一长度**」下内容不同的两份清单:此时 metadata 完全
+    /// 相同,只有内容戳能把后一份认成一次新提交。
+    fn pad_manifest_to_match(manifest: &mut IndexManifest, reference: &[u8]) {
+        // `,"kept_dirs":[""]` 的固定开销,填充串只增加净内容长度。
+        const OVERHEAD: usize = ",\"kept_dirs\":[\"\"]".len();
+        let base = manifest_json(manifest).len();
+        let pad = reference
+            .len()
+            .checked_sub(base + OVERHEAD)
+            .expect("参照清单比待补齐清单还短,无法构造等长对");
+        manifest.kept_dirs = vec!["x".repeat(pad)];
+        assert_eq!(
+            manifest_json(manifest).len(),
+            reference.len(),
+            "补齐后两份清单必须逐字节等长"
+        );
+    }
+
+    /// 真实落盘的热重载夹具:节点数、清单 `extractor` 与覆盖率逐代可区分。
+    fn hot_reload_parts(
+        dir: &TempDir,
+        symbols: &[&str],
+        extractor: &str,
+    ) -> (Graph, IndexManifest) {
+        let source = "pub fn alpha() {}\n";
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), source).unwrap();
+        let mut graph = Graph::new();
+        graph.add_node(Node::file_with_meta("src/lib.rs", 1, Some("rust")));
+        for symbol in symbols {
+            graph.add_node(Node {
+                id: format!("src/lib.rs::{symbol}"),
+                label: (*symbol).into(),
+                kind: NodeKind::Function,
+                file: "src/lib.rs".into(),
+                line: 1,
+                end_line: 2,
+                signature: Some(format!("pub fn {symbol}()")),
+                language: Some("rust".into()),
+            });
+        }
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let mut manifest = IndexManifest::new(&root, extractor);
+        manifest.files.insert(
+            "src/lib.rs".into(),
+            karta_core::FileStamp {
+                size: source.len() as u64,
+                hash: crate::fnv1a64_hex(source.as_bytes()),
+                lines: 1,
+                ..karta_core::FileStamp::default()
+            },
+        );
+        manifest.coverage.insert(
+            "rust".into(),
+            LanguageCoverage {
+                files: symbols.len(),
+                extracted: symbols.len(),
+            },
+        );
+        (graph, manifest)
+    }
+
+    fn hit_ids(body: &Value) -> Vec<String> {
+        body["hits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| hit["id"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// 真实重写 `graph.json` + `manifest.json` 后,下一次 API 必须看到新节点。
+    #[test]
+    fn hot_reload_publishes_rewritten_graph_and_manifest_on_next_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        assert_eq!(bridge.generation(), 1);
+        assert_eq!(
+            bridge.graph_path().map(display_path),
+            Some(display_path(&fs::canonicalize(&graph_path).unwrap()))
+        );
+
+        let (status, first) = api_json(&bridge, "GET", "/api/search?q=alpha&limit=10", "");
+        assert_eq!(status, 200, "{first}");
+        assert!(hit_ids(&first).iter().any(|id| id == "src/lib.rs::alpha"));
+        let (_, missing) = api_json(&bridge, "GET", "/api/search?q=beta&limit=10", "");
+        assert!(!hit_ids(&missing).iter().any(|id| id == "src/lib.rs::beta"));
+
+        // 第二代:图与清单一起重写(真实 save_atomic)。
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["alpha", "beta"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        let (status, second) = api_json(&bridge, "GET", "/api/search?q=beta&limit=10", "");
+        assert_eq!(status, 200, "{second}");
+        assert!(
+            hit_ids(&second).iter().any(|id| id == "src/lib.rs::beta"),
+            "下一次 API 必须看到新图节点: {second}"
+        );
+        assert!(
+            bridge.generation() >= 2,
+            "重写产物后必须发布新一代,实际 {}",
+            bridge.generation()
+        );
+
+        // 图与清单必须同代:节点数来自新图,extractor 来自新清单。
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["nodes"], 3, "新图 1 文件 + alpha + beta: {state}");
+        assert_eq!(state["extractor"], "gen_b", "清单必须与图同代: {state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["generation"], bridge.generation());
+        assert_eq!(state["hot_reload"]["manifest_present"], true);
+        assert_eq!(state["hot_reload"]["enabled"], true);
+    }
+
+    /// 损坏的新图不能换掉上一代:服务保持可读,`/api/status` 必须诚实报错;修复后自动恢复。
+    #[test]
+    fn corrupt_new_graph_keeps_previous_snapshot_and_reports_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        // 半写/损坏的新图(JSON 不完整)。
+        fs::write(&graph_path, b"{\"schema\":4,\"nodes\":[").unwrap();
+        let (status, hits) = api_json(&bridge, "GET", "/api/search?q=alpha&limit=10", "");
+        assert_eq!(status, 200, "换代失败时必须继续可读: {hits}");
+        assert!(
+            hit_ids(&hits).iter().any(|id| id == "src/lib.rs::alpha"),
+            "上一代图不能被清空: {hits}"
+        );
+
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["nodes"], 2, "仍是上一代图: {state}");
+        assert_eq!(state["extractor"], "gen_a", "仍是上一代清单: {state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert_eq!(state["hot_reload"]["generation"], 1, "{state}");
+        assert!(
+            state["hot_reload"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("graph.json")),
+            "错误必须点名损坏的产物: {state}"
+        );
+
+        // 修复:合法的新一代图 + 清单,下一次请求恢复 ready 并看到新节点。
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["gamma"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        let (status, hits) = api_json(&bridge, "GET", "/api/search?q=gamma&limit=10", "");
+        assert_eq!(status, 200, "{hits}");
+        assert!(
+            hit_ids(&hits).iter().any(|id| id == "src/lib.rs::gamma"),
+            "修复后必须装载新图: {hits}"
+        );
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+        assert_eq!(state["extractor"], "gen_b", "{state}");
+    }
+
+    /// `flow-snapshots.json` 随代重载:新一代图/清单/快照一起发布,旧代快照不能残留。
+    #[test]
+    fn hot_reload_swaps_flow_snapshots_with_generation() {
+        let (dir, graph_a, manifest_a) = flow_fixture_parts();
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        write_flow_bundle(&dir, "endpoint:http:GET:/api/orders", "snapshot::a");
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        assert_eq!(bridge.flow_snapshot_count(), 1);
+        let (status, view) = api_json(
+            &bridge,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/orders&snapshot_mode=cached",
+            "",
+        );
+        assert_eq!(status, 200, "{view}");
+        assert_eq!(view["icfg_nodes"][0]["id"], "snapshot::a");
+
+        // 第二代:新增端点 /api/invoices,清单同步换代,快照包只含新入口。
+        let handler = "crates/api/src/handler.rs";
+        let mut graph_b = graph_a.clone();
+        graph_b.add_node(Node {
+            id: "endpoint:http:GET:/api/invoices".into(),
+            label: "/api/invoices".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: handler.into(),
+            line: 1,
+            end_line: 2,
+            signature: Some("fn invoice()".into()),
+            language: Some("rust".into()),
+        });
+        graph_b.add_edge(Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "endpoint:http:GET:/api/invoices".into(),
+            dst: "crates/api/src/handler.rs::handle".into(),
+            relation: Relation::HandledBy,
+            confidence: Confidence::Extracted,
+            file: Some(handler.into()),
+            line: 1,
+        });
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let manifest_b = IndexManifest::new(&root, "rust-b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        write_flow_bundle(&dir, "endpoint:http:GET:/api/invoices", "snapshot::b");
+        assert_eq!(bridge.flow_snapshot_count(), 1, "未换代前仍是旧代快照包");
+
+        let (status, view) = api_json(
+            &bridge,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/invoices&snapshot_mode=cached",
+            "",
+        );
+        assert_eq!(status, 200, "{view}");
+        assert_eq!(
+            view["analysis_mode"], "cached_snapshot",
+            "新一代快照必须跟随新图发布: {view}"
+        );
+        assert_eq!(view["icfg_nodes"][0]["id"], "snapshot::b", "{view}");
+
+        // 旧入口已不在新快照包里:显式 cached 也只能降级,并说清原因。
+        let (status, old) = api_json(
+            &bridge,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/orders&snapshot_mode=cached",
+            "",
+        );
+        assert_eq!(status, 200, "{old}");
+        assert_ne!(
+            old["analysis_mode"], "cached_snapshot",
+            "旧代快照不得残留: {old}"
+        );
+        assert!(
+            old["upgrade_hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("没有该入口的预构快照")),
+            "{old}"
+        );
+
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["flow_snapshots"], 1, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["extractor"], "rust-b", "{state}");
+
+        // 只重写 flow-snapshots.json(图/清单不动):流程快照也应换代,图与清单复用。
+        write_flow_bundle(&dir, "endpoint:http:GET:/api/orders", "snapshot::c");
+        let (status, view) = api_json(
+            &bridge,
+            "GET",
+            "/api/view/flow?entry=endpoint:http:GET:/api/orders&snapshot_mode=cached",
+            "",
+        );
+        assert_eq!(status, 200, "{view}");
+        assert_eq!(view["analysis_mode"], "cached_snapshot", "{view}");
+        assert_eq!(view["icfg_nodes"][0]["id"], "snapshot::c", "{view}");
+    }
+
+    /// 真实 HTTP 服务也走同一条惰性热重载入口(server 只转发,不绕过快照)。
+    #[test]
+    fn hot_reload_is_visible_through_http_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let server = Bridge::open(&graph_path, None).unwrap().spawn(0).unwrap();
+        let address = server.local_addr();
+
+        let (status, hits) = request(address, "GET", "/api/search?q=alpha&limit=10", "");
+        assert_eq!(status, 200, "{hits}");
+        assert!(hit_ids(&hits).iter().any(|id| id == "src/lib.rs::alpha"));
+
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["delta"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        let (status, hits) = request(address, "GET", "/api/search?q=delta&limit=10", "");
+        assert_eq!(status, 200, "{hits}");
+        assert!(
+            hit_ids(&hits).iter().any(|id| id == "src/lib.rs::delta"),
+            "运行中的 HTTP 服务下一次请求必须看到新一代: {hits}"
+        );
+        let (status, state) = request(address, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+    }
+
+    /// 启动时撞上索引提交窗口(图已落盘、清单未落盘):先诚实标注/可读,清单落盘后自动校正。
+    #[test]
+    fn half_committed_pair_at_open_is_corrected_after_manifest_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["alpha", "beta"], "gen_b");
+        // 只写图,模拟索引尚未提交清单。
+        write_graph_file(&dir, &graph_b);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        // 启动代是半对:状态必须标注,不能假装 ready。
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["pair_uncommitted"], true, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert!(
+            state["hot_reload"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("manifest.json")),
+            "{state}"
+        );
+
+        // 清单落盘:下一次请求装载完整新代,半对标记清除,新节点可见。
+        write_manifest_file(&dir, &manifest_b);
+        let (status, hits) = api_json(&bridge, "GET", "/api/search?q=beta&limit=10", "");
+        assert_eq!(status, 200, "{hits}");
+        assert!(
+            hit_ids(&hits).iter().any(|id| id == "src/lib.rs::beta"),
+            "清单落盘后必须装载新代: {hits}"
+        );
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["pair_uncommitted"], false, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["extractor"], "gen_b", "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+    }
+
+    /// 删除 graph.json 后仍可读上一代并诚实报错;重新落盘后下一次请求恢复。
+    #[test]
+    fn deleted_graph_keeps_previous_snapshot_then_reloads_on_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        fs::remove_file(&graph_path).unwrap();
+        let (status, hits) = api_json(&bridge, "GET", "/api/search?q=alpha&limit=10", "");
+        assert_eq!(status, 200, "文件消失时必须继续可读上一代: {hits}");
+        assert!(hit_ids(&hits).iter().any(|id| id == "src/lib.rs::alpha"));
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert!(
+            state["hot_reload"]["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("graph.json")),
+            "{state}"
+        );
+
+        // 重新落盘新一代:删除 → 新增的变化必须被下一次请求捕获。
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["omega"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        let (status, hits) = api_json(&bridge, "GET", "/api/search?q=omega&limit=10", "");
+        assert_eq!(status, 200, "{hits}");
+        assert!(
+            hit_ids(&hits).iter().any(|id| id == "src/lib.rs::omega"),
+            "重新落盘后必须装载新图: {hits}"
+        );
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+    }
+
+    /// 并发请求 + 持续重写:任一响应里的图节点、清单 `extractor` 与覆盖率必须同代。
+    ///
+    /// 写入侧故意在 `graph.json` 与 `manifest.json` 之间留 40 ms「只提交了一半」的窗口
+    /// (真实索引也是两次原子替换),并让读者在窗口内持续请求:任何「新图 + 旧清单」的
+    /// 半代发布都会被这里抓住;正确的实现必须继续服务上一代整对产物。
+    ///
+    /// 写入侧每轮还会等每个读者在「整对已提交」的状态上再完成两次请求:第二次请求必然
+    /// 在清单落盘之后**开始**,所以每个读者都能在每一代已提交的状态上采样。「两代都
+    /// 观测到」因此不再依赖调度运气(慢机器/高负载下读者被饿死不会把断言拖成偶发失败),
+    /// 断言本身仍然只验证「有没有撕裂」。
+    #[test]
+    fn concurrent_requests_never_see_torn_graph_and_manifest() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Barrier, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["alpha", "beta", "gamma"], "gen_b");
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        // 每一代的可辨识指纹:节点数 = 1 文件节点 + 符号数,覆盖率 files = 符号数。
+        let fingerprint = |value: &Value| -> (u64, String, u64) {
+            (
+                value["nodes"].as_u64().expect("nodes"),
+                value["extractor"].as_str().expect("extractor").to_string(),
+                value["coverage"]["rust"]["files"]
+                    .as_u64()
+                    .expect("coverage"),
+            )
+        };
+        let observed: Mutex<BTreeMap<(u64, String, u64), usize>> = Mutex::new(BTreeMap::new());
+        let observed = &observed;
+        let bridge = &bridge;
+        let stop = AtomicBool::new(false);
+        let stop = &stop;
+        // 读者数:写入侧的每轮等待按这个数逐个推进。
+        const READERS: usize = 3;
+        // 每个读者各自完成的请求数(写入侧据此等待,而不是靠 sleep 猜调度)。
+        let progress: Vec<AtomicUsize> = (0..READERS).map(|_| AtomicUsize::new(0)).collect();
+        let progress = &progress;
+        let barrier = Barrier::new(READERS + 1);
+        let barrier = &barrier;
+        let dir = &dir;
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(move || {
+                barrier.wait();
+                for round in 0..10 {
+                    // 一半提交窗口:图已换代、清单仍是上一代 → 必须保留上一代整对产物。
+                    if round % 2 == 0 {
+                        write_graph_file(dir, &graph_b);
+                    } else {
+                        write_graph_file(dir, &graph_a);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    // 另一半:清单落盘,一次提交完成,下一次 API 才能看到新整对。
+                    if round % 2 == 0 {
+                        write_manifest_file(dir, &manifest_b);
+                    } else {
+                        write_manifest_file(dir, &manifest_a);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    // 等每个读者在**清单落盘之后**再开始一次请求:读者的进度计数在请求发出
+                    // 前自增,所以计数前进就说明有一次请求在提交完成之后才开始采样。有界等待,
+                    // 读者真的卡死时由断言报错,而不是在这里挂住。
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    for counter in progress {
+                        let target = counter.load(Ordering::Acquire).saturating_add(1);
+                        while counter.load(Ordering::Acquire) < target {
+                            if std::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                }
+                stop.store(true, Ordering::Release);
+            });
+            for counter in progress {
+                scope.spawn(move || {
+                    barrier.wait();
+                    let mut last_generation = 0_u64;
+                    let mut reads = 0_usize;
+                    while !stop.load(Ordering::Acquire) {
+                        // 先登记「这次请求即将发出」:写入侧据此确认读者一定在清单落盘之后
+                        // 才开始采样(而不是在提交窗口里发出、只读到半对)。
+                        counter.fetch_add(1, Ordering::Release);
+                        let (status, body) = api_json(bridge, "GET", "/api/status", "");
+                        assert_eq!(status, 200, "{body}");
+                        let fingerprint = fingerprint(&body);
+                        let consistent = matches!(
+                            fingerprint,
+                            (2, ref extractor, 1) if extractor == "gen_a"
+                        ) || matches!(
+                            fingerprint,
+                            (4, ref extractor, 3) if extractor == "gen_b"
+                        );
+                        assert!(
+                            consistent,
+                            "图与清单跨代撕裂(节点/清单/覆盖率来自不同代): {body}"
+                        );
+                        let generation = body["hot_reload"]["generation"]
+                            .as_u64()
+                            .expect("hot_reload.generation");
+                        assert!(
+                            generation >= last_generation,
+                            "发布代号必须单调: {generation} < {last_generation}"
+                        );
+                        last_generation = generation;
+                        reads += 1;
+                        observed
+                            .lock()
+                            .expect("观测表")
+                            .entry(fingerprint)
+                            .and_modify(|count| *count += 1)
+                            .or_insert(1);
+                    }
+                    assert!(reads > 0, "读者必须在写入期间至少完成一次请求");
+                });
+            }
+            writer.join().expect("写入线程");
+        });
+        let observed = observed.lock().expect("观测表");
+        assert!(
+            observed
+                .keys()
+                .any(|(_, extractor, _)| extractor == "gen_a"),
+            "必须观测到上一代: {observed:?}"
+        );
+        assert!(
+            observed
+                .keys()
+                .any(|(_, extractor, _)| extractor == "gen_b"),
+            "必须观测到新一代(说明读取确实跨越了提交窗口): {observed:?}"
+        );
+    }
+
+    /// 读取窗口内落地的提交 C:必须整段重读,绝不发布「B 的图 + C 的清单」撕裂对。
+    ///
+    /// 用成对读取探针把提交 C 精确插进「读完 graph.json、还没重读 manifest.json」这一瞬间,
+    /// 不依赖线程调度:没有窗口校验的实现会拿 graph_B 配 manifest_C 发布。
+    #[test]
+    fn commit_landing_inside_read_window_never_publishes_torn_pair() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        // 磁盘先出现一代 B(合法提交,读者还没装载),B 的图有 2 个符号。
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["alpha", "beta"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        // 窗口内再落地一代 C:C 的图有 3 个符号、清单 extractor 是 gen_c。
+        let (graph_c, manifest_c) = hot_reload_parts(&dir, &["alpha", "beta", "gamma"], "gen_c");
+
+        let probe_karta = dir.path().join(".karta");
+        let fired = Arc::new(AtomicBool::new(false));
+        let probe_fired = Arc::clone(&fired);
+        bridge.set_pair_read_probe(Some(Arc::new(move |stage: crate::PairReadStage| {
+            if stage == crate::PairReadStage::AfterGraph
+                && !probe_fired.swap(true, Ordering::SeqCst)
+            {
+                write_graph_at(&probe_karta, &graph_c);
+                write_manifest_at(&probe_karta, &manifest_c);
+            }
+        })));
+
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "探针必须在读取窗口内真的落地了提交 C"
+        );
+        // 撕裂对会是「B 的图(3 节点)+ C 的清单(gen_c)」;正确实现整段重读后一定是 C/C。
+        assert_eq!(
+            state["nodes"], 4,
+            "发布的图必须来自最新提交 C(1 文件 + 3 符号),不能是 B: {state}"
+        );
+        assert_eq!(state["extractor"], "gen_c", "清单必须是 C 的: {state}");
+        assert_eq!(
+            state["coverage"]["rust"]["files"], 3,
+            "覆盖率指纹也必须与图同代: {state}"
+        );
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["pair_uncommitted"], false, "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+
+        // 后续请求看到的是同一份稳定快照(没有残留的半对/错误)。
+        let (_, again) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(again["nodes"], 4, "{again}");
+        assert_eq!(again["extractor"], "gen_c", "{again}");
+        assert_eq!(again["hot_reload"]["state"], "ready", "{again}");
+    }
+
+    /// 合法提交:图字节与戳都没变,只有 `manifest.json` 落盘(同 mtime 滴答内改写)。
+    ///
+    /// 必须复用旧图发布新清单,不能当成「清单变了但图没变 = 撕裂」而拒绝。
+    #[test]
+    fn same_tick_manifest_only_commit_publishes_and_reuses_graph() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let manifest_path = dir.path().join(".karta").join("manifest.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        let first = bridge.snapshot();
+        assert_eq!(first.generation(), 1);
+
+        // 本轮编辑只动了注释:图与上一代逐字节相同,只有清单内容不同。
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let mut manifest_b = IndexManifest::new(&root, "gen_b");
+        manifest_b.files = manifest_a.files.clone();
+        manifest_b.coverage.insert(
+            "rust".into(),
+            LanguageCoverage {
+                files: 5,
+                extracted: 5,
+            },
+        );
+        write_manifest_file(&dir, &manifest_b);
+        // 同 mtime 滴答落盘:manifest 不比 graph 新,顺序校验不能把合法提交挡成半提交。
+        force_same_mtime(&manifest_path, &graph_path);
+
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["extractor"], "gen_b", "新清单必须发布: {state}");
+        assert_eq!(state["coverage"]["rust"]["files"], 5, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["error"], Value::Null, "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "{state}"
+        );
+
+        let second = bridge.snapshot();
+        assert!(second.generation() > first.generation(), "{state}");
+        assert!(
+            Arc::ptr_eq(&first.graph, &second.graph),
+            "图字节没变就必须复用同一份 graph(不重复解析)"
+        );
+        assert!(Arc::ptr_eq(&first.graph_file, &second.graph_file));
+        assert!(
+            !Arc::ptr_eq(&first.manifest, &second.manifest),
+            "清单必须换成新的"
+        );
+        assert_eq!(second.manifest.extractor, "gen_b");
+        assert_eq!(
+            second.stamps.graph.hash, first.stamps.graph.hash,
+            "复用旧图时内容戳不能变"
+        );
+
+        // 记录戳刷新后,后续请求不再反复换代。
+        let generation = bridge.generation();
+        let (_, steady) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(steady["extractor"], "gen_b", "{steady}");
+        assert_eq!(
+            bridge.generation(),
+            generation,
+            "戳已刷新,不应该每次请求都重新装载"
+        );
+    }
+
+    /// R2-M4:退避复核只比 metadata + **提交标记内容**,绝不整图读盘;
+    /// 同一 mtime 滴答内补齐的清单必须被立即识别成新提交(不能一直退避)。
+    #[test]
+    fn reload_backoff_skips_whole_graph_read_and_detects_same_tick_manifest_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let karta = dir.path().join(".karta");
+        let graph_path = karta.join("graph.json");
+        let manifest_path = karta.join("manifest.json");
+        // 产物落在 racy 窗口(2 s)之外:普通 stat 就足以判定「没变」,断言里不会混进
+        // 「racy 兜底本来就要读内容」的那一次读盘。
+        let graph_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+        let manifest_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(20);
+        set_modified(&graph_path, graph_mtime);
+        set_modified(&manifest_path, manifest_mtime);
+        let graph_bytes = fs::read(&graph_path).unwrap();
+        assert_eq!(graph_bytes[0], b'{', "graph.json 必须是 JSON 对象");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        assert_eq!(bridge.generation(), 1);
+
+        // 1) 让换代真的失败一次:清单 `root` 指向不存在的目录(图本身完全合法)。
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let missing_root = display_path(&dir.path().join("workspace-does-not-exist-at-all"));
+        let mut broken_manifest = IndexManifest::new(&root, "gen_ok");
+        broken_manifest.root = missing_root;
+        let broken_bytes = manifest_json(&broken_manifest);
+        write_bytes_at(&manifest_path, &broken_bytes, manifest_mtime);
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        let failure = bridge.reload_failure().expect("换代失败必须登记");
+        assert_eq!(failure.generation, 1, "失败必须绑定仍在服务的那一代");
+        let failure_message = failure.message.clone();
+        assert!(
+            failure_message.contains("manifest.json") && failure_message.contains("root"),
+            "失败必须点名清单的 root: {failure_message}"
+        );
+        // 把退避窗口起点钉在此刻:下面的断言只验证判定逻辑,不受上一个请求耗时影响。
+        bridge.force_reload_failure(&failure_message, failure.generation);
+
+        // 2) 图被换成**等长、同 mtime、内容损坏**的字节。退避判定若整图读盘,就会看到
+        //    内容变了 → 放行 → 报「解析 graph.json 失败」;正确实现只比 metadata,继续退避。
+        let mut corrupt_graph = graph_bytes.clone();
+        corrupt_graph[0] = b'[';
+        write_bytes_at(&graph_path, &corrupt_graph, graph_mtime);
+        assert!(
+            bridge.in_reload_backoff(&graph_path),
+            "同 metadata + 同清单内容 = 同一失败;退避判定不得因为读了图内容而放行"
+        );
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert_eq!(
+            state["hot_reload"]["error"], failure_message,
+            "退避窗内必须保留原失败,不能因为读图内容改判: {state}"
+        );
+        assert_eq!(state["hot_reload"]["generation"], 1, "{state}");
+        assert_eq!(state["nodes"], 2, "必须继续服务上一代图: {state}");
+
+        // 3) 同一 mtime 滴答、**同一长度**内补齐清单(= 一次真正的新提交):立即放行。
+        //    图还原成上一代字节(metadata 不变),清单换成合法 root 的等长字节。
+        write_bytes_at(&graph_path, &graph_bytes, graph_mtime);
+        let mut fixed_manifest = IndexManifest::new(&root, "gen_ok");
+        pad_manifest_to_match(&mut fixed_manifest, &broken_bytes);
+        let fixed_bytes = manifest_json(&fixed_manifest);
+        assert_ne!(fixed_bytes, broken_bytes, "内容必须真的不同");
+        write_bytes_at(&manifest_path, &fixed_bytes, manifest_mtime);
+        assert!(
+            !bridge.in_reload_backoff(&graph_path),
+            "同一 mtime 滴答内补齐的清单是新提交,必须立刻放行而不是继续退避"
+        );
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["extractor"], "gen_ok", "新清单必须发布: {state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["error"], Value::Null, "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "补齐清单后必须换代: {state}"
+        );
+        assert_eq!(state["nodes"], 2, "图字节没变就必须复用上一代图: {state}");
+
+        // 4) 记录戳刷新后稳定下来:后续请求不再反复换代。
+        let generation = bridge.generation();
+        let (_, steady) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(steady["extractor"], "gen_ok", "{steady}");
+        assert_eq!(bridge.generation(), generation, "{steady}");
+    }
+
+    /// 非空 `root` 无法 `canonicalize` 时必须拒绝换代,不能因为 `Err` 就跳过根校验。
+    #[test]
+    fn non_empty_root_that_cannot_be_canonicalized_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let manifest_path = dir.path().join(".karta").join("manifest.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        // 本机上不存在的目录:canonicalize 必然返回 Err。
+        let missing_root = display_path(&dir.path().join("workspace-does-not-exist"));
+
+        // (a) 图的 root 不可解析。
+        let graph_b = GraphFile::from_parts(&graph_a, &missing_root, Vec::new());
+        graph_b.save_atomic(&graph_path).unwrap();
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "换代失败仍要可读: {state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert_eq!(state["hot_reload"]["generation"], 1, "{state}");
+        let error = state["hot_reload"]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("root") && error.contains("graph.json"),
+            "必须点名不可解析的 root: {state}"
+        );
+        assert_eq!(state["extractor"], "gen_a", "必须保留上一代: {state}");
+
+        // (b) 清单的 root 不可解析(图换回合法、与上一代逐字节相同)。
+        write_graph_file(&dir, &graph_a);
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let mut manifest_b = IndexManifest::new(&root, "gen_b");
+        manifest_b.root = missing_root;
+        write_manifest_file(&dir, &manifest_b);
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        let error = state["hot_reload"]["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("root") && error.contains("manifest.json"),
+            "必须点名不可解析的 root: {state}"
+        );
+        assert_eq!(state["extractor"], "gen_a", "必须保留上一代清单: {state}");
+        assert!(manifest_path.is_file(), "拒绝的是清单内容,不是清单文件本身");
+    }
+
+    /// 退避期间的失败必须在「磁盘恢复上一代」或「成功发布新代」后清零,不能永久停在 error。
+    #[test]
+    fn reload_failure_clears_when_disk_recovers_or_new_commit_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let original = fs::read(&graph_path).unwrap();
+        let original_mtime = fs::metadata(&graph_path).unwrap().modified().unwrap();
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+
+        // 1) 损坏的新图:保留上一代 + 诚实报错。
+        fs::write(&graph_path, b"{\"schema\":4,\"nodes\":[").unwrap();
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        assert_eq!(state["hot_reload"]["generation"], 1, "{state}");
+        assert_eq!(state["nodes"], 2, "必须继续服务上一代: {state}");
+
+        // 2) 磁盘被原样恢复上一代(逐字节 + 同 mtime):不是错误,失败必须清零。
+        fs::write(&graph_path, &original).unwrap();
+        set_modified(&graph_path, original_mtime);
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(
+            state["hot_reload"]["state"], "ready",
+            "恢复上一代后必须清掉失败: {state}"
+        );
+        assert_eq!(state["hot_reload"]["error"], Value::Null, "{state}");
+        assert_eq!(state["nodes"], 2, "仍是上一代图: {state}");
+
+        // 3) 再次损坏 → 再恢复成「同内容不同戳」也必须清失败(内容戳才是真值)。
+        fs::write(&graph_path, b"{\"schema\":4,\"nodes\":[").unwrap();
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        fs::write(&graph_path, &original).unwrap();
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(
+            state["hot_reload"]["state"], "ready",
+            "同字节重写不算换代,但必须清失败: {state}"
+        );
+        assert_eq!(state["hot_reload"]["error"], Value::Null, "{state}");
+
+        // 4) 成功发布新一代同样清失败。
+        fs::write(&graph_path, b"{\"schema\":4,\"nodes\":[").unwrap();
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "error", "{state}");
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["beta"], "gen_b");
+        write_index_pair(&dir, &graph_b, &manifest_b);
+        let (_, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["error"], Value::Null, "{state}");
+        assert_eq!(state["extractor"], "gen_b", "{state}");
+        assert!(state["nodes"].as_u64().unwrap_or(0) >= 2, "{state}");
+    }
+
+    /// `hot_reload` 段必须与**同一份响应快照**同代:别的代登记的失败不能算到这一代头上。
+    #[test]
+    fn hot_reload_status_is_bound_to_the_response_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        let snapshot = bridge.snapshot();
+
+        // 属于「下一代」的失败:本次响应的这一代没有失败过,不能报 error。
+        bridge.force_reload_failure("属于下一代的失败", snapshot.generation() + 1);
+        let status = bridge.hot_reload_status(&snapshot);
+        assert_eq!(status["generation"], snapshot.generation());
+        assert_eq!(status["state"], "ready", "{status}");
+        assert_eq!(status["error"], Value::Null, "{status}");
+
+        // 同一份失败改成属于当前代:必须如实报告,代号仍是响应快照的代号。
+        bridge.force_reload_failure("本代换代失败", snapshot.generation());
+        let status = bridge.hot_reload_status(&snapshot);
+        assert_eq!(status["generation"], snapshot.generation());
+        assert_eq!(status["state"], "error", "{status}");
+        assert_eq!(status["error"], "本代换代失败", "{status}");
+        assert!(
+            status["error_age_ms"].as_u64().is_some(),
+            "错误年龄必须与同一份失败一起给出: {status}"
+        );
+    }
+
+    /// 磁盘恢复快路径只能清**本代**登记的失败:不能把另一代的失败顺手抹掉
+    /// (那会让仍然成立的换代错误从此在 `/api/status` 上消失)。
+    #[test]
+    fn disk_recovery_fast_path_keeps_failure_registered_for_another_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+        let bridge = Bridge::open(&graph_path, None).unwrap();
+        let snapshot = bridge.snapshot();
+
+        // 一条属于「下一代」的失败(例如并发换代之后才登记的失败)。
+        bridge.force_reload_failure("属于下一代的失败", snapshot.generation() + 1);
+        // 磁盘没有任何变化:本次请求走「磁盘已回到已发布代」的快路径。
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        let failure = bridge
+            .reload_failure()
+            .expect("另一代登记的失败不能被磁盘恢复快路径顺手抹掉");
+        assert_eq!(
+            failure.generation,
+            snapshot.generation() + 1,
+            "失败必须仍绑定原来那一代"
+        );
+        assert_eq!(failure.message, "属于下一代的失败");
+
+        // 本代登记的失败则必须被清掉:磁盘确实回到了已发布代的字节。
+        bridge.force_reload_failure("本代换代失败", snapshot.generation());
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert!(
+            bridge.reload_failure().is_none(),
+            "本代登记的失败在磁盘恢复后必须清掉"
+        );
+    }
+
+    /// 启动装载(`Bridge::open`)也走成对读取:窗口内落地的提交不能被当成「已提交的撕裂首代」。
+    ///
+    /// 旧实现是「先 `GraphFile::load`、后 `IndexManifest::load`」:探针在两步之间落地一代
+    /// B 时,首代就是「A 的图 + B 的清单」,而且 `pair_uncommitted` 按 mtime 判为 false,
+    /// 于是撕裂对会被当作 committed 一直服务到下一次写入。
+    #[test]
+    fn startup_commit_inside_open_window_never_becomes_committed_torn_pair() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+
+        // 启动读窗口内落地的一代 B:图 2 个符号、清单 extractor = gen_b。
+        let (graph_b, manifest_b) = hot_reload_parts(&dir, &["alpha", "beta"], "gen_b");
+        let probe_karta = dir.path().join(".karta");
+        let fired = Arc::new(AtomicBool::new(false));
+        let probe_fired = Arc::clone(&fired);
+        let probe = Arc::new(move |stage: crate::PairReadStage| {
+            if stage == crate::PairReadStage::AfterGraph
+                && !probe_fired.swap(true, Ordering::SeqCst)
+            {
+                write_graph_at(&probe_karta, &graph_b);
+                write_manifest_at(&probe_karta, &manifest_b);
+            }
+        });
+
+        let bridge = Bridge::open_with_probe(&graph_path, None, Some(probe)).unwrap();
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "探针必须在启动读窗口内真的落地了新提交"
+        );
+
+        let snapshot = bridge.snapshot();
+        assert_eq!(snapshot.generation, 1);
+        assert!(
+            !snapshot.pair_uncommitted,
+            "重读合窗后首代是完整的一对,不该再标未提交"
+        );
+        // 撕裂首代会是「A 的图(1 文件 + alpha = 2 节点)+ B 的清单(gen_b)」。
+        assert_eq!(
+            snapshot.graph().nodes().count(),
+            3,
+            "启动首代的图必须来自 B(1 文件 + alpha + beta),不能是 A"
+        );
+        assert_eq!(snapshot.manifest.extractor, "gen_b", "清单必须是 B 的");
+
+        // 第一次请求也不该再换代或报错:首代已经是 B/B 整对。
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["nodes"], 3, "{state}");
+        assert_eq!(state["extractor"], "gen_b", "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert_eq!(state["hot_reload"]["pair_uncommitted"], false, "{state}");
+        assert_eq!(state["hot_reload"]["generation"], 1, "{state}");
+    }
+
+    /// 启动读窗口一直合不上:首代必须显式标未提交,并由下一次请求按热重载纠正成整对。
+    #[test]
+    fn startup_window_that_never_seals_is_marked_uncommitted_and_corrected() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (graph_a, manifest_a) = hot_reload_parts(&dir, &["alpha"], "gen_a");
+        write_index_pair(&dir, &graph_a, &manifest_a);
+        let graph_path = dir.path().join(".karta").join("graph.json");
+
+        // 每次「读完图、还没重读清单」都再落一代:启动的每一次重试都合不上窗。
+        let names = ["alpha", "beta", "gamma", "delta"];
+        let mut commits = Vec::new();
+        for extra in 1..=crate::PAIR_READ_ATTEMPTS as usize {
+            let symbols: Vec<&str> = names.iter().copied().take(1 + extra).collect();
+            commits.push(hot_reload_parts(&dir, &symbols, &format!("gen_{extra}")));
+        }
+        let last_nodes = commits.last().unwrap().0.nodes().count();
+        let last_extractor = commits.last().unwrap().1.extractor.clone();
+
+        let probe_karta = dir.path().join(".karta");
+        let round = Arc::new(AtomicUsize::new(0));
+        let probe_round = Arc::clone(&round);
+        let probe_commits = Arc::new(commits);
+        let probe = Arc::new(move |stage: crate::PairReadStage| {
+            if stage != crate::PairReadStage::AfterGraph {
+                return;
+            }
+            let index = probe_round.fetch_add(1, Ordering::SeqCst);
+            let Some((graph, manifest)) = probe_commits.get(index) else {
+                return;
+            };
+            write_graph_at(&probe_karta, graph);
+            write_manifest_at(&probe_karta, manifest);
+        });
+
+        let bridge = Bridge::open_with_probe(&graph_path, None, Some(probe)).unwrap();
+        assert_eq!(
+            round.load(Ordering::SeqCst),
+            crate::PAIR_READ_ATTEMPTS as usize,
+            "启动必须把成对读取重试用完才放弃合窗"
+        );
+        let snapshot = bridge.snapshot();
+        assert!(
+            snapshot.pair_uncommitted,
+            "合不上窗的启动代必须显式标未提交,不能当作 committed 的首代"
+        );
+        assert_eq!(snapshot.generation, 1);
+
+        // 第一次请求就纠正:成对重读后发布真正同代的一整对,未提交标记随之清掉。
+        let (status, state) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(status, 200, "{state}");
+        assert_eq!(state["nodes"], last_nodes, "{state}");
+        assert_eq!(state["extractor"], last_extractor, "{state}");
+        assert_eq!(state["hot_reload"]["pair_uncommitted"], false, "{state}");
+        assert_eq!(state["hot_reload"]["state"], "ready", "{state}");
+        assert!(
+            state["hot_reload"]["generation"].as_u64().unwrap_or(0) >= 2,
+            "纠正必须发布新一代: {state}"
+        );
+
+        // 稳定下来:再请求一次不应再换代。
+        let generation = bridge.generation();
+        let (_, again) = api_json(&bridge, "GET", "/api/status", "");
+        assert_eq!(again["nodes"], last_nodes, "{again}");
+        assert_eq!(bridge.generation(), generation, "{again}");
     }
 }

@@ -3,7 +3,10 @@
 //! 本文件包含:
 //! - [`LinkStats`] —解析结果计数(落边 / 多义丢弃 / 无候选 / 占位物化);
 //! - [`Linker`] —按名字索引候选节点,单条引用的解析;
-//! - [`link_into`] —批量解析入口,把 [`UnresolvedRef`] 变成带 `INFERRED` 的边。
+//! - [`link_into`] / [`link_into_detailed`] —按整批引用落边;
+//! - [`link_detailed_by_file`] / [`link_with`] / [`link_with_prelinked`] —同一套规则,
+//!   额外按引用文件分账(增量会话的局部重链复用后两个);
+//! - [`prelink_event_channels`] —事件通道物化预扫(全引用级,增量会话单独复用)。
 //!
 //! 解析顺序(每一步都必须唯一,否则进入下一步):
 //! 1. 名字命中且节点种类相容的候选只有一个 → 落边;
@@ -11,7 +14,7 @@
 //! 3. 用调用方文件 `imports` 边指向的文件收窄候选;
 //! 4. 仍然多义 → **丢弃并计数**,绝不按"第一个匹配"或"度数最高"猜。
 //!
-//! 跨端规范引用(`endpoint:` / `table:`)走另一条通道:按**完整 ID 精确汇合**,
+//! 跨端规范引用(`endpoint:` / `table:` / `event:`)走另一条通道:按**完整 ID 精确汇合**,
 //! 不受语言隔离限制。HTTP 客户端调用在精确 ID 没有定义时,再按 `method` + 归一化段序列
 //! 查**全仓**路由 Trie([`crate::route`]):`GET /users/42` 因此能连到别的文件里定义的
 //! `GET /users/{param}`(静态段最多者优先,同精度多义直接丢弃、不挑一个)。
@@ -75,10 +78,15 @@ struct Candidate {
 /// 按名字索引候选节点的解析器。
 ///
 /// 候选表在构造时按节点 ID 排序,保证同一张图上的解析结果稳定。
+///
+/// 增量重链(`crate::session` 的 Phase 2)依赖 [`Linker::refresh_files`] 按文件局部更新
+/// 候选表:只需重建脏文件自己的符号桶,不必对整仓重新 `Linker::new`。
 #[derive(Debug, Default, Clone)]
 pub struct Linker {
     /// 展示名 → 候选(按 ID 排序)。
     by_label: HashMap<String, Vec<Candidate>>,
+    /// 文件 → 它贡献过的展示名(局部刷新时先摘除旧候选)。
+    by_file: BTreeMap<String, BTreeSet<String>>,
     /// 文件 → 语言(文件节点没有语言,取该文件里符号节点上的语言)。
     file_languages: HashMap<String, Option<String>>,
     /// workspace 内 crate 名(`-` 归一成 `_`)→ crate 根目录。
@@ -90,10 +98,22 @@ pub struct Linker {
     http_routes: HttpRoutes,
 }
 
+/// 全图候选表(`Linker`)的构建次数。
+///
+/// 只作诊断与回归门禁用:Phase 2 局部重链**不允许**让它增长(增长说明退化成了全链)。
+static LINKER_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 全图候选表已构建的次数(进程内累计)。
+pub fn linker_build_count() -> usize {
+    LINKER_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Linker {
     /// 从已有图(节点已全部加入)构造候选表;文件节点不参与。
     pub fn new(graph: &Graph) -> Self {
+        LINKER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut by_label: HashMap<String, Vec<Candidate>> = HashMap::new();
+        let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut file_languages: HashMap<String, Option<String>> = HashMap::new();
         let mut crates: Vec<(String, String)> = Vec::new();
         // 全仓路由索引的原料:图里**真实定义**的 HTTP 端点(建表时再按 ID 排序)。
@@ -127,6 +147,10 @@ impl Linker {
                     file: node.file.clone(),
                     language: node.language.clone(),
                 });
+            by_file
+                .entry(node.file.clone())
+                .or_default()
+                .insert(node.label.clone());
         }
         for candidates in by_label.values_mut() {
             candidates.sort_by(|left, right| left.id.cmp(&right.id));
@@ -138,10 +162,76 @@ impl Linker {
         endpoints.sort_by(|left, right| left.id.cmp(&right.id));
         Self {
             by_label,
+            by_file,
             file_languages,
             crates,
             http_routes: HttpRoutes::from_endpoints(&endpoints),
         }
+    }
+
+    /// 按文件局部刷新候选表(增量重链用):先摘掉这些文件的旧候选,再按当前图重建。
+    ///
+    /// 前提(由调用方的等价守卫保证):文件集合、规范中间节点定义集合与 `crates` 推导
+    /// 依据(文件节点)都没变——所以 `crates` 与 `http_routes` 无需重建;这里只更新
+    /// 符号候选桶与 `file_languages`。`placeholders`/派生节点都是规范中间节点,不进
+    /// 名字表,因此链接期新增它们也不会让候选表失效。
+    pub fn refresh_files(&mut self, graph: &Graph, files: &BTreeSet<String>) {
+        if files.is_empty() {
+            return;
+        }
+        for file in files {
+            self.file_languages.remove(file);
+            let Some(labels) = self.by_file.remove(file) else {
+                continue;
+            };
+            for label in labels {
+                let Some(candidates) = self.by_label.get_mut(&label) else {
+                    continue;
+                };
+                candidates.retain(|candidate| candidate.file != *file);
+                if candidates.is_empty() {
+                    self.by_label.remove(&label);
+                }
+            }
+        }
+        let mut touched: BTreeSet<String> = BTreeSet::new();
+        for node in graph.nodes() {
+            if !files.contains(&node.file)
+                || node.kind == NodeKind::File
+                || node.kind.is_canonical()
+            {
+                continue;
+            }
+            if node.language.is_some() {
+                self.file_languages
+                    .entry(node.file.clone())
+                    .or_insert_with(|| node.language.clone());
+            }
+            self.by_label
+                .entry(node.label.clone())
+                .or_default()
+                .push(Candidate {
+                    id: node.id.clone(),
+                    kind: node.kind,
+                    file: node.file.clone(),
+                    language: node.language.clone(),
+                });
+            self.by_file
+                .entry(node.file.clone())
+                .or_default()
+                .insert(node.label.clone());
+            touched.insert(node.label.clone());
+        }
+        for label in touched {
+            if let Some(candidates) = self.by_label.get_mut(&label) {
+                candidates.sort_by(|left, right| left.id.cmp(&right.id));
+            }
+        }
+    }
+
+    /// 已登记的候选文件数(诊断用)。
+    pub fn indexed_file_count(&self) -> usize {
+        self.by_file.len()
     }
 
     /// 限定路径首段是 workspace 内的 crate 名时,把剩余段当模块路径去对候选文件。
@@ -323,28 +413,119 @@ pub fn link_into(graph: &mut Graph, references: &[UnresolvedRef]) -> LinkStats {
 /// 为什么不是"引用总数 - 已解析数":调用方要按文件统计盲区,必须知道**哪一条**
 /// 没连上,不能只拿计数去猜。
 pub fn link_into_detailed(graph: &mut Graph, references: &[UnresolvedRef]) -> LinkOutcome {
+    let linked = link_detailed_by_file(graph, references);
+    LinkOutcome {
+        stats: linked.stats,
+        dropped: linked.dropped,
+    }
+}
+
+/// 单文件的链接计数与盲区明细。
+#[derive(Debug, Default, Clone)]
+pub struct FileLinkReport {
+    /// 该文件引用落成的计数。
+    pub stats: LinkStats,
+    /// 该文件没能落成边的引用(多义/无候选/源节点缺失)。
+    pub dropped: Vec<UnresolvedRef>,
+}
+
+/// 逐文件分账的链接结果。
+///
+/// [`LinkByFile::by_file`] 的计数之和恒等于 [`LinkByFile::stats`],唯一例外是
+/// [`LinkByFile::unanchored`]:事件通道物化是**链接前的全局预扫**,它的计数不归属
+/// 任何单个文件。局部重链(增量会话)按文件复用旧账,必须把这部分单独带上。
+#[derive(Debug, Default, Clone)]
+pub struct LinkByFile {
+    /// 全部计数。
+    pub stats: LinkStats,
+    /// 全部没落成边的引用,按输入顺序。
+    pub dropped: Vec<UnresolvedRef>,
+    /// 按引用文件分账的计数与盲区。
+    pub by_file: BTreeMap<String, FileLinkReport>,
+    /// 事件通道物化预扫产生的计数(不含在 `by_file` 里)。
+    pub unanchored: LinkStats,
+}
+
+/// 与 [`link_into_detailed`] **同一套规则**的链接,额外按引用文件分账。
+///
+/// 只多做一次"当前分组"的账簿快照,不改写任何解析分支:局部重链因此可以逐文件复用
+/// 旧计数,而不必复制一份链接规则。引用必须按 `file` 聚集(索引与会话都按文件顺序
+/// 产出引用);同一文件出现在不连续位置时,分账仍会把它们累加进同一个格子。
+pub fn link_detailed_by_file(graph: &mut Graph, references: &[UnresolvedRef]) -> LinkByFile {
     let linker = Linker::new(graph);
+    link_with(&linker, graph, references)
+}
+
+/// 用**调用方提供的候选表**完成链接(增量重链入口)。
+///
+/// 与 [`link_detailed_by_file`] 的解析分支逐字相同,区别只在候选表从哪来:
+/// 局部重链传 [`Linker::refresh_files`] 更新过的缓存表,全链传 [`Linker::new`]。
+///
+/// 会先跑一次事件通道物化预扫(全引用级)。调用方若已经用
+/// [`prelink_event_channels`] 对**全部**引用跑过,应改用 [`link_with_prelinked`],
+/// 否则同一批畸形事件 ID 会被计两次 `missing`。
+pub fn link_with(linker: &Linker, graph: &mut Graph, references: &[UnresolvedRef]) -> LinkByFile {
+    let unanchored = prelink_event_channels(graph, references);
+    link_with_inner(linker, graph, references, unanchored)
+}
+
+/// 与 [`link_with`] 完全同规则,但**跳过**事件通道预扫。
+///
+/// 只给"已经对全部引用跑过 [`prelink_event_channels`]"的增量路径用:预扫是跨文件
+/// 全局计数,局部重链若只按子集再扫一遍,`manifest.link.missing` 就会偏离全量。
+pub fn link_with_prelinked(
+    linker: &Linker,
+    graph: &mut Graph,
+    references: &[UnresolvedRef],
+) -> LinkByFile {
+    link_with_inner(linker, graph, references, LinkStats::default())
+}
+
+/// 链接主体:按引用文件分账 + 汇总计数。
+fn link_with_inner(
+    linker: &Linker,
+    graph: &mut Graph,
+    references: &[UnresolvedRef],
+    unanchored: LinkStats,
+) -> LinkByFile {
     let mut stats = LinkStats::default();
     let mut dropped: Vec<UnresolvedRef> = Vec::new();
-    // 事件通道要先物化再连边:订阅引用的 src 就是通道本身,先连后建会让整条边丢。
-    materialize_event_channels(graph, references, &mut stats);
+    let mut by_file: BTreeMap<String, FileLinkReport> = BTreeMap::new();
+    // 事件通道物化预扫的计数是全局的:分账从零开始,两边互不污染。
+    stats.materialized += unanchored.materialized;
+    stats.missing += unanchored.missing;
+    let mut group = LinkStats::default();
+    let mut group_file: Option<&str> = None;
     for reference in references {
+        // 引用按文件聚集:换文件时把上一组的账结掉。
+        if group_file != Some(reference.file.as_str()) {
+            if let Some(file) = group_file {
+                credit(&mut by_file, file, group);
+                stats.resolved += group.resolved;
+                stats.ambiguous += group.ambiguous;
+                stats.missing += group.missing;
+                stats.materialized += group.materialized;
+            }
+            group = LinkStats::default();
+            group_file = Some(reference.file.as_str());
+        }
         if graph.node(&reference.src).is_none() {
-            stats.missing += 1;
+            group.missing += 1;
+            record_drop(&mut by_file, &reference.file, reference);
             dropped.push(reference.clone());
             continue;
         }
         let resolved = match canonical_reference_kind(reference) {
-            Some(kind) => linker.resolve_canonical(graph, kind, reference, &mut stats),
+            Some(kind) => linker.resolve_canonical(graph, kind, reference, &mut group),
             // 订阅边的目标允许直接写**消费者节点 ID**(内联回调没有可解析的名字),
             // 命中就落边,没命中再退回普通符号解析。
             None if reference.relation == Relation::SubscribesEvent
                 && graph.node(&reference.name).is_some() =>
             {
-                stats.resolved += 1;
+                group.resolved += 1;
                 Some(reference.name.clone())
             }
-            None => linker.resolve(graph, reference, &mut stats),
+            None => linker.resolve(graph, reference, &mut group),
         };
         match resolved {
             Some(dst) if dst != reference.src => {
@@ -357,17 +538,57 @@ pub fn link_into_detailed(graph: &mut Graph, references: &[UnresolvedRef]) -> Li
             }
             // 解析到自己(自递归)不连边,但也**不算**盲区:目标是确定的。
             Some(_) => {}
-            None => dropped.push(reference.clone()),
+            None => {
+                record_drop(&mut by_file, &reference.file, reference);
+                dropped.push(reference.clone());
+            }
         }
     }
-    LinkOutcome { stats, dropped }
+    if let Some(file) = group_file {
+        credit(&mut by_file, file, group);
+        stats.resolved += group.resolved;
+        stats.ambiguous += group.ambiguous;
+        stats.missing += group.missing;
+        stats.materialized += group.materialized;
+    }
+    LinkByFile {
+        stats,
+        dropped,
+        by_file,
+        unanchored,
+    }
 }
 
-/// 为源码里出现的事件通道物化占位节点(只补缺失的)。
+/// 把一组的计数记到某个文件账上。
+fn credit(by_file: &mut BTreeMap<String, FileLinkReport>, file: &str, group: LinkStats) {
+    let entry = by_file.entry(file.to_string()).or_default();
+    entry.stats.resolved += group.resolved;
+    entry.stats.ambiguous += group.ambiguous;
+    entry.stats.missing += group.missing;
+    entry.stats.materialized += group.materialized;
+}
+
+/// 记一条盲区明细。
+fn record_drop(
+    by_file: &mut BTreeMap<String, FileLinkReport>,
+    file: &str,
+    reference: &UnresolvedRef,
+) {
+    by_file
+        .entry(file.to_string())
+        .or_default()
+        .dropped
+        .push(reference.clone());
+}
+
+/// 为源码里出现的事件通道物化占位节点(只补缺失的),并计入 `stats`。
 ///
 /// 锚点确定性:优先取**字典序最小的发布方** `file:line`;没有发布方时取字典序最小的
 /// 消费方。这样孤儿消费者也能得到可核实的位置,而增量重建时不会因为文件处理顺序不同
 /// 让占位节点在两次构建间漂移。
+///
+/// 公共入口 [`prelink_event_channels`] 是给增量会话用的:该预扫是**全引用级**的,局部
+/// 重链必须对全部引用(而不是只对重链子集)跑一遍,计数才能与全量构建对上。
 fn materialize_event_channels(
     graph: &mut Graph,
     references: &[UnresolvedRef],
@@ -409,10 +630,24 @@ fn materialize_event_channels(
     }
 }
 
-/// 这条引用是否指向规范中间节点(端点/表);是则返回目标节点种类。
+/// 事件通道物化预扫的公共入口(增量会话的局部重链复用同一份实现)。
+///
+/// 语义与 [`link_with`] 内部的预扫完全一致:按**全部**引用找出"被发布/订阅、但仓库内
+/// 没有定义"的事件通道,确定性物化占位节点。返回的 [`LinkStats`] 是全局计数
+/// (`materialized`/`missing`),可以整份并进本轮链接摘要。
+pub fn prelink_event_channels(graph: &mut Graph, references: &[UnresolvedRef]) -> LinkStats {
+    let mut stats = LinkStats::default();
+    materialize_event_channels(graph, references, &mut stats);
+    stats
+}
+
+/// 这条引用是否指向规范中间节点(端点/表/事件通道);是则返回目标节点种类。
 ///
 /// 只有 7 种跨端关系走这条通道:`handled_by` 的目标是处理函数,按普通符号解析。
-fn canonical_reference_kind(reference: &UnresolvedRef) -> Option<NodeKind> {
+///
+/// 公共口径:增量会话重锚占位节点时要按同一份"哪些引用会跨端精确汇合"规则挑锚点,
+/// 复制一份关系表迟早会漂移。
+pub fn canonical_reference_kind(reference: &UnresolvedRef) -> Option<NodeKind> {
     match reference.relation {
         Relation::CallsEndpoint
         | Relation::ReadsTable
@@ -939,6 +1174,52 @@ mod dropped_tests {
                 .any(|edge| edge.src == "src/lib.rs::run"
                     && edge.dst == "src/lib.rs::target"
                     && edge.relation == Relation::Calls)
+        );
+    }
+
+    /// 逐文件分账必须与聚合计数一致:局部重链按文件复用旧账,靠的就是这条不变量。
+    #[test]
+    fn per_file_accounting_sums_to_the_aggregate() {
+        let mut graph = graph_with_run();
+        graph.add_node(Node {
+            id: "src/app.rs::boot".into(),
+            label: "boot".into(),
+            kind: NodeKind::Function,
+            file: "src/app.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: Some("rust".into()),
+        });
+        let mut other = reference("target", 4);
+        other.src = "src/app.rs::boot".into();
+        other.file = "src/app.rs".into();
+        let missing = reference("nowhere", 2);
+        let mut orphan = reference("target", 3);
+        orphan.src = "src/app.rs::ghost".into();
+        orphan.file = "src/app.rs".into();
+        let references = vec![reference("target", 2), missing, other, orphan];
+
+        let linked = link_detailed_by_file(&mut graph, &references);
+        let by_file_total: usize = linked.by_file.values().map(|r| r.stats.resolved).sum();
+        assert_eq!(linked.stats.resolved, by_file_total);
+        assert_eq!(linked.stats.resolved, 2);
+        // 两条无候选(一条名字不存在、一条源节点不在图里)按各自文件分账。
+        assert_eq!(linked.stats.missing, 2);
+        assert_eq!(linked.dropped.len(), 2);
+        assert_eq!(
+            linked
+                .by_file
+                .get("src/lib.rs")
+                .map(|report| (report.stats.resolved, report.dropped.len())),
+            Some((1, 1))
+        );
+        assert_eq!(
+            linked
+                .by_file
+                .get("src/app.rs")
+                .map(|report| (report.stats.resolved, report.dropped.len())),
+            Some((1, 1))
         );
     }
 }

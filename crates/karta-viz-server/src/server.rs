@@ -105,6 +105,8 @@ fn run_loop(bridge: Bridge, server: Server, stop: Arc<AtomicBool>) {
                 serde_json::json!({"error": format!("请求体读取失败: {error}")}),
             )
         } else {
+            // 惰性热重载与整代快照克隆都在 `handle_with_headers` 内部(路由前)完成:
+            // 服务循环只转发请求,自己不触碰图数据,也不会读到跨代的图/清单。
             bridge.handle_with_headers(&method, &target, &body, if_match.as_deref())
         };
         // 写出移出顺序循环：一个读不动的大响应（比如数 MB 的 graph.json）会把 socket

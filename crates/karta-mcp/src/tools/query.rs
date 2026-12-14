@@ -1,4 +1,4 @@
-//! 查询与索引状态类 MCP 工具实现(10 个)。
+//! 查询与索引状态类 MCP 工具实现(11 个)。
 //!
 //! 本文件包含(按工具名):
 //! - [`find_symbol`] —符号/ID/路径模糊查找;
@@ -10,7 +10,7 @@
 //! - [`graph_stats`] —图统计;
 //! - [`import_cycles`] —文件级循环导入;
 //! - [`status`] —索引状态;
-//! - [`refresh`] —从磁盘重载图文件。
+//! - [`refresh`] —强制同步(纯静态图回退磁盘重载)并返回状态。
 //!
 //! 这些函数只读内存图与 `GraphService` 已持有的清单,不读磁盘源码;
 //! 入口契约(`definitions` / `call` / 分发臂)留在 `tools.rs`,
@@ -28,12 +28,12 @@ use karta_core::{
 use serde_json::{Value, json};
 
 use crate::micro;
-use crate::service::GraphService;
+use crate::service::{GraphService, SyncMode};
 
 use super::{
-    EnvelopeContext, ResponseFormat, ToolError, WalkDirection, add_notes, attach_envelope, graph,
-    hints, json_text, optional_usize, parse_format, required_str, resolve, stale_hints,
-    ui_json_text, unresolved_sample,
+    EnvelopeContext, QueryContext, ResponseFormat, ToolError, WalkDirection, add_notes,
+    attach_envelope, graph, hints, json_text, optional_usize, parse_format, required_str, resolve,
+    stale_hints, ui_json_text, unresolved_sample,
 };
 
 /// `detailed` 模式给已序列化的命中条目补定义范围与语言(全部来自图内节点)。
@@ -67,11 +67,11 @@ fn production_key(graph: &Graph, site: &CallSite) -> bool {
 }
 
 /// `detailed` 模式下把目标文件的未解析引用样本挂进结果。
-fn attach_unresolved_refs(service: &GraphService, result: &mut Value, file: Option<&str>) {
+fn attach_unresolved_refs(qctx: &QueryContext<'_>, result: &mut Value, file: Option<&str>) {
     let Some(file) = file.filter(|file| !file.is_empty()) else {
         return;
     };
-    let refs = unresolved_sample(service, file, 10);
+    let refs = unresolved_sample(qctx, file, 10);
     if refs.is_empty() {
         return;
     }
@@ -80,7 +80,7 @@ fn attach_unresolved_refs(service: &GraphService, result: &mut Value, file: Opti
     }
 }
 
-pub(super) fn find_symbol(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn find_symbol(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let text = required_str(args, "query")?;
     let kind = args
         .get("kind")
@@ -88,7 +88,7 @@ pub(super) fn find_symbol(service: &GraphService, args: &Value) -> Result<Value,
         .map(NodeKind::from_token)
         .filter(|kind| *kind != NodeKind::Unknown);
     let limit = optional_usize(args, "limit", 20).clamp(1, 100);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let hits = search(
         &graph,
         &SymbolQuery {
@@ -101,10 +101,10 @@ pub(super) fn find_symbol(service: &GraphService, args: &Value) -> Result<Value,
     // 空结果,或者只按**文件名**命中(该语言没有解析器):都要把口径说清楚。
     let file_only = !hits.is_empty() && hits.iter().all(|hit| hit.kind == NodeKind::File);
     if hits.is_empty() || file_only {
-        add_notes(&mut result, &hints(service, file_only, None));
+        add_notes(&mut result, &hints(qctx, file_only, None));
     }
     attach_envelope(
-        service,
+        qctx,
         &mut result,
         EnvelopeContext {
             zero_callers: false,
@@ -116,7 +116,7 @@ pub(super) fn find_symbol(service: &GraphService, args: &Value) -> Result<Value,
 }
 
 pub(super) fn walk(
-    service: &GraphService,
+    qctx: &QueryContext<'_>,
     args: &Value,
     direction: WalkDirection,
 ) -> Result<Value, ToolError> {
@@ -124,7 +124,7 @@ pub(super) fn walk(
     let depth = optional_usize(args, "depth", 1);
     let limit = optional_usize(args, "limit", 30);
     let format = parse_format(args)?;
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let target = resolve(&graph, symbol)?;
     let options = QueryOptions {
         depth,
@@ -150,13 +150,13 @@ pub(super) fn walk(
     }
     let mut result = json!({ "target": target, "sites": site_values });
     if sites.is_empty() {
-        let mut notes = hints(service, false, target_lang);
+        let mut notes = hints(qctx, false, target_lang);
         if let Some(file) = graph
             .node(&target)
             .map(|n| n.file.as_str())
             .filter(|f| !f.is_empty())
         {
-            let unresolved = service.unresolved_in_file(file);
+            let unresolved = qctx.unresolved_in_file(file);
             if !unresolved.is_empty() {
                 notes.push(format!(
                     "所在文件 {file} 存在 {} 条未解析/多义引用,空结果建议配合 grep/read 核实",
@@ -174,10 +174,10 @@ pub(super) fn walk(
         );
     }
     if format == ResponseFormat::Detailed {
-        attach_unresolved_refs(service, &mut result, target_file);
+        attach_unresolved_refs(qctx, &mut result, target_file);
     }
     attach_envelope(
-        service,
+        qctx,
         &mut result,
         EnvelopeContext {
             zero_callers: direction == WalkDirection::Callers && sites.is_empty(),
@@ -196,7 +196,7 @@ pub(super) fn walk(
     ))
 }
 
-pub(super) fn trace_path(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn trace_path(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let from = required_str(args, "from")?;
     let to = required_str(args, "to")?;
     let depth = optional_usize(args, "depth", 4).clamp(1, 4);
@@ -215,7 +215,7 @@ pub(super) fn trace_path(service: &GraphService, args: &Value) -> Result<Value, 
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err(ToolError::invalid("relations 必须是字符串数组")),
     };
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     // 两端都走统一解析器；多义时原样透出 AMBIGUOUS 候选，绝不按同名猜测。
     let from = resolve(&graph, from)?;
     let to = resolve(&graph, to)?;
@@ -233,10 +233,10 @@ pub(super) fn trace_path(service: &GraphService, args: &Value) -> Result<Value, 
     let mut value = json!(traced);
     if value["paths"].as_array().is_some_and(Vec::is_empty) {
         let lang = graph.node(&from).and_then(|n| n.language.as_deref());
-        add_notes(&mut value, &hints(service, false, lang));
+        add_notes(&mut value, &hints(qctx, false, lang));
     }
     attach_envelope(
-        service,
+        qctx,
         &mut value,
         EnvelopeContext {
             zero_callers: false,
@@ -250,7 +250,7 @@ pub(super) fn trace_path(service: &GraphService, args: &Value) -> Result<Value, 
     Ok(ui_json_text("trace_path", args, &graph, &value))
 }
 
-pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn impact(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let mut targets: Vec<String> = Vec::new();
     if let Some(target) = args.get("target").and_then(Value::as_str) {
         targets.push(target.to_string());
@@ -285,7 +285,7 @@ pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, Tool
         })
         .filter(|relations| !relations.is_empty())
         .unwrap_or_else(|| DEFAULT_IMPACT_RELATIONS.to_vec());
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let mut resolved = Vec::with_capacity(targets.len());
     for target in &targets {
         resolved.push(resolve(&graph, target)?);
@@ -319,7 +319,7 @@ pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, Tool
         .collect();
     let unresolved_in_targets: usize = target_files
         .iter()
-        .map(|file| service.unresolved_in_file(file).len())
+        .map(|file| qctx.unresolved_in_file(file).len())
         .sum();
     let mut value = json!(result);
     if unresolved_in_targets > 0
@@ -341,7 +341,7 @@ pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, Tool
         .and_then(|id| graph.node(id))
         .and_then(|node| node.language.as_deref());
     if site_count == 0 {
-        add_notes(&mut value, &hints(service, false, target_lang));
+        add_notes(&mut value, &hints(qctx, false, target_lang));
     } else if site_count >= limit {
         add_notes(
             &mut value,
@@ -360,10 +360,10 @@ pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, Tool
             .and_then(|id| graph.node(id))
             .map(|node| node.file.clone())
             .filter(|file| !file.is_empty());
-        attach_unresolved_refs(service, &mut value, file.as_deref());
+        attach_unresolved_refs(qctx, &mut value, file.as_deref());
     }
     attach_envelope(
-        service,
+        qctx,
         &mut value,
         EnvelopeContext {
             zero_callers: files_empty,
@@ -378,7 +378,7 @@ pub(super) fn impact(service: &GraphService, args: &Value) -> Result<Value, Tool
     Ok(ui_json_text("impact", args, &graph, &value))
 }
 
-pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn symbol_context(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let symbol = required_str(args, "symbol")?;
     let hops_in = optional_usize(args, "hops_in", 1).min(2);
     let hops_out = optional_usize(args, "hops_out", 1).min(2);
@@ -404,7 +404,7 @@ pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Val
         ),
         Some(_) => return Err(ToolError::invalid("relations 必须是字符串数组")),
     };
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let target = resolve(&graph, symbol)?;
     let ctx = core_symbol_context(
         &graph,
@@ -520,7 +520,7 @@ pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Val
         truncated = true;
     }
 
-    let unresolved = service.unresolved_in_file(&focus.file);
+    let unresolved = qctx.unresolved_in_file(&focus.file);
     let mut target_obj = json!({
         "id": focus.id,
         "label": focus.label,
@@ -570,7 +570,7 @@ pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Val
                 annotate_detailed(&graph, entries);
             }
         }
-        attach_unresolved_refs(service, &mut result, Some(focus.file.as_str()));
+        attach_unresolved_refs(qctx, &mut result, Some(focus.file.as_str()));
     }
     let zero_callers = result
         .get("inbound")
@@ -579,13 +579,13 @@ pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Val
     let target_lang = graph.node(&target).and_then(|n| n.language.as_deref());
     // 有入边 = 这次查询拿到了实质上下文:只保留过期提醒,不广播语言覆盖率缺口。
     let notes = if zero_callers {
-        hints(service, false, target_lang)
+        hints(qctx, false, target_lang)
     } else {
-        stale_hints(service)
+        stale_hints(qctx)
     };
     add_notes(&mut result, &notes);
     attach_envelope(
-        service,
+        qctx,
         &mut result,
         EnvelopeContext {
             zero_callers,
@@ -596,9 +596,9 @@ pub(super) fn symbol_context(service: &GraphService, args: &Value) -> Result<Val
     Ok(json_text(result))
 }
 
-pub(super) fn code_map(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn code_map(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let budget = optional_usize(args, "budget", 1_200);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let map = core_code_map(&graph, budget);
     let value = serde_json::to_value(&map).map_err(ToolError::internal)?;
     Ok(micro::attach_text(
@@ -610,11 +610,11 @@ pub(super) fn code_map(service: &GraphService, args: &Value) -> Result<Value, To
     ))
 }
 
-pub(super) fn graph_stats(service: &GraphService) -> Result<Value, ToolError> {
-    let graph = graph(service)?;
+pub(super) fn graph_stats(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
+    let graph = graph(qctx)?;
     let mut stats = serde_json::to_value(graph.stats()).map_err(ToolError::internal)?;
     attach_envelope(
-        service,
+        qctx,
         &mut stats,
         EnvelopeContext {
             zero_callers: false,
@@ -625,13 +625,13 @@ pub(super) fn graph_stats(service: &GraphService) -> Result<Value, ToolError> {
     Ok(json_text(stats))
 }
 
-pub(super) fn import_cycles(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn import_cycles(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let max = optional_usize(args, "max", 20);
-    let graph = graph(service)?;
+    let graph = graph(qctx)?;
     let cycles = core_import_cycles(&graph, max);
     let mut value = json!({ "cycles": cycles });
     attach_envelope(
-        service,
+        qctx,
         &mut value,
         EnvelopeContext {
             zero_callers: false,
@@ -642,10 +642,10 @@ pub(super) fn import_cycles(service: &GraphService, args: &Value) -> Result<Valu
     Ok(json_text(value))
 }
 
-pub(super) fn status(service: &GraphService) -> Result<Value, ToolError> {
-    let mut status = serde_json::to_value(service.status()).map_err(ToolError::internal)?;
+pub(super) fn status(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
+    let mut status = serde_json::to_value(qctx.status()).map_err(ToolError::internal)?;
     attach_envelope(
-        service,
+        qctx,
         &mut status,
         EnvelopeContext {
             zero_callers: false,
@@ -656,11 +656,19 @@ pub(super) fn status(service: &GraphService) -> Result<Value, ToolError> {
     Ok(json_text(status))
 }
 
-pub(super) fn refresh(service: &GraphService) -> Result<Value, ToolError> {
-    let status = service.reload().map_err(ToolError::internal)?;
-    let mut status = serde_json::to_value(status).map_err(ToolError::internal)?;
+/// `refresh`:有同步器时强制同步、纯静态图回退磁盘重载;随后按**新发布的那一代**挂信封。
+///
+/// 这是唯一不使用读前上下文(`QueryContext`)的工具:`sync_mode` 由 `tools::call` 校验后
+/// 忽略(刷新必然强制),`changed_files` 只校验类型。刷新产出的**同一份**快照与遥测被
+/// 复用于状态体与信封,不会二次读取而丢掉当次降级原因。
+pub(super) fn refresh(service: &GraphService, _args: &Value) -> Result<Value, ToolError> {
+    let (snapshot, telemetry) = service
+        .refresh_with_telemetry()
+        .map_err(ToolError::internal)?;
+    let qctx = QueryContext::new(service, snapshot, telemetry, SyncMode::Strict);
+    let mut status = serde_json::to_value(qctx.status()).map_err(ToolError::internal)?;
     attach_envelope(
-        service,
+        &qctx,
         &mut status,
         EnvelopeContext {
             zero_callers: false,

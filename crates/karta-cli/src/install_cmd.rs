@@ -120,22 +120,59 @@ fn is_karta_hook(command: &str) -> bool {
 }
 
 /// 把 karta 的 MCP 条目合进已有 JSON(保留其他 server 与顶层键)。
-pub(crate) fn merge_mcp_config(existing: &Value, graph_path: &str, toolset: &str) -> Value {
-    let mut root = existing.as_object().cloned().unwrap_or_default();
-    let mut servers = root
+///
+/// `root` 只在图**不在** `<workspace>/.karta/` 下时给:那种图无法从路径推断源码根,
+/// `karta mcp` 会保持纯静态快照(见 `main::sync_attach_plan`),所以安装时必须把显式
+/// `--root` 一起写进去,否则实时同步会静默失效。
+pub(crate) fn merge_mcp_config(
+    existing: &Value,
+    graph_path: &str,
+    root: Option<&str>,
+    toolset: &str,
+) -> Value {
+    let mut merged = existing.as_object().cloned().unwrap_or_default();
+    let mut servers = merged
         .get("mcpServers")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let mut args: Vec<Value> = vec![
+        json!("mcp"),
+        json!("--graph"),
+        json!(graph_path),
+        json!("--auto-index"),
+        json!("--watch"),
+    ];
+    if let Some(root) = root {
+        args.push(json!("--root"));
+        args.push(json!(root));
+    }
+    args.push(json!("--toolset"));
+    args.push(json!(toolset));
     servers.insert(
         "karta".into(),
         json!({
             "command": "karta",
-            "args": ["mcp", "--graph", graph_path, "--auto-index", "--watch", "--toolset", toolset],
+            "args": args,
         }),
     );
-    root.insert("mcpServers".into(), Value::Object(servers));
-    Value::Object(root)
+    merged.insert("mcpServers".into(), Value::Object(servers));
+    Value::Object(merged)
+}
+
+/// 需要给 MCP 条目补显式 `--root` 时返回它的绝对路径(`/` 分隔)。
+///
+/// 图就在 `<workspace>/.karta/graph.json` 时返回 `None`:那条路径本身已经说明了源码根。
+fn explicit_mcp_root(workspace: &std::path::Path, graph_path: &str) -> Option<String> {
+    let in_dot_karta = std::path::Path::new(graph_path)
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .is_some_and(|name| name == ".karta");
+    if in_dot_karta {
+        return None;
+    }
+    let absolute = std::path::absolute(workspace).ok()?;
+    Some(absolute.to_string_lossy().replace('\\', "/"))
 }
 
 /// 合入 `Stop` 终检 Hook;同一处只更新不追加。
@@ -396,10 +433,11 @@ fn graph_path(options: &InstallOptions) -> Result<String, Box<dyn std::error::Er
 /// `karta install`:合入 MCP 条目(可选 Hook)。
 pub(crate) fn install(options: &InstallOptions) -> Result<(), Box<dyn std::error::Error>> {
     let graph = graph_path(options)?;
+    let explicit_root = explicit_mcp_root(&options.workspace, &graph);
     for host in hosts(options.target) {
         let mcp_path = host.mcp_path(&options.workspace);
         let existing = read_json(&mcp_path)?;
-        let merged = merge_mcp_config(&existing, &graph, options.toolset);
+        let merged = merge_mcp_config(&existing, &graph, explicit_root.as_deref(), options.toolset);
         report(
             &mcp_path,
             &merged,
@@ -486,6 +524,63 @@ mod tests {
             with_hooks,
             dry_run,
         }
+    }
+
+    /// 图不在 `.karta/` 下时必须写显式 `--root`,否则 `karta mcp` 会保持纯静态快照。
+    #[test]
+    fn mcp_entry_writes_explicit_root_only_for_non_dot_karta_graphs() {
+        let merged = merge_mcp_config(
+            &serde_json::json!({}),
+            "/tmp/build/graph.json",
+            Some("/tmp/ws"),
+            "core",
+        );
+        let args: Vec<&str> = merged["mcpServers"]["karta"]["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "mcp",
+                "--graph",
+                "/tmp/build/graph.json",
+                "--auto-index",
+                "--watch",
+                "--root",
+                "/tmp/ws",
+                "--toolset",
+                "core",
+            ],
+            "自定义位置的图必须带显式 --root: {args:?}"
+        );
+
+        // 标准位置(`<workspace>/.karta/graph.json`)不需要 `--root`。
+        let merged = merge_mcp_config(
+            &serde_json::json!({}),
+            "/tmp/ws/.karta/graph.json",
+            None,
+            "core",
+        );
+        let args: Vec<&str> = merged["mcpServers"]["karta"]["args"]
+            .as_array()
+            .expect("args")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!args.contains(&"--root"), "{args:?}");
+
+        // 判定口径:.karta/ 下没有、别处有。
+        assert_eq!(
+            explicit_mcp_root(Path::new("/tmp/ws"), "/tmp/ws/.karta/graph.json"),
+            None
+        );
+        assert!(
+            explicit_mcp_root(Path::new("/tmp/ws"), "/tmp/build/graph.json").is_some(),
+            "非 .karta/ 图必须补 --root"
+        );
     }
 
     #[test]
