@@ -1,149 +1,148 @@
 # karta
 
-确定性的代码图服务：从源码解析符号、调用与跨端契约，给人和 AI coding agent 一个能回到
-`file:line` 核对的答案。
+**English** · [中文](README.zh.md)
 
 [![CI](https://github.com/wong-aka-albert/karta/actions/workflows/ci.yml/badge.svg)](https://github.com/wong-aka-albert/karta/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-![karta 工作台 · 分层架构视图](docs/assets/ui-architecture.png)
+karta is a tool for reading code. It reads a repository into a graph and then answers
+questions about the structure of that repository.
 
-> 图里的仓库就是 karta 自己：9 个 crate 分组，边上的 `×N` 是聚合后的依赖条数，虚线
-> `HTTP ×21` 是 `web` → `karta-viz-server` 的跨边界调用，右下角是全局缩略图。
+![The layered architecture view in the karta workbench](docs/assets/ui-architecture.png)
 
-## 它解决什么问题
+> The graph above is karta parsing its own repository.
 
-grep 能告诉你字符串在哪，但答不了「改这个 trait 会波及谁」「这条 HTTP 路由被谁调用」
-「这张表被哪几个域同时写」。让模型猜，又会漂。karta 把这类问题变成可核对的边：
+## What problem it solves
 
-- 每条边都带 `file:line` 与证据等级——`EXTRACTED`（AST 直接可见）或 `INFERRED`（按名字/导入
-  解析，唯一才落边，多义直接丢弃并计数）；
-- `karta verify` 把边拿回源码逐条复核，位置精度或身份可解释率低于阈值就非零退出，可当 CI 门禁；
-- 同一个引擎同时服务 CLI、MCP 和浏览器里的 WASM 只读工作台，三处口径不会分叉。
+karta lets you read an unfamiliar repository and understand how it is structured and how
+its business logic works.
 
-## 能力
+It does this in three ways.
 
-**索引**　Rust、JavaScript、TypeScript、Python、C、C++、Java、Go，tree-sitter 原生解析；抽取
-符号、调用、引用、导入与实现关系；默认按文件戳增量重建，并行解析。
+1. **It shows the structure with a layered architecture view and a dependency matrix, and
+   computes blast radius from it.** Dependencies expand from crate to directory to file,
+   or collapse into one matrix, which answers how many layers the repository has, what
+   depends on what, and whether there are cycles. Given one change, karta lists every
+   position it reaches, and it works across stack boundaries: a backend endpoint maps
+   back to its frontend call sites, and a table maps back to the code that reads and
+   writes it as well as to its child tables.
 
-**跨端制品**　`karta-artifacts` 额外解析非 AST 制品——HTTP 路由与客户端调用、MCP 工具注册、
-`.proto`、白名单 OpenAPI/Swagger JSON、SQL DDL/迁移、Diesel/Prisma/SQLAlchemy Schema 与源码
-内嵌 SQL、AsyncAPI 与 Kafka/RabbitMQ/NATS/Redis/显式总线调用，产出语言无关的 `endpoint:` /
-`table:` / `event:` 节点，以及 `calls_endpoint`、`handled_by`、`reads_table`、`writes_table`、
-`foreign_key`、`publishes_event`、`subscribes_event` 七种关系。跨语言的发布方与消费方按归一化
-topic 精确汇合；动态 URL/SQL/topic 与 48 个 UI 事件名一律不猜；`sqlparser` 只被这一个 crate 依赖。
+2. **It connects the business flow with an entry flow view, a contracts view and a data
+   model view.** The graph shows which middleware, guards and early returns a single HTTP
+   request passes through on its way from entry point to database, which tables it reads
+   or writes, and which messages it emits. HTTP routes, SQL DDL, protobuf and message
+   queues are not part of source syntax, so karta parses them separately and joins them
+   into the same graph; this is how a frontend call is matched to its backend handler,
+   and how one table shows up as written by several business domains at once.
 
-**查询**　`query` 按名字或路径查符号；`callers` / `callees` 查调用链；`impact` 评估一处或多处
-改动的波及面（可跨端：改后端接口能反查到前端调用点，改表能反查到读写方与子表）；`code-map`
-出按 crate / 目录分组的仓库地图；`import-cycles` 查文件级导入环。
+3. **It labels how each relationship was obtained.** Relationships seen directly in the
+   syntax tree are marked `EXTRACTED`; relationships inferred from names or imports are
+   marked `INFERRED`, and an inferred edge is created only when the match is unique. So
+   every line in the graph shows how far it can be trusted, and `karta verify` takes the
+   edges back to source and reports the ratios.
 
-**审计**　`verify` 把 `calls` / `references` / `has_field` / `implements` / `inherits` 与 5 种
-跨端关系拿回源码逐条核对，输出位置精度与身份可解释率。
+## What it covers
 
-**架构治理**　`karta.arch.toml` 用 allowlist 声明「谁可以依赖谁」，`karta arch check` 把它反射
-到真实依赖边上，给出 `一致 / 违规 / 缺失 / 未归档` 四态；`--format sarif` 可直接进 GitHub
-Code Scanning。
-
-**可视化**　`karta viz` 起一个只监听 `127.0.0.1` 的只读工作台，11 个视图分三类：
-
-| 大类 | 视图 |
+| Category | Contents |
 |---|---|
-| 模块结构 | 分层架构、DSM、Treemap、域聚类与反射 |
-| 调用流转 | 执行流、蝴蝶流、路径追踪、异步事件流 |
-| 领域与契约 | 领域模型、接口契约、数据模型 |
+| Languages | Rust, JavaScript, TypeScript, Python, Go, Java, C and C++, all parsed with tree-sitter |
+| Non-syntax structure | HTTP routes and client calls, SQL DDL and migrations, protobuf, OpenAPI documents, MCP tool registrations, message queue producers and consumers |
+| Queries | Symbols by name or path, call chains, blast radius, a repo map grouped by crate or directory, file-level import cycles |
+| Architecture constraints | An allowlist in `karta.arch.toml` declares which crates may depend on which; results are reported as consistent, violation, missing or unclassified, with SARIF output |
+| Export | Mermaid, D2 and LikeC4 diagram formats; checks whether documentation fences in Markdown are stale |
 
-图视图用 ELK 正交避让，支持 Audit Lens、Blast Radius、精确 `file:line` 定位与 ViewRecipe URL
-恢复；分层架构可逐级钻进目录/文件，DSM 用单张 Canvas 2D 绘制（2,000 项矩阵单帧 <3ms）；接口
-契约图给出 HTTP/RPC/MCP 端点的联通、悬空、孤立健康态，数据模型图给出表读写所有权、`⚠ 多域共写`
-与 1–2 跳局部 ERD。
+Indexing is incremental by file timestamp by default and parsing runs in parallel.
+`karta-artifacts` parses the non-syntax structure separately and produces `endpoint:`,
+`table:` and `event:` nodes plus seven cross-stack relations; the full list is in
+[docs/design.md](docs/design.md). Export is limited to 300 nodes or 800 edges, and output
+that exceeds the limits is marked `TRUNCATED` on its first line.
 
-**MCP**　stdio server 提供 20 个工具（见下文），另声明 `resources/list` / `resources/read` 与
-`ui://karta/micro-view` 离线单文件微视图。
-
-**导出**　`karta export --view <kind> --format mermaid|d2|likec4` 把任一视图导成工程图 DSL
-（≤300 节点 / ≤800 边，超限在首行标 `TRUNCATED`）；`--sync doc.md [--check]` 同步 Markdown
-里 `<!-- karta:start … end -->` 围栏，有围栏过期即非零退出，可直接当文档防过期门禁。
-
-## 快速开始
+## Build and run
 
 ```bash
 git clone https://github.com/wong-aka-albert/karta.git && cd karta
-cargo build --release -p karta-cli      # 产物：target/release/karta
+cargo build --release -p karta-cli      # produces target/release/karta
 
-karta index .                           # 图写到 .karta/graph.json
-karta viz --port 5173                   # 打开只读工作台
+karta index .                           # writes the graph to .karta/graph.json
+karta viz --port 5173                   # opens the browser workbench
 ```
 
-Web 工作台从源码构建：
+The browser workbench has to be built separately:
 
 ```bash
 cd web && pnpm install && pnpm build
-# 可选：重算纯计算 WASM（需 nightly + rust-src；体积只打印，不设门禁）
+# optional: rebuild the WASM part, requires a nightly toolchain and rust-src
 pnpm build:wasm
 ```
 
-## 命令
+## Commands
 
-| 命令 | 说明 |
+| Command | Description |
 |---|---|
-| `karta index [path]` | 构建图与索引清单（`.karta/graph.json`），`--full` 强制全量 |
-| `karta query` / `callers` / `callees` / `impact` | 符号、调用链、波及面 |
-| `karta code-map` / `import-cycles` / `stats` / `status` | 仓库地图、导入环、统计、索引状态 |
-| `karta verify [--min-precision 0.99]` | 边精度审计，可当门禁 |
-| `karta arch check` / `init` / `spec` | 架构四态校验、聚类草案、ArchSpec |
-| `karta export --view … --format …` | 导出 Mermaid / D2 / LikeC4 |
-| `karta export --sync doc.md --check` | 文档围栏一致性门禁 |
-| `karta viz [--port 5173]` | Web 工作台 |
-| `karta mcp` | stdio MCP server（原生监听与 Sync-on-Read 默认开启；`--watch` 仅兼容旧脚本） |
-| `karta install` / `uninstall` | 把 MCP 条目与架构终检 Hook 合入宿主配置 |
+| `karta index [path]` | Build the graph and index manifest; writes `.karta/graph.json`. `--full` forces a full rebuild |
+| `karta query` / `callers` / `callees` / `impact` | Symbols, call chains, blast radius |
+| `karta code-map` / `import-cycles` / `stats` / `status` | Repo map, import cycles, statistics, index status |
+| `karta verify [--min-precision 0.99]` | Edge precision audit, suitable for CI |
+| `karta arch check` / `init` / `spec` | Architecture check, clustering draft, ArchSpec |
+| `karta export --view … --format …` | Export to Mermaid, D2 or LikeC4 |
+| `karta export --sync doc.md --check` | Check whether documentation fences are stale |
+| `karta viz [--port 5173]` | Open the browser workbench |
+| `karta mcp` | Start the MCP server over stdio |
+| `karta install` / `uninstall` | Write the MCP configuration and the architecture check hook into host config |
 
-## 接入 MCP
+## Three ways to use it
 
-一条命令写项目级配置（Claude Code / Cursor / Codex，可三端同时）：
+**The browser workbench.** `karta viz` listens on `127.0.0.1` only and opens the views
+described above in read-only mode. This is the main way the tool is used.
 
-```bash
-karta install --target all --with-hooks
-```
+**The command line.** It suits scripts and CI, and it suits the case where you have one
+specific question and want the answer in a terminal.
 
-等价的手写配置：
+**MCP.** `karta mcp` starts a stdio server that offers the same graph as MCP tools, so
+an AI coding assistant can read exact structural information before it edits code. The
+tool contracts live in [docs/protocol.md](docs/protocol.md), which is the single source
+of truth.
 
-```json
-{"mcpServers": {"karta": {"command": "karta",
-  "args": ["mcp", "--graph", "/abs/path/.karta/graph.json"]}}}
-```
+## Known limitations
 
-工具：`find_symbol`、`callers`、`callees`、`trace_path`、`impact`、`symbol_context`、
-`architecture`、`code_map`、`entry_flow`、`domain_model`、`query_contracts`、`query_tables`、
-`query_domain_files`、`query_architecture_check`、`query_events`、`export_diagram`、`graph_stats`、
-`import_cycles`、`status`、`refresh`。普通客户端的 `content[0].text` 契约保持不变。
+- `INFERRED` edges can be wrong on dynamic languages. Run `karta verify` to see the
+  current precision before using them as a CI gate.
+- URLs built at runtime, SQL generated at runtime and runtime topics are not parsed at
+  all. 48 UI event names are deliberately not collected.
+- Only a single repository is supported. Joint topology across multiple repositories is
+  not implemented.
+- `karta verify` currently sets a threshold on location precision only. Identity
+  explainability is reported but does not affect the exit code.
+- The browser workbench has to be built separately; `cargo build` does not produce it.
 
-## 结构
+## How the code is organized
 
-| 层 | crate | 依赖 |
+| Layer | Crates | Dependencies |
 |---|---|---|
-| 引擎 | `karta-core`（含 `FragmentBuilder` 纪律层） | 无；`--no-default-features` 下零磁盘 I/O |
-| 语法原语 | `karta-treesitter` | → `karta-core` + `tree-sitter`（不含任何语言 grammar） |
-| 解析与制品 | `karta-rust`、`karta-js`、`karta-python`、`karta-go`、`karta-java`、`karta-cpp`、`karta-artifacts` | → `karta-core`；六门语言彼此零依赖，只共同依赖 `karta-treesitter` |
-| 宿主接入 | `karta-mcp`、`karta-viz-server`、`karta-viz-web` | → `karta-core`（viz-web 只依赖 core，不出 WASM 边界） |
-| 入口 | `karta-cli` | → 以上全部；按 Cargo feature 装配语言 provider |
-| UI | `web`（React + ELK） | 只经 HTTP / WASM 两种 Bridge 取数 |
+| Engine | `karta-core`, including the `FragmentBuilder` constraint layer | Depends on no other crate; performs no disk I/O when default features are off |
+| Syntax primitives | `karta-treesitter` | Depends on `karta-core` and `tree-sitter`; carries no language grammar itself |
+| Parsers and artifacts | `karta-rust`, `karta-js`, `karta-python`, `karta-go`, `karta-java`, `karta-cpp`, `karta-artifacts` | All depend on `karta-core`; the six language crates do not depend on each other and share only `karta-treesitter` |
+| Host integration | `karta-mcp`, `karta-viz-server`, `karta-viz-web` | Depend on `karta-core`; `karta-viz-web` depends on core only and never crosses the WASM boundary |
+| Entry point | `karta-cli` | Depends on all of the above and assembles language parsers through Cargo features |
+| Interface | `web`, React and ELK | Reads data through either the HTTP or the WASM bridge |
 
-依赖方向由 `karta.arch.toml` 守着。本仓库自身就是自举用例：`karta index` → `karta verify`
-（位置精度 100%）→ `karta arch check`（0 违规）→ `karta export --sync docs/design.md --check`。
+The direction of dependencies is checked by `karta.arch.toml`. This repository is its own
+test case: `karta index`, then `karta verify` (100% location precision), then
+`karta arch check` (0 violations), then `karta export --sync docs/design.md --check`.
 
-## 文档
+## Documentation
 
-| 文档 | 内容 |
+| Document | Contents |
 |---|---|
-| [docs/design.md](docs/design.md) | 设计文档：图模型、解析、链接、查询与各视图口径 |
-| [docs/protocol.md](docs/protocol.md) | MCP 协议（工具契约的唯一事实源） |
-| [docs/viz-upgrade-plan.md](docs/viz-upgrade-plan.md) | 可视化与工作台升级方案 |
-| [docs/large-repo-viz-plan.md](docs/large-repo-viz-plan.md) | 大仓库可视化：逐级钻取、DSM 全量矩阵 |
-| [docs/business-views-phase1-plan.md](docs/business-views-phase1-plan.md)、[phase2](docs/business-views-phase2-plan.md)、[phase3](docs/business-views-phase3-plan.md) | 跨边界业务视图三阶段 |
-| [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md) | 工作台 UI 去噪与单线排障重构 |
-| [docs/lang-extractors-split-plan.md](docs/lang-extractors-split-plan.md) | 语言解析器平权拆分与薄底座（`FragmentBuilder` / `karta-treesitter`） |
-| [docs/agent-guardrails-plan.md](docs/agent-guardrails-plan.md) | MCP 工具面、架构护栏与工程交付 |
+| [docs/design.md](docs/design.md) | Design: graph model, parsing, linking, queries, and the definition of each view |
+| [docs/protocol.md](docs/protocol.md) | MCP protocol, the single source of truth for tool contracts |
+| [docs/viz-upgrade-plan.md](docs/viz-upgrade-plan.md) | Plan for the workbench and visualization upgrade |
+| [docs/large-repo-viz-plan.md](docs/large-repo-viz-plan.md) | Large-repo visualization: progressive expansion and the full DSM |
+| [docs/business-views-phase1-plan.md](docs/business-views-phase1-plan.md), [phase2](docs/business-views-phase2-plan.md), [phase3](docs/business-views-phase3-plan.md) | Cross-boundary business views, in three phases |
+| [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md) | Workbench interface de-noising and troubleshooting path rebuild |
+| [docs/lang-extractors-split-plan.md](docs/lang-extractors-split-plan.md) | Splitting language parsers and thinning the base layer |
+| [docs/agent-guardrails-plan.md](docs/agent-guardrails-plan.md) | MCP tool surface, architecture guardrails and engineering delivery |
 
-## 许可
+## License
 
 MIT
