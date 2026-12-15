@@ -10,7 +10,11 @@
 /crates/karta-viz-web/dist/
 /web/node_modules/
 /web/dist/
+/web/.wrangler/
 /web/public/wasm/
+/web/public/graph.json
+/web/public/manifest.json
+/web/public/karta.arch.toml
 
 # 只在本机使用,不入库
 AGENTS.md

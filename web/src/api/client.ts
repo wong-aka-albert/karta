@@ -1023,7 +1023,15 @@ export function contributingOptions(options: ContributingOptions = {}): {
 
 export async function clientFromLocation(): Promise<DataClient> {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("mode") !== "wasm") return new HttpBridgeClient();
+  const mode = params.get("mode");
+  // 本机打开时默认走 `karta viz` 的 HTTP Bridge；静态托管到其他域名后没有 Bridge，
+  // 未显式指定 mode 时默认走浏览器内 WASM。`?mode=wasm` / `?mode=http` 仍可强制覆盖。
+  const loopback =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "[::1]" ||
+    window.location.hostname === "::1";
+  if (mode === "http" || (mode !== "wasm" && loopback)) return new HttpBridgeClient();
   // `?archspec=<url>`:宿主用 `karta arch spec --out archspec.json` 导出的 ArchSpec JSON。
   const archSpecUrl = params.get("archspec");
   let archSpec: string | null = null;

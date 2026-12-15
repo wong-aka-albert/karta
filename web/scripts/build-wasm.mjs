@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { renameSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,6 +57,17 @@ run(process.execPath, [
   "-Oz", "--converge", "--enable-bulk-memory", "--strip-debug", "--strip-producers", wasm, "-o", optimized,
 ], web);
 renameSync(optimized, wasm);
+// vite build 从 web/public/wasm 复制产物到 dist/wasm；同步到那里，部署不再依赖手工拷贝。
+const publicWasm = resolve(web, "public/wasm");
+mkdirSync(publicWasm, { recursive: true });
+for (const name of [
+  "karta_viz_web.js",
+  "karta_viz_web.d.ts",
+  "karta_viz_web_bg.wasm",
+  "karta_viz_web_bg.wasm.d.ts",
+]) {
+  copyFileSync(resolve(outDir, name), resolve(publicWasm, name));
+}
 const bytes = statSync(wasm).size;
 // 体积只观测、不设门禁:导出器与 11 个视图映射都要进包体,压到某个数字不是目标。
 // 真要盯体积,看这里的数字和 git 历史,而不是让构建失败挡住功能。

@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "karta-web",
+  "compatibility_date": "2026-10-14",
+  // 只托管 web/dist 静态文件：浏览器端 React 与 WASM 工作台，不运行 Worker 代码。
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  // 独立演示站放在子域根路径。custom_domain 让 wrangler 自动建 DNS 记录并签发证书。
+  "routes": [
+    { "pattern": "karta.ruasta.net", "custom_domain": true }
+  ]
+}
