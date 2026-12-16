@@ -1,4 +1,7 @@
-//! 多语言 SQL/ORM 端到端夹具:索引 → 表定义/外键/读写边 → verify/audit。
+//! 多语言 SQL/ORM 端到端夹具（组装层集成测试）:索引 → 表定义/外键/读写边 → verify/audit。
+//!
+//! 本文件随跨语言联调测试收口在 `karta-cli/tests/`，`karta-artifacts` 不再反向
+//! 依赖 `karta-rust` / `karta-js` / `karta-python` 作为测试夹具。
 //!
 //! 本文件包含:
 //! - [`fixture_files`] —`.sql` DDL/迁移、Diesel、Prisma、SQLAlchemy、Rust/TS/Python
@@ -631,25 +634,23 @@ fn extraction_is_deterministic_across_runs() {
 }
 
 #[test]
-fn test_fixtures_in_this_crate_do_not_create_tables_when_self_indexed() {
-    // 夹具都是内联字符串:自举索引本 crate 源码时,测试夹具里的 SQL/Diesel/Prisma
-    // 文本不能变成真实表。这里直接索引 crate 目录(不写仓库 `.karta/`)。
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+fn embedded_fixtures_do_not_create_tables_when_tests_are_indexed() {
+    // 夹具都是内联字符串，随本集成测试位于组装层 `tests/` 目录：直接索引该目录，
+    // 验证测试夹具里的 SQL/Diesel/Prisma 文本在自举扫描中不会变成真实表
+    // （只读仓内文件，不写仓库 `.karta/`）。
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let options = IndexOptions {
         threads: 1,
         ..IndexOptions::default()
     };
     let (graph, _manifest) =
-        karta_artifacts::build_index(root, &options, &language_registry()).expect("自举索引");
+        karta_artifacts::build_index(&root, &options, &language_registry()).expect("自举索引");
     let tables: Vec<&str> = graph
         .nodes()
         .filter(|node| node.kind == NodeKind::DbTable)
         .map(|node| node.id.as_str())
         .collect();
-    assert!(
-        tables.is_empty(),
-        "本 crate 的测试夹具不得造出数据表: {tables:?}"
-    );
+    assert!(tables.is_empty(), "集成测试夹具不得造出数据表: {tables:?}");
     for relation in [
         Relation::ReadsTable,
         Relation::WritesTable,

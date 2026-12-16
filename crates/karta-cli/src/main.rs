@@ -1156,7 +1156,7 @@ pub(crate) fn run_index(
     } else {
         IndexCache::load(out, &manifest_path)
     };
-    // 统一入口:契约/制品提取器由 karta-artifacts 注册(CLI 与 MCP 共用)。
+    // 统一入口:契约/制品提取器由 karta-artifacts 注册；karta-mcp 只消费装配后的图。
     let result = karta_artifacts::build_index_cached(root, options, &registry, &cache)?;
     let display = display_path(&std::fs::canonicalize(root)?);
     GraphFile::from_parts(&result.graph, &display, result.unresolved.clone())

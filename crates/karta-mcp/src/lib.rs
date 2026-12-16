@@ -16,7 +16,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod artifacts;
 pub mod micro;
 pub mod protocol;
 pub mod resources;

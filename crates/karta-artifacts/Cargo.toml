@@ -25,7 +25,5 @@ sqlparser = { version = "0.58", default-features = false, features = ["std"] }
 oxc_resolver = { workspace = true }
 
 [dev-dependencies]
-karta-rust = { path = "../karta-rust" }
-karta-js = { path = "../karta-js" }
-karta-python = { path = "../karta-python" }
+# 跨语言端到端测试已收口到 karta-cli/tests；tempfile 只供本 crate 内部单测使用。
 tempfile = { workspace = true }

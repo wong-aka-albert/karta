@@ -5,7 +5,7 @@
 //!
 //! 夹具覆盖计划 Step 10 的三类基准：技术分层单体黄金对照（`layered_fixture`）、
 //! 多语言混合 + 封装泄露（`multilang_leak_fixture`）与本仓 v2 15 域自举参照
-//! （真实图门禁在 `karta-artifacts/tests/self_bootstrap.rs`，这里只校验配置合约）。
+//! （真实图门禁在 `karta-cli/tests/artifacts_self_bootstrap.rs`，这里只校验配置合约）。
 //! 断言只看归属/角色/证据与指标单调性，不使用任何墙钟耗时阈值。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -775,7 +775,7 @@ fn bootstrap_v2_reference_has_fifteen_domains_and_valid_metrics_contract() {
 
     // 15 域参照的配置合约：ID 唯一、每个域都有归属规则、关键真实路径能落到声明域。
     // `karta-core` 不能依赖索引器，**真实本仓图**的 15 域对照由
-    // `karta-artifacts/tests/self_bootstrap.rs` 在进程内重建图后严格校验。
+    // `karta-cli/tests/artifacts_self_bootstrap.rs` 在进程内重建图后严格校验。
     let ids = spec
         .domains
         .iter()

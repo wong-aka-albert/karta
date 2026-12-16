@@ -1247,7 +1247,7 @@ fn append_notes(result: &mut Value, extra: &[String]) {
 //
 // 契约提取器(`karta-artifacts::mcp`)按「同一文件的 `inputSchema` + 工具名注册表 +
 // 分发臂」的交集识别工具端点,并把 `handled_by` 指到分发臂右侧的裸函数名;
-// `crates/karta-mcp/tests/contracts_registration.rs` 会核对分发臂行里含该函数名。
+// `crates/karta-cli/tests/mcp_contracts_registration.rs` 会核对分发臂行里含该函数名。
 // 因此委托必须留在本文件,实现体在 `query.rs` / `views.rs`。
 // 注意:本文件里的注释不要写出注册表键与工具名字面量的组合,自举测试会把它当注册条目。
 // ---------------------------------------------------------------------------

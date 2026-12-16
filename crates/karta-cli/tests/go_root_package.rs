@@ -1,4 +1,7 @@
-//! 端到端:Go 工作区根包(`import "example.com/app"`)落稳定包节点 `dir:.`。
+//! 端到端(组装层 `karta-cli/tests/`):Go 工作区根包(`import "example.com/app"`)落稳定包节点 `dir:.`。
+//!
+//! 跨 crate 联调需要同时装配 Go 解析器与制品/清单提供者，因此归组装层宿主测试，
+//! `karta-go` 本身不再依赖 `karta-artifacts`。
 //!
 //! `go.mod` 的 `module` 目录恰好是工作区根时,包目录归一化后是空串 —— 空串既不是合法
 //! 目标、也没法和「没解析到」区分。解析器因此给出规范根目录 token `./`,主线把它映射成

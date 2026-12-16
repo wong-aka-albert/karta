@@ -1,14 +1,14 @@
 //! `karta-artifacts`:非 AST 制品的契约与数据模型提取(Phase 2A/2B)。
 //!
 //! 本 crate 只做「源码/工程制品 → [`FileFragment`]」,不实现图遍历、查询或落盘:
-//! 文件发现、增量缓存、链接与审计都在 `karta-core` 里。宿主(CLI/MCP)通过
+//! 文件发现、增量缓存、链接与审计都在 `karta-core` 里。组装层宿主(`karta-cli`)通过
 //! [`registry`] 拿到统一的 [`ArtifactRegistry`],传给
-//! `build_index_cached_with_artifacts` 即可。
+//! `build_index_cached_with_artifacts` 即可;`karta-mcp` 不直接依赖本 crate。
 //!
 //! 本文件包含:
 //! - [`ContractExtractor`] —2A 契约提取器(`ArtifactExtractor` 实现);
 //! - [`DataExtractor`] —2B 数据模型提取器(`.sql`/Prisma/Diesel/SQLAlchemy/嵌入式 SQL);
-//! - [`registry`] —CLI/MCP 共用的唯一注册入口(`contracts` + `data`);
+//! - [`registry`] —宿主装配的唯一注册入口(`contracts` + `data` + `events`);
 //! - 模块声明:词法工具、HTTP 服务端/客户端、MCP、`.proto`、OpenAPI、SQL/ORM 与数据分派。
 //!
 //! 覆盖范围(保守,宁漏不猜):
@@ -149,9 +149,10 @@ impl ArtifactExtractor for ContractExtractor {
     }
 }
 
-/// CLI 与 MCP 共用的制品提取器集合(`contracts` + `data` + `events`)。
+/// 宿主(`karta-cli`)装配的制品提取器集合(`contracts` + `data` + `events`)。
 ///
-/// 两处宿主只应调用本函数,不要各自注册:注册名一旦分叉,增量缓存口径就会不一致。
+/// 宿主只应调用本函数,不要各自注册:注册名一旦分叉,增量缓存口径就会不一致。
+/// `karta-mcp` 不依赖本 crate,只消费宿主装配并落盘后的图。
 /// 注册集合(名字)进清单 `extractor` 字段,新增 `data`/`events` 会让旧缓存自然全量重建。
 pub fn registry() -> ArtifactRegistry {
     let mut registry = ArtifactRegistry::new();

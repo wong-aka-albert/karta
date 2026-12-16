@@ -8,10 +8,8 @@ license.workspace = true
 
 [dependencies]
 karta-core = { path = "../karta-core" }
-karta-artifacts = { path = "../karta-artifacts" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-karta-rust = { path = "../karta-rust" }
 tempfile = { workspace = true }

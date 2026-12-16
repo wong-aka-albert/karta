@@ -6,7 +6,8 @@
 use super::views::{MAX_CONTRACT_PARTIES_PER_SIDE, MAX_TABLE_PARTIES};
 use super::*;
 use karta_core::{
-    Confidence, Edge, ExtractorRegistry, GraphFile, IndexOptions, Node, Relation, build_index,
+    BusinessCfg, CfgBuilder, CfgExtractor, CfgOutline, Confidence, Edge, ExtractorRegistry,
+    FnCfgTarget, GraphFile, IndexOptions, Language, Node, Relation, SourceFile, build_index,
 };
 
 /// 用服务当前快照构造一次调用的同代上下文(直接调工具实现/助手时用)。
@@ -514,6 +515,42 @@ fn flow_service() -> GraphService {
     GraphService::from_graph(graph, "/repo")
 }
 
+/// 最小 Rust CFG 降级器：只把 `handle` 降成对 `load` 的调用。
+///
+/// 生产环境由宿主注入真实语言解析器；单测只验证“注入后走完整 ICFG”这条链路，
+/// 用一个本地测试替身即可，避免 `karta-mcp` 为单测反向依赖 `karta-rust`。
+struct HandleCallsLoadCfg;
+
+impl CfgExtractor for HandleCallsLoadCfg {
+    fn language(&self) -> Language {
+        Language::Rust
+    }
+
+    fn lower_business_cfg(
+        &self,
+        file: &SourceFile<'_>,
+        targets: &[FnCfgTarget],
+    ) -> karta_core::Result<Vec<BusinessCfg>> {
+        Ok(targets
+            .iter()
+            .map(|target| {
+                let outline = if target.name == "handle" {
+                    CfgOutline::seq(vec![CfgOutline::call(2, "load()", Some("load".into()))])
+                } else {
+                    CfgOutline::seq(Vec::new())
+                };
+                CfgBuilder::new(
+                    target.fn_id.clone(),
+                    file.path,
+                    file.language,
+                    (target.start_line, target.end_line),
+                )
+                .build(&outline)
+            })
+            .collect())
+    }
+}
+
 #[test]
 fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
     let dir = tempfile::tempdir().unwrap();
@@ -545,7 +582,7 @@ fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
         line: 2,
     });
     let mut cfg = karta_core::CfgExtractorRegistry::new();
-    cfg.register(Box::new(karta_rust::RustExtractor::new()));
+    cfg.register(Box::new(HandleCallsLoadCfg));
     let service = GraphService::from_graph(
         graph,
         karta_core::display_path(&std::fs::canonicalize(dir.path()).unwrap()),

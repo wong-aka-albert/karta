@@ -101,7 +101,7 @@ AI coding agent 每天都在做三类定位：
 | `karta-cli` | 参数、终端格式化、进程入口 | 分析逻辑、直接读源码 |
 | `karta-viz-server` | 默认只读的回环 HTTP Bridge、静态资源与安全源码读取；显式 `--allow-write` 的 ArchSpec 局部回写 | 任意路径写操作、非回环监听、图算法 |
 | `karta-viz-web` | 纯内存图查询/视图的 WASM 绑定 | 磁盘 I/O、文件遍历、系统时钟、`karta-artifacts`/`sqlparser` |
-| `karta-mcp` | JSON-RPC/MCP、工具调度、图服务 | 图算法、源码解析 |
+| `karta-mcp` | JSON-RPC/MCP、工具调度、图服务 | 图算法、源码解析、直接依赖 `karta-artifacts` |
 | `karta-core` | 图模型、索引、查询、存储、抽取接口与 `FragmentBuilder` 纪律层、跨文件链接、视图投影 | MCP/CLI/异步运行时/宿主类型、任何语法或 SQL 解析库 |
 | `karta-treesitter` | tree-sitter 薄原语(解析、具名子节点、1 基行号、文本、单行签名) | 任何具体语言 grammar、`Language` 枚举分支、遍历骨架或 `LangSpec` |
 | `karta-rust` | Rust 解析器(parser provider) | 图算法、落盘、查询、打印、其它语言 crate |
@@ -114,8 +114,9 @@ AI coding agent 每天都在做三类定位：
 
 `karta-artifacts` 是**唯一**允许依赖 `sqlparser` 的 crate；`karta-core` 保持零语法解析
 库依赖，`karta-viz-web` 以 `default-features = false` 编译，依赖树里不出现
-`karta-artifacts` 或 `sqlparser`。宿主（`karta-cli`、`karta-mcp`）只通过
-`karta_artifacts::registry()` 拿到同一份 `contracts` + `data` 注册表，不各自注册。
+`karta-artifacts` 或 `sqlparser`。组装层宿主 `karta-cli` 通过
+`karta_artifacts::registry()` 拿到统一的 `contracts` + `data` + `events` 注册表，不各自注册；
+`karta-mcp` 只向下依赖 `karta-core`，只消费 `karta-cli` 装配后的图。
 
 可视化只保留 Web/WASM/HTTP 路径，没有原生 GUI 渲染依赖。workspace 最低 Rust 为 1.88，
 日常构建使用 stable；仅 WASM 的 `build-std` 尺寸优化使用 nightly `rust-src`。
@@ -129,39 +130,40 @@ flowchart TB
   n0["karta-cli"]
   n1["karta-viz-web"]
   n2["web"]
-  n3["karta-cpp"]
-  n4["karta-go"]
-  n5["karta-java"]
-  n6["karta-js"]
-  n7["karta-mcp"]
-  n8["karta-python"]
-  n9["karta-rust"]
-  n10["karta-viz-server"]
-  n11["karta-artifacts"]
+  n3["karta-artifacts"]
+  n4["karta-cpp"]
+  n5["karta-go"]
+  n6["karta-java"]
+  n7["karta-js"]
+  n8["karta-mcp"]
+  n9["karta-python"]
+  n10["karta-rust"]
+  n11["karta-viz-server"]
   n12["karta-treesitter"]
   n13["karta-core"]
   n14["(root) · 孤立"]
   n15["scripts · 孤立"]
-  n11 -->|×311| n13
-  n0 -->|×3| n3
+  n3 -->|×311| n13
+  n0 -->|×4| n3
   n0 -->|×3| n4
   n0 -->|×3| n5
   n0 -->|×3| n6
-  n0 -->|×27| n7
-  n0 -->|×3| n8
+  n0 -->|×3| n7
+  n0 -->|×27| n8
   n0 -->|×3| n9
-  n0 -->|×7| n10
-  n3 -->|×86| n12
-  n4 -->|×87| n12
-  n5 -->|×74| n12
-  n6 -->|×93| n12
-  n7 -->|×3| n11
-  n8 -->|×97| n12
-  n9 -->|×84| n12
+  n0 -->|×3| n10
+  n0 -->|×7| n11
+  n4 -->|×86| n12
+  n5 -->|×87| n12
+  n6 -->|×74| n12
+  n7 -->|×93| n12
+  n8 -->|×128| n13
+  n9 -->|×97| n12
+  n10 -->|×84| n12
   n12 -->|×2| n13
-  n10 -->|×128| n13
+  n11 -->|×128| n13
   n1 -->|×49| n13
-  n2 -->|×28| n10
+  n2 -->|×28| n11
 ```
 <!-- karta:end -->
 
@@ -489,12 +491,14 @@ pub trait ArtifactExtractor: Send + Sync {
    「节点同 ID 保留既有者、边与未解析引用追加去重」合并（`merge_fragment`），
    所以增量复用逻辑不需要为新边写特例。
 
-本仓注册两个提取器（`karta_artifacts::registry()`，CLI 与 MCP 共用）：
+本仓注册三个提取器（`karta_artifacts::registry()`，由组装层 `karta-cli` 统一装配；
+`karta-mcp` 只消费装配后的图，不直接依赖制品层）：
 
 | 提取器 | 认领的独立制品 | 源码补充扫描 |
 |---|---|---|
 | `contracts`（2A） | `.proto`、白名单 OpenAPI JSON | HTTP 服务端路由/客户端调用、MCP 工具注册 |
 | `data`（2B） | `.sql`、`.prisma` | Diesel/Prisma/SQLAlchemy Schema、嵌入式 SQL 读写 |
+| `events`（视图 11） | 白名单 AsyncAPI JSON | Kafka/RabbitMQ/NATS/Redis Pub-Sub/事件总线的发布/订阅引用 |
 
 **覆盖范围（宁漏不猜）**
 
@@ -1553,10 +1557,11 @@ max_file_bytes = 1048576
 - **制品提取夹具（已实现）**：`karta-artifacts/src/tests.rs` 覆盖 Axum/Actix/显式 match 分支、
   Express/Fastify、FastAPI/Flask、Gin、Spring、fetch/axios/reqwest、MCP 注册+分发器交集、
   `.proto`、白名单 OpenAPI、SQL DDL/DML、Diesel/Prisma/SQLAlchemy 与嵌入式 SQL 的三段门禁；
-  `tests/data_e2e.rs` 用多语言 SQL/ORM 夹具跑「索引 → 表定义/外键/读写边 → verify」，
-  `tests/self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api.rs`
+  `karta-cli/tests/artifacts_data_e2e.rs` 用多语言 SQL/ORM 夹具跑「索引 → 表定义/外键/读写边 → verify」，
+  `karta-cli/tests/artifacts_self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api.rs`
   断言 27 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
-  断言 20 个 MCP 工具端点；
+  断言 20 个 MCP 工具端点；跨 crate 联调（含 Go 根包、C/C++ 编译数据库）统一位于组装层
+  `karta-cli/tests/`，语言与制品 crate 的 dev 依赖不再反向耦合；
 - **端到端平台**：`karta-{rust,js,python,go,java,cpp}/tests/cross_file.rs`
   在真实目录树上跑 index + link，含"增量结果 = 全量结果"；`karta-cli/tests/multi_lang_e2e.rs`
   用混合多语言工作区验证 coverage 覆盖每门语言、且同名符号不跨语言误连；

@@ -12,6 +12,5 @@ karta-treesitter = { path = "../karta-treesitter" }
 tree-sitter-go = { workspace = true }
 
 [dev-dependencies]
-# 端到端测试要跑「解析器 + 索引 + 真实静态清单提供者」,清单一侧在 artifacts。
-karta-artifacts = { path = "../karta-artifacts" }
+# 跨 crate 端到端测试已收口到 karta-cli/tests；这里只保留解析器自身测试所需。
 tempfile = { workspace = true }

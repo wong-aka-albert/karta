@@ -1,26 +1,28 @@
-//! MCP 侧制品提取器注册与契约可见性集成测试。
+//! 组装层(`karta-cli`)的 MCP 制品注册与契约可见性集成测试。
 //!
-//! 本文件包含:
+//! `karta-mcp` 只向下依赖 `karta-core`,不直接依赖 `karta-artifacts`;制品注册表由
+//! 组装层 `karta-cli` 统一装配并用于建图,再交给 `GraphService` 消费。本文件包含:
 //! - [`artifact_registry_is_the_shared_contract_and_data_extractor`] —注册名与认领口径;
 //! - [`index_with_artifacts_makes_contracts_visible_to_graph_service`] —用
-//!   `build_index_with_artifacts` + MCP 注册表建索引,`GraphService` 能看到 `.proto` 端点;
+//!   `build_index_with_artifacts` + `karta_artifacts::registry()` 建索引,
+//!   `GraphService` 能看到 `.proto` 端点;
 //! - [`mcp_definitions_match_discovered_tool_contracts`] —真实 `tools.rs` 的
 //!   `tools/list` 定义与 `ContractExtractor` 发现的 `endpoint:mcp:*` 一一对应。
 
 use std::collections::BTreeSet;
 
+use karta_artifacts::{ContractExtractor, registry};
 use karta_core::{
     ArtifactExtractor, Extractor, ExtractorRegistry, IndexOptions, Language, NodeKind, SourceFile,
     build_index_with_artifacts,
 };
-use karta_mcp::artifacts;
 use karta_mcp::tools;
 
-const MCP_TOOLS_RS: &str = include_str!("../src/tools.rs");
+const MCP_TOOLS_RS: &str = include_str!("../../karta-mcp/src/tools.rs");
 
 #[test]
 fn artifact_registry_is_the_shared_contract_and_data_extractor() {
-    let registry = artifacts::registry();
+    let registry = registry();
     assert_eq!(registry.len(), 3);
     assert_eq!(registry.names(), vec!["contracts", "data", "events"]);
     assert!(registry.artifact_for("proto/routes.proto").is_some());
@@ -44,13 +46,9 @@ fn index_with_artifacts_makes_contracts_visible_to_graph_service() {
         threads: 1,
         ..IndexOptions::default()
     };
-    let (graph, manifest) = build_index_with_artifacts(
-        dir.path(),
-        &options,
-        &ExtractorRegistry::new(),
-        &artifacts::registry(),
-    )
-    .expect("带制品索引");
+    let (graph, manifest) =
+        build_index_with_artifacts(dir.path(), &options, &ExtractorRegistry::new(), &registry())
+            .expect("带制品索引");
     assert_eq!(
         manifest.extractor,
         "artifact:contracts,artifact:data,artifact:events"
@@ -88,7 +86,7 @@ fn mcp_definitions_match_discovered_tool_contracts() {
     let parsed = karta_rust::RustExtractor::new()
         .extract(&file)
         .expect("解析真实 tools.rs");
-    let fragment = artifacts::ContractExtractor::new()
+    let fragment = ContractExtractor::new()
         .enrich_source(&file, &parsed)
         .expect("契约补充扫描");
     let discovered: BTreeSet<String> = fragment

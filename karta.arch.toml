@@ -83,7 +83,7 @@ label = "MCP server"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-mcp/**"]
-allowed_dependencies = ["core", "artifacts"]
+allowed_dependencies = ["core"]
 
 [domains.viz_server]
 label = "只读 HTTP Bridge"

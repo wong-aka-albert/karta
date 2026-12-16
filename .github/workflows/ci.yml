@@ -64,21 +64,35 @@ jobs:
             exit 1
           fi
       - name: 依赖隔离（语言 provider 互不依赖）
-        # 六门语言平权:彼此零连边,且不得向上依赖制品层/宿主。
-        # 只看生产边(normal,build):`karta-go`/`karta-cpp` 的端到端测试要把
-        # 「解析器 + 索引 + 真实静态清单提供者」串起来跑,因此把 `karta-artifacts`
-        # 声明成 dev-dependency。dev 边不进入发布物的依赖图,不在本规则射程内。
+        # 六门语言平权:彼此零连边,且不得向上依赖制品层/宿主;`karta-artifacts`
+        # 也不得反向依赖任何语言 provider 或宿主。跨 crate 联调测试已统一收口在
+        # `karta-cli/tests/`,因此这里连同 dev 边一起检查,不留测试依赖后门。
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
           langs="karta-rust karta-js karta-python karta-go karta-java karta-cpp"
           for pkg in $langs; do
             others=$(printf '%s\n' $langs | grep -vx "$pkg" | paste -sd '|')
-            if cargo tree -p "$pkg" -e normal,build | grep -E "($others|karta-artifacts|karta-mcp|karta-cli|karta-viz-server|karta-viz-web) v[0-9]"; then
+            if cargo tree -p "$pkg" -e normal,build,dev | grep -E "($others|karta-artifacts|karta-mcp|karta-cli|karta-viz-server|karta-viz-web) v[0-9]"; then
               echo "::error::$pkg 跨语言或越层依赖被污染"
               exit 1
             fi
           done
+          if cargo tree -p karta-artifacts -e normal,build,dev | grep -E '(karta-rust|karta-js|karta-python|karta-go|karta-java|karta-cpp|karta-mcp|karta-cli|karta-viz-server|karta-viz-web) v[0-9]'; then
+            echo "::error::karta-artifacts 反向依赖语言 provider 或宿主"
+            exit 1
+          fi
+      - name: 依赖隔离（MCP 侧）
+        # karta-mcp 只做协议适配与只读图查询,只允许向下依赖 karta-core;
+        # 制品提取器与语言解析器统一由组装层 karta-cli 装配。连同 dev 边一起检查,
+        # 当前 dev 仅 `tempfile`(外部测试夹具),内部单测不依赖任何语言/制品 crate。
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          if cargo tree -p karta-mcp -e normal,build,dev | grep -E '(karta-artifacts|karta-treesitter|karta-rust|karta-js|karta-python|karta-go|karta-java|karta-cpp|karta-cli|karta-viz-server|karta-viz-web|sqlparser|oxc_resolver|tree-sitter) v[0-9]'; then
+            echo "::error::karta-mcp 依赖树被污染"
+            exit 1
+          fi
       - name: 依赖隔离（薄工具层）
         # karta-treesitter 只允许 core + tree-sitter 本体,不得摸任何具体 grammar。
         if: matrix.os == 'ubuntu-latest'

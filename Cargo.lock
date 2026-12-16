@@ -431,9 +431,6 @@ name = "karta-artifacts"
 version = "0.1.0"
 dependencies = [
  "karta-core",
- "karta-js",
- "karta-python",
- "karta-rust",
  "oxc_resolver",
  "serde_json",
  "sqlparser",
@@ -478,7 +475,6 @@ dependencies = [
 name = "karta-cpp"
 version = "0.1.0"
 dependencies = [
- "karta-artifacts",
  "karta-core",
  "karta-treesitter",
  "tempfile",
@@ -489,7 +485,6 @@ dependencies = [
 name = "karta-go"
 version = "0.1.0"
 dependencies = [
- "karta-artifacts",
  "karta-core",
  "karta-treesitter",
  "tempfile",
@@ -521,9 +516,7 @@ dependencies = [
 name = "karta-mcp"
 version = "0.1.0"
 dependencies = [
- "karta-artifacts",
  "karta-core",
- "karta-rust",
  "serde",
  "serde_json",
  "tempfile",

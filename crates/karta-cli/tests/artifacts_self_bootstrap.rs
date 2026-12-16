@@ -1,5 +1,8 @@
 //! 本仓自举链路集成测试(只读真实源码,不跑服务、不写仓库)。
 //!
+//! 本文件位于组装层 `karta-cli/tests/`：跨 crate 自举需要同时装配制品提取器与
+//! Rust/JS 语言解析器，统一由顶层宿主提供，语言/制品 crate 自身不互相依赖。
+//!
 //! 本文件包含:
 //! - [`self_bootstrap_http_contract_links_client_and_server`] —把真实
 //!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api.rs` 放进临时工作区索引,

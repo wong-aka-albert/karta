@@ -700,7 +700,13 @@ allowed_dependencies = [{ target = "ghost", relations = ["teleport"] }]
         let spec =
             parse_arch_spec(include_str!("../../../../karta.arch.toml")).expect("本仓 v2 配置");
         assert_eq!(spec.domains.len(), 15);
-        assert_eq!(spec.allow.len(), 29);
+        assert_eq!(spec.allow.len(), 28);
+        assert!(!spec.allows_file_dependency(
+            "mcp",
+            "artifacts",
+            "crates/karta-artifacts/src/lib.rs",
+            Relation::ManifestDep,
+        ));
         assert!(spec.allows_file_dependency(
             "artifacts",
             "core",
