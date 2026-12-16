@@ -146,33 +146,40 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         );
     }
 
-    // 每个端点都由 client.ts 中的一个真实方法发起调用,且引用行确实写着该路径。
+    // 每个端点至少由 client.ts 中的一个真实方法发起调用,且每条调用边的引用行确实写着该路径。
+    // 同一方法可以按参数分支产生多个真实调用点（例如 gitDiff 的默认与带查询串请求），
+    // 因此这里校验"至少一条"并逐条核验，而不是把边数锁死为 1。
     for node in &http {
         let calls: Vec<&karta_core::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::CallsEndpoint && edge.dst == node.id)
             .collect();
-        assert_eq!(calls.len(), 1, "{} 应由前端调用一次: {calls:#?}", node.id);
-        let edge = calls[0];
-        assert_eq!(edge.file.as_deref(), Some("web/src/api/client.ts"));
-        let caller = graph.node(&edge.src).expect("调用方节点");
-        assert_eq!(caller.kind, NodeKind::Method, "{}", caller.id);
         assert!(
-            caller
-                .id
-                .starts_with("web/src/api/client.ts::HttpBridgeClient::"),
-            "调用边应挂在最内层方法上: {}",
-            caller.id
+            !calls.is_empty(),
+            "{} 至少应由前端调用一次: {calls:#?}",
+            node.id
         );
         let path = node.id.rsplit(':').next().unwrap_or("");
-        assert!(
-            source_line(CLIENT_TS, edge.line).contains(path),
-            "{} 的调用行 {} 不含路径: {}",
-            node.id,
-            edge.line,
-            source_line(CLIENT_TS, edge.line)
-        );
+        for edge in calls {
+            assert_eq!(edge.file.as_deref(), Some("web/src/api/client.ts"));
+            let caller = graph.node(&edge.src).expect("调用方节点");
+            assert_eq!(caller.kind, NodeKind::Method, "{}", caller.id);
+            assert!(
+                caller
+                    .id
+                    .starts_with("web/src/api/client.ts::HttpBridgeClient::"),
+                "调用边应挂在最内层方法上: {}",
+                caller.id
+            );
+            assert!(
+                source_line(CLIENT_TS, edge.line).contains(path),
+                "{} 的调用行 {} 不含路径: {}",
+                node.id,
+                edge.line,
+                source_line(CLIENT_TS, edge.line)
+            );
+        }
     }
 
     // 正向 trace_paths:前端方法 -> endpoint -> 后端分发方法。

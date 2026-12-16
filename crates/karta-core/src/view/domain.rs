@@ -816,11 +816,7 @@ pub(crate) fn build_domain_file_symbols(
     include_tests: bool,
     exact_only: bool,
 ) -> (Vec<DomainFileSymbols>, Vec<DomainEdge>) {
-    let mut files: Vec<String> = domain_groups
-        .iter()
-        .flatten()
-        .cloned()
-        .collect();
+    let mut files: Vec<String> = domain_groups.iter().flatten().cloned().collect();
     files.sort();
     files.dedup();
     let file_set: OrderedSet<String> = files.iter().cloned().collect();
@@ -910,7 +906,10 @@ pub(crate) fn build_domain_file_symbols(
     let methods = collect_methods(graph, &type_nodes);
     let mut by_file: OrderedMap<String, OrderedSet<NodeId>> = OrderedMap::new();
     for (id, node) in &type_nodes {
-        by_file.entry(node.file.clone()).or_default().insert(id.clone());
+        by_file
+            .entry(node.file.clone())
+            .or_default()
+            .insert(id.clone());
     }
     let mut candidates_by_file: std::collections::BTreeMap<String, Vec<&Node>> =
         std::collections::BTreeMap::new();
@@ -938,10 +937,7 @@ pub(crate) fn build_domain_file_symbols(
         let candidates = by_file.get(file).cloned().unwrap_or_default();
         let type_total = candidates.len();
         let ranked = ranked_nodes(&candidates, &raw_edges, &methods);
-        let selected_types: Vec<NodeId> = ranked
-            .into_iter()
-            .take(DOMAIN_FILE_TYPE_LIMIT)
-            .collect();
+        let selected_types: Vec<NodeId> = ranked.into_iter().take(DOMAIN_FILE_TYPE_LIMIT).collect();
         for id in &selected_types {
             selected_node_ids.insert(id.clone());
         }
@@ -1013,9 +1009,7 @@ pub(crate) fn build_domain_file_symbols(
             };
             same_domain(&src.file, &dst.file)
         })
-        .filter_map(|edge| {
-            symbol_edge_kind(edge.relation).map(|kind| TypedEdge { edge, kind })
-        })
+        .filter_map(|edge| symbol_edge_kind(edge.relation).map(|kind| TypedEdge { edge, kind }))
         .collect();
     let mut symbol_edges = aggregate_edges(&typed_edges, &selected_node_ids);
     symbol_edges.sort_by(|left, right| {
@@ -1753,8 +1747,16 @@ mod tests {
         assert_eq!(groups[0].symbol_total, 1);
         // 两个文件都返回类型后，跨文件结构边也在 symbol_edges 里；预算内保持确定性排序。
         assert_eq!(symbol_edges.len(), 2);
-        assert!(symbol_edges.iter().any(|edge| edge.src == left && edge.dst == right));
-        assert!(symbol_edges.iter().any(|edge| edge.src == right && edge.dst == other));
+        assert!(
+            symbol_edges
+                .iter()
+                .any(|edge| edge.src == left && edge.dst == right)
+        );
+        assert!(
+            symbol_edges
+                .iter()
+                .any(|edge| edge.src == right && edge.dst == other)
+        );
         assert_eq!(
             build_domain_file_symbols(&graph, &files, true, false),
             (groups, symbol_edges)
@@ -1815,13 +1817,19 @@ mod tests {
         assert_eq!(calls[0].src, call_b);
         assert_eq!(calls[0].dst, target);
         // 跨域文件不在同一组 L2 画布：即使有调用也不应算作同域跨文件可见函数。
-        let split = [
-            vec!["src/a.rs".to_string()],
-            vec!["src/b.rs".to_string()],
-        ];
+        let split = [vec!["src/a.rs".to_string()], vec!["src/b.rs".to_string()]];
         let (split_files, split_edges) = build_domain_file_symbols(&graph, &split, true, false);
-        assert!(!split_files[0].symbols.iter().any(|symbol| symbol.label == "call_b"));
+        assert!(
+            !split_files[0]
+                .symbols
+                .iter()
+                .any(|symbol| symbol.label == "call_b")
+        );
         assert_eq!(split_files[0].hidden_symbol_count, 2);
-        assert!(split_edges.iter().all(|edge| edge.kind != DomainEdgeKind::Calls));
+        assert!(
+            split_edges
+                .iter()
+                .all(|edge| edge.kind != DomainEdgeKind::Calls)
+        );
     }
 }
