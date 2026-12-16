@@ -6,6 +6,10 @@ import type {
   ArchNode,
   ContributingView,
   DataClient,
+  DomainFile,
+  DomainFileEdge,
+  DomainGovernanceDomain,
+  DomainGovernanceEdge,
   DomainGovernanceView as DomainGovernanceProjection,
   GitDiffQuery,
   SymbolHit,
@@ -30,7 +34,7 @@ import {
   targetViewForCategory,
   type ViewCategory,
 } from "./state/navCategories";
-import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
+import { defaultRecipe, normalizeRecipe, normalizeScopeToken, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
 import { ArchView, inspectorFromArch, type PendingExpansion } from "./views/ArchView";
 import { pickAutoExpandGroup } from "./views/archAutoExpand";
@@ -41,6 +45,13 @@ import { TreemapView } from "./views/TreemapView";
 import { assessExpansion, collapseWithDescendants } from "./views/expansion";
 import { commonDirectory } from "./views/dsmDrill";
 import { initialImpactTargets } from "./views/overlayStyle";
+import {
+  focusedDomain,
+  inspectorFromDock,
+  inspectorFromDomain,
+  inspectorFromDomainFile,
+  type DomainEdgeContext,
+} from "./views/domainGovernanceShared";
 
 const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
 const THEME_STORAGE_KEY = "karta.theme.v1";
@@ -155,6 +166,23 @@ function Workbench({ client }: { client: DataClient }) {
   const [auditFile, setAuditFile] = useState<string | null>(null);
   /** 写回 karta.arch.toml 成功后递增：视图与审计队列一起重新拉投影。 */
   const [domainRefresh, setDomainRefresh] = useState(0);
+  /** L2 原地展开文件：按业务域保存，左栏树与画布卡片共用同一份集合。 */
+  const [domainExpandedByDomain, setDomainExpandedByDomain] = useState<Record<string, string[]>>({});
+  const activeDomainId = useMemo(
+    () => (domainProjection ? focusedDomain(recipe, domainProjection.domains)?.id ?? null : null),
+    [domainProjection, recipe],
+  );
+  const activeDomainExpanded = activeDomainId ? (domainExpandedByDomain[activeDomainId] ?? []) : [];
+  const toggleDomainFile = useCallback((file: string) => {
+    if (!activeDomainId) return;
+    setDomainExpandedByDomain((previous) => {
+      const current = previous[activeDomainId] ?? [];
+      const next = current.includes(file)
+        ? current.filter((item) => item !== file)
+        : [...current, file].sort((left, right) => left.localeCompare(right));
+      return { ...previous, [activeDomainId]: next };
+    });
+  }, [activeDomainId]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -262,6 +290,7 @@ function Workbench({ client }: { client: DataClient }) {
       // 离开「业务领域与治理」工作台时丢掉文件级投影：审计队列不能展示别的过滤口径下的旧结论。
       if (categoryOfView(view) !== "domains") setDomainProjection(null);
     }
+    // 旧版类型模型不再绑定业务域：离开该兜底视图不携带任何业务域下钻状态。
     commit({ ...recipe, view });
   };
   /** 顶栏工作台只切换「形态」：`v=` 保存的始终是子形态 ID，不写工作台 ID。 */
@@ -317,6 +346,60 @@ function Workbench({ client }: { client: DataClient }) {
       const detail = reason instanceof Error ? reason.message : String(reason);
       setInspector({ type: "evidence", title: `${title} · 证据加载失败: ${detail}`, view: emptyContributing(edge.src, edge.dst) });
       openInspector();
+    });
+  };
+  /**
+   * 业务域边界（L1）域间边 → 标准 contributing 证据树。
+   *
+   * `domain:<id>` 端点只在逻辑域口径下有定义；HTTP Bridge 读取 karta.arch.toml，
+   * WASM 从已建立的 domains 增量缓存取同一份 spec，两条路径返回同一棵三层树。
+   */
+  const chooseDomainEdge = (edge: DomainGovernanceEdge, context: DomainEdgeContext) => {
+    const title = `业务域依赖 · ${context.srcLabel} → ${context.dstLabel}`
+      + `${context.cycleIndex !== null ? ` · ↺ 域间循环 #${context.cycleIndex}` : ""}`;
+    void client.contributing(`domain:${edge.src}`, `domain:${edge.dst}`, {
+      limit: 500,
+      tree_mode: "logical_domain",
+      // 业务域投影的 file_edges 含类型边；证据树同口径才能与 ref_count 对上。
+      filters: { ...recipe.filters, include_type_only: true },
+    }).then((view) => {
+      chooseEvidence(title, { ...view, src: context.srcLabel, dst: context.dstLabel });
+    }).catch((reason: unknown) => {
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      setInspector({
+        type: "evidence",
+        title: `${title} · 证据加载失败: ${detail}`,
+        view: emptyContributing(context.srcLabel, context.dstLabel),
+      });
+      openInspector();
+    });
+  };
+  /** 业务域边界（L2）域内文件边 → 标准 contributing 文件对证据树。 */
+  const chooseDomainFileEdge = (edge: DomainFileEdge, _domain: DomainGovernanceDomain) => {
+    const title = `文件依赖 · ${edge.src} → ${edge.dst}`;
+    void client.contributing(`file:${edge.src}`, `file:${edge.dst}`, {
+      limit: 500,
+      tree_mode: "logical_domain",
+      filters: { ...recipe.filters, include_type_only: true },
+    }).then((view) => {
+      chooseEvidence(title, { ...view, src: edge.src, dst: edge.dst });
+    }).catch((reason: unknown) => {
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      setInspector({
+        type: "evidence",
+        title: `${title} · 证据加载失败: ${detail}`,
+        view: emptyContributing(edge.src, edge.dst),
+      });
+      openInspector();
+    });
+  };
+  /** ArchView 目录/包级兜底入口：无业务域配置也可查看该目录的类型模型。 */
+  const openDirectoryTypeModel = (scope: string | null) => {
+    commit({
+      ...recipe,
+      view: "domain",
+      domainScope: normalizeScopeToken(scope),
+      focus: null,
     });
   };
   /**
@@ -588,6 +671,18 @@ function Workbench({ client }: { client: DataClient }) {
                 />
               )}
               stale={visibleStale}
+              {...(domainProjection ? { domainView: domainProjection } : {})}
+              onDomainFocus={(id) => commit({ ...recipe, view: "domain_governance", focus: id })}
+              {...(activeDomainId !== null ? {
+                domainExpandedFiles: activeDomainExpanded,
+                onToggleDomainFile: toggleDomainFile,
+              } : {})}
+              onDomainSelect={(domain) => chooseNode(inspectorFromDomain(domain))}
+              onDomainSelectFile={(file: DomainFile) => {
+                setAuditFile(file.file);
+                chooseNode(inspectorFromDomainFile(file));
+              }}
+              onDockSelect={(group) => chooseNode(inspectorFromDock(group))}
               onDismissStale={() => setDismissedStale(staleKey)}
               onHealthNode={chooseNode}
               onHealthSource={(file, line) => {
@@ -647,6 +742,7 @@ function Workbench({ client }: { client: DataClient }) {
                 onForceExpand={forceExpand}
                 onDismissExpansion={() => setPendingExpansion(null)}
                 onOpenInDsm={openInDsm}
+                onOpenTypeModel={openDirectoryTypeModel}
                 onEdge={chooseArchEdge}
               />
             )}
@@ -782,8 +878,8 @@ function Workbench({ client }: { client: DataClient }) {
                   filters={recipe.filters}
                   onRecipe={commit}
                   onNode={chooseNode}
-                  onEdge={chooseEdge}
-                  onView={chooseView}
+                  onEdge={chooseDomainEdge}
+                  onFileEdge={chooseDomainFileEdge}
                   onSelectFile={(file) => {
                     setAuditFile(file);
                     openInspector();
@@ -796,6 +892,8 @@ function Workbench({ client }: { client: DataClient }) {
                     }
                   }}
                   refreshToken={domainRefresh}
+                  expandedFiles={activeDomainExpanded}
+                  onToggleExpandedFile={toggleDomainFile}
                 />
               </Suspense>
             )}
@@ -851,7 +949,8 @@ function Workbench({ client }: { client: DataClient }) {
               value={inspector}
               sourceRequest={sourceRequest}
               auditPanel={(domainProjection && (
-                recipe.view === "domain_governance" || recipe.view === "alignment"
+                recipe.view === "domain_governance"
+                || recipe.view === "alignment"
               )) ? (
                   <DomainAuditQueue
                     client={client}

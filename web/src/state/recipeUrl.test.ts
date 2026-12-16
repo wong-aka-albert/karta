@@ -109,12 +109,18 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.flowDepth).toBe(defaultRecipe().flowDepth);
     expect(decoded.flowHideTests).toBe(true);
     expect(decoded.domainLimit).toBe(36);
+    expect("domainId" in decoded).toBe(false);
     expect(decoded.hideScaffolding).toBe(true);
     expect(parseRecipe("").view).toBe("architecture");
     expect(parseRecipe("v=flow").flowMode).toBe("swimlane");
     expect(parseRecipe("v=flow").flowIncludeCallers).toBe(true);
     expect(parseRecipe("v=flow").flowShowPure).toBe(false);
     expect(parseRecipe("v=domain").domainScope).toBeNull();
+    // 旧业务域 L3 深链参数不再进入 recipe/URL；目录 scope 仍保留给 ArchView 兜底。
+    const legacy = parseRecipe("v=domain&domain_id=order&domain_scope=");
+    expect(legacy.domainScope).toBeNull();
+    expect("domainId" in legacy).toBe(false);
+    expect(serializeRecipe({ ...legacy, domainId: "order" } as ViewRecipe)).not.toContain("domain_id");
   });
 
   it("contracts 视图的协议/健康态/作用域/前缀/预算完整往返", () => {

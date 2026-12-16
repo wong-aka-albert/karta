@@ -14,6 +14,7 @@ import type {
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import type { InspectorNode } from "../components/ui";
 import { kindIcon, nodeKindLabel, shortPath } from "../components/ui";
+import { NodeMetricChips } from "../components/NodeMetricChips";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { DOMAIN_LEGEND_ITEMS } from "../components/legendItems";
 import {
@@ -48,6 +49,7 @@ export function domainEdgeLabel(kind: DomainEdgeKind): string {
     case "implements": return "实现";
     case "inherits": return "继承";
     case "references": return "引用";
+    case "calls": return "调用";
   }
 }
 
@@ -107,7 +109,14 @@ function TypeCard({ data, selected }: NodeProps<TypeCardNode>) {
       <div className="card-kicker"><span>{kindIcon(node.kind)} {nodeKindLabel(node.kind)}</span><span className={`domain-role role-${node.role}`}>{domainRoleLabel(node.role)}</span></div>
       <div className="symbol-title"><strong title={node.label}>{node.label}</strong>{node.is_external_to_scope && <span className="kind-badge">外部</span>}</div>
       <div className="card-path" title={`${node.file}:${node.line}`}>{shortPath(node.file, 38)}:{node.line}</div>
-      <div className="card-metrics tabular"><span>字段 {node.field_out_count}</span><span>实现 {node.impl_count}</span><span>方法 {node.method_count}</span><span>↓{node.in_degree} ↑{node.out_degree}</span></div>
+      <NodeMetricChips
+        className="card-metrics domain-type-metrics"
+        trailing={<span className="metric-instability">↓{node.in_degree} ↑{node.out_degree}</span>}
+      >
+        <span className="metric-item" title="结构体/类里包含的字段（来自其他类型的字段组合）">字段 {node.field_out_count}</span>
+        <span className="metric-item" title="实现或继承的 Trait / 接口数量">实现 {node.impl_count}</span>
+        <span className="metric-item" title="该类型定义的方法数（最多展示 5 个代表方法）">方法 {node.method_count}</span>
+      </NodeMetricChips>
       {!data.compact && node.sample_methods.length > 0 && (
         <ul className="domain-methods">
           {node.sample_methods.map((method, index) => <li key={`${index}-${method}`} title={method}>{method}</li>)}
@@ -131,6 +140,7 @@ function edgeVisual(kind: DomainEdgeKind): {
     case "implements": return { stroke: "#7c3aed", strokeDasharray: "7 5", arrow: "hollow" };
     case "inherits": return { stroke: "#4f46e5", arrow: "hollow" };
     case "references": return { stroke: "#94a3b8", strokeDasharray: "2 5", arrow: "filled" };
+    case "calls": return { stroke: "#0d9488", arrow: "filled" };
   }
 }
 
@@ -155,6 +165,10 @@ interface Props {
   onEdge(title: string, links: PathEdge[]): void;
 }
 
+/**
+ * 旧版领域类型模型：只保留为「无 karta.arch.toml 仓库」从 ArchView 目录节点进入的兜底，
+ * 业务域边界 L2 不再跳转到这里，也不再读取业务域 L3 绑定。
+ */
 export function DomainView({ client, recipe, onNode, onEdge }: Props) {
   const spacePan = useSpacePan();
   const params = useMemo(() => domainParams(recipe), [recipe]);
@@ -235,13 +249,16 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
    */
   const [fitRequest, setFitRequest] = useState(0);
   const fitIdentity = useMemo(
-    () => (baseNodes.length > 0 ? `domain:${recipe.domainScope ?? "all"}:${layoutSignature(baseNodes)}` : null),
+    () => (baseNodes.length > 0
+      ? `domain:${recipe.domainScope ?? "all"}:${layoutSignature(baseNodes)}`
+      : null),
     [baseNodes, recipe.domainScope],
   );
 
   const contextPath = (
     <ViewContextPath items={[{ label: data?.scope ?? "全仓核心", current: true, title: data?.scope ?? "全仓核心" }]} />
   );
+  const primaryAction = undefined;
   const summaryPill = data ? (
     <MetricsPopover
       title="领域模型摘要"
@@ -249,7 +266,7 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
       metrics={[
         { label: "当前类型 / 总类型", value: `${data.nodes.length}/${data.total_type_count}`, hint: data.truncated ? "按核心度截断" : "未截断", tone: data.truncated ? "warn" : "default" },
         { label: "结构关系", value: data.edges.length, hint: "字段组合 / 实现 / 继承 / 签名引用" },
-        { label: "模块容器", value: data.containers.length, hint: "模块或外部聚合容器" },
+        { label: "模块容器", value: data.containers.length, hint: "按归属文件聚合的模块容器" },
         { label: "孤立类型", value: data.isolated_types.length, hint: "当前被隐藏或未入图", tone: data.isolated_types.length > 0 ? "warn" : "default" },
         { label: "类型上限", value: recipe.domainLimit, hint: "可在左栏高级参数调整" },
       ]}
@@ -285,7 +302,12 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
   }
   if (!data || query.loading) {
     return (
-      <ViewShell className="domain-view" ariaLabel="领域模型">
+      <ViewShell
+        className="domain-view"
+        ariaLabel="领域模型"
+        contextPath={contextPath}
+        {...(primaryAction ? { primaryAction } : {})}
+      >
         <div className="view-message"><span className="spinner" />正在聚合领域类型与结构关系…</div>
       </ViewShell>
     );
@@ -300,8 +322,9 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
     <ViewShell
       className="domain-view"
       ariaLabel="领域模型"
-      {...(contextPath ? { contextPath } : {})}
+      contextPath={contextPath}
       {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
       {...(banner ? { banner } : {})}
     >
       <div className="domain-canvas">

@@ -18,7 +18,8 @@ import type {
 } from "../api/types";
 import { defaultRecipe } from "../state/recipe";
 import { DomainAlignmentView } from "./DomainAlignmentView";
-import { DomainGovernanceView } from "./DomainGovernanceView";
+import { DomainGovernanceView, domainMiniMapNodeColor } from "./DomainGovernanceView";
+import { DomainView } from "./DomainView";
 import { TreemapView } from "./TreemapView";
 import { DomainAuditQueue } from "../components/DomainAuditQueue";
 
@@ -98,6 +99,17 @@ function fakeClient(overrides: Partial<DataClient> = {}): DataClient {
       directory_purity: 0,
     }),
     treemap: async () => ({ roots: [], total_files: 0, total_loc: 0, truncated: false }),
+    domain: async () => ({
+      scope: null,
+      domain_id: "order",
+      containers: [],
+      nodes: [],
+      edges: [],
+      isolated_types: [],
+      truncated: false,
+      total_type_count: 0,
+      fallback_from_references: false,
+    }),
     ...overrides,
   } as unknown as DataClient;
 }
@@ -112,7 +124,6 @@ describe("形态 1：四角色边界图渲染", () => {
         onRecipe={noop}
         onNode={noop}
         onEdge={noop}
-        onView={noop}
         onBusinessEmpty={noop}
       />,
     );
@@ -126,6 +137,45 @@ describe("形态 1：四角色边界图渲染", () => {
     expect(html).not.toContain("DOMAIN GOVERNANCE");
     // 布局与 ELK 都在 Worker 里：加载期不可能有 ReactFlow 画布。
     expect(html).not.toContain("react-flow");
+    // L1 全景态始终显示根路径「全部域」（不可点，current），不是空白也不是手写箭头。
+    expect(html).toContain('class="view-context-path"');
+    expect(html).toContain("全部域");
+    expect(html).not.toContain("← 全部域");
+  });
+});
+
+describe("形态 1：业务域边界缩略图配色", () => {
+  it("域容器淡灰打底、文件按四角色着色、Dock 用中性色、域卡用主视图蓝", () => {
+    const color = (type: string, data: Record<string, unknown> = {}) => domainMiniMapNodeColor({
+      id: `${type}-id`, type, position: { x: 0, y: 0 }, data,
+    });
+    expect(color("domainFrame")).toBe("rgba(120, 117, 110, 0.15)");
+    expect(color("domainCard")).toBe("var(--sem-struct)");
+    expect(color("dockCard")).toBe("var(--sem-external)");
+    expect(color("domainFile", { file: file({ boundary_role: "entrypoint" }) })).toBe("var(--sem-fn)");
+    expect(color("domainFile", { file: file({ boundary_role: "exported_api" }) })).toBe("var(--sem-trait)");
+    expect(color("domainFile", { file: file({ boundary_role: "internal" }) })).toBe("var(--sem-struct)");
+    expect(color("domainFile", { file: file({ boundary_role: "data_access" }) })).toBe("var(--sem-mod)");
+  });
+});
+
+describe("旧版 DomainView 仅保留目录兜底（不再有业务域 L3 面包屑/平行切换）", () => {
+  it("目录 scope 兜底只显示当前目录作用域，不出现 全部域 / 类型模型 三段式", () => {
+    const recipe = { ...defaultRecipe(), view: "domain" as const, domainScope: "src/order" };
+    const html = renderToStaticMarkup(
+      <DomainView
+        client={fakeClient()}
+        recipe={recipe}
+        onNode={noop}
+        onEdge={noop}
+      />,
+    );
+    expect(html.startsWith('<section class="view-shell domain-view"')).toBe(true);
+    expect(html).toContain("view-context-path");
+    expect(html).not.toContain("全部域");
+    expect(html).not.toContain("类型模型");
+    expect(html).not.toContain("domain-layer-switch");
+    expect(html).not.toContain("onBackDomain");
   });
 });
 

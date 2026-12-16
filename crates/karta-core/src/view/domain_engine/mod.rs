@@ -275,6 +275,18 @@ pub struct DomainGovernanceEdge {
     pub state: ReflexionState,
     /// 原始引用数。
     pub ref_count: usize,
+    /// 贡献该域间边的不同有向文件对数。
+    #[serde(default)]
+    pub unique_file_pairs: usize,
+    /// 按关系名分类的原始引用计数。
+    #[serde(default)]
+    pub relation_counts: BTreeMap<String, usize>,
+    /// 启发式推断（`Confidence::Inferred`）的原始引用边数。
+    #[serde(default)]
+    pub inferred_ref_count: usize,
+    /// 测试 / 构建开发作用域（`Test` / `BuildDev`）的原始引用边数。
+    #[serde(default)]
+    pub test_ref_count: usize,
     /// 最多十条定位证据。
     pub sample_callsites: Vec<PathEdge>,
     /// 可选违规原因。
@@ -293,6 +305,18 @@ pub struct DomainFileEdge {
     pub ref_count: usize,
     /// 定位证据。
     pub sample_callsites: Vec<PathEdge>,
+    /// 按关系名（如 `calls`/`imports`）分类的引用计数，稳定有序。
+    #[serde(default)]
+    pub relations: BTreeMap<String, usize>,
+    /// 同一业务域内是否跨角色越界：逆向依赖或跳过相邻角色列。
+    #[serde(default)]
+    pub boundary_violation: bool,
+    /// 启发式推断（`Confidence::Inferred`）的原始引用边数。
+    #[serde(default)]
+    pub inferred_ref_count: usize,
+    /// 测试 / 构建开发作用域（`Test` / `BuildDev`）的原始引用边数。
+    #[serde(default)]
+    pub test_ref_count: usize,
 }
 
 /// 图 2 的统一治理投影。
@@ -306,6 +330,12 @@ pub struct DomainGovernanceView {
     pub edges: Vec<DomainGovernanceEdge>,
     /// 文件级依赖。
     pub file_edges: Vec<DomainFileEdge>,
+    /// 随投影同步下发的单文件展开数据（类型卡片 + 关键入口符号），按文件路径稳定排序。
+    #[serde(default)]
+    pub file_symbols: Vec<super::DomainFileSymbols>,
+    /// 展开文件内部类型之间的结构边（字段组合/实现/继承/签名引用），稳定排序。
+    #[serde(default)]
+    pub symbol_edges: Vec<super::DomainEdge>,
     /// 冲突、泄露、低置信与孤儿审计队列。
     pub audit_queue: Vec<DomainAuditItem>,
     /// 全局对齐指标。
@@ -331,7 +361,8 @@ pub struct DomainEngineOptions {
     pub max_iterations: usize,
     /// 审计队列上限。
     pub audit_limit: usize,
-    /// 是否输出测试文件并继承生产主域。
+    /// 是否输出测试文件并继承生产主域；同时决定 `file_edges` 是否纳入 `EdgeScope::Test`
+    /// 引用（`false` 等价于对文件边应用 `hide_tests: true`）。
     pub include_tests: bool,
     /// 是否启用共享底座自动剥离；消融基准可关闭。
     pub guardrails: bool,
@@ -345,6 +376,8 @@ pub struct DomainEngineOptions {
     pub ppr: bool,
     /// 是否对孤儿执行确定性 Leiden CPM。
     pub leiden: bool,
+    /// 是否只保留 AST 直接抽取的边：用于 `file_edges` 过滤 `Confidence::Inferred` 启发式推断。
+    pub exact_only: bool,
 }
 
 impl Default for DomainEngineOptions {
@@ -361,6 +394,7 @@ impl Default for DomainEngineOptions {
             anchors: true,
             ppr: true,
             leiden: true,
+            exact_only: false,
         }
     }
 }

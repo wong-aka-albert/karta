@@ -542,6 +542,8 @@ pub(super) fn domain_model(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
             .unwrap_or(false),
         // MCP 输出面保持既有口径：第三方目录降噪只作用于工作台首屏。
         hide_third_party: false,
+        domain_id: None,
+        files: Vec::new(),
     };
     let graph = graph(qctx)?;
     let view = domain_model_view(&graph, &options);

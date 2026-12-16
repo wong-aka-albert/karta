@@ -16,6 +16,18 @@ export function scopeSegments(scope: string | null): string[] {
 }
 
 /**
+ * 选中目录/包级节点时可进入的类型模型作用域。
+ *
+ * 只认真实目录：文件节点没有目录级模型入口；`scope_path` 是磁盘真实路径（省略逻辑投影），
+ * 缺省时退回节点 `path`。这也是没有 `karta.arch.toml` 的仓库进入领域类型模型的兜底入口。
+ */
+export function directoryTypeModelScope(node: Pick<ArchNode, "kind" | "path" | "scope_path"> | null | undefined): string | null {
+  if (!node || (node.kind !== "group" && node.kind !== "directory")) return null;
+  const scope = (node.scope_path || node.path || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return scope === "" || scope === "." ? null : scope;
+}
+
+/**
  * 活跃节点软预算：超过后在画布内提示并给一键 DSM，绝不偷偷裁节点。
  *
  * 500 是「ELK 分层 + 标签仍可读」的经验上限；展开动作的预算另见 `SOFT_NODE_BUDGET`，

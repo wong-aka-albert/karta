@@ -23,12 +23,13 @@ use karta_core::{
     AnalysisMode, ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions,
     ContractOptions, ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions,
     DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
-    FlowOptions, FlowSnapshotBundle, Graph, GraphFile, IncrementalDomainCache, IndexManifest,
-    IndexStatus, NodeKind, QueryOptions, ReflexionOptions, Relation, SymbolQuery, TreemapOptions,
-    architecture_view, audit_overlay, business_flow_view, butterfly_view, cluster_view,
-    contracts_view, contributing_view, data_model_view, domain_alignment_view, domain_model_view,
-    dsm_view, events_view, export_view, human_patch, impact_overlay, reflexion_view,
-    resolve_target, search, symbol_context, trace_paths, treemap_view_with_spec,
+    FlowOptions, FlowSnapshotBundle, Graph, GraphFile, HierarchyTreeMode, IncrementalDomainCache,
+    IndexManifest, IndexStatus, NodeKind, QueryOptions, ReflexionOptions, Relation, SymbolQuery,
+    TreemapOptions, architecture_view, audit_overlay, business_flow_view, butterfly_view,
+    cluster_view, contracts_view, contributing_view, contributing_view_with_spec, data_model_view,
+    domain_alignment_view, domain_model_view_with_spec, dsm_view, events_view, export_view,
+    human_patch, impact_overlay, reflexion_view, resolve_target, search, symbol_context,
+    trace_paths, treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -175,9 +176,21 @@ impl VizEngine {
     }
 
     /// 全局或指定作用域的领域模型。
+    ///
+    /// DOMAIN L3 复用 `domain_cache` 最近一次 `domains`/`alignment` 建立的 `ArchSpec`，
+    /// 使 `domain_id` 按配置域归属过滤在 WASM 离线模式同样生效；缓存缺失时回退无 spec。
     pub fn domain(&self, options_json: &str) -> Result<String, JsValue> {
         let options: DomainOptions = parse_or_default(options_json)?;
-        to_json(domain_model_view(&self.graph, &options))
+        let spec = self
+            .domain_cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.spec().cloned());
+        to_json(domain_model_view_with_spec(
+            &self.graph,
+            spec.as_ref(),
+            &options,
+        ))
     }
 
     /// 接口契约与跨端通信图;纯内存投影,不读源码或制品。
@@ -193,6 +206,9 @@ impl VizEngine {
     }
 
     /// 按过滤器、树模式与原始边 ID 展开无损证据树。
+    ///
+    /// 逻辑域树模式优先复用 `domain_cache` 的 `ArchSpec`，让 WASM 能解析
+    /// `domain:<id>` / `dock:<id>` 端点并展示配置的域显示名；无缓存 spec 时退化为无 spec。
     pub fn contributing(
         &self,
         src: &str,
@@ -200,7 +216,17 @@ impl VizEngine {
         options_json: &str,
     ) -> Result<String, JsValue> {
         let options: ContributingOptions = parse_or_default(options_json)?;
-        to_json(contributing_view(&self.graph, src, dst, &options))
+        let view = if options.tree_mode == HierarchyTreeMode::LogicalDomain {
+            let spec = self
+                .domain_cache
+                .borrow()
+                .as_ref()
+                .and_then(|cache| cache.spec().cloned());
+            contributing_view_with_spec(&self.graph, spec.as_ref(), src, dst, &options)
+        } else {
+            contributing_view(&self.graph, src, dst, &options)
+        };
+        to_json(view)
     }
 
     /// 焦点蝴蝶流。
@@ -554,6 +580,13 @@ fn parse_domain_options(text: &str) -> Result<DomainEngineOptions, JsValue> {
     {
         options.include_tests = !hide_tests;
     }
+    if let Some(extracted_only) = value
+        .get("filters")
+        .and_then(|filters| filters.get("extracted_only"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        options.exact_only = extracted_only;
+    }
     Ok(options)
 }
 
@@ -823,6 +856,242 @@ mod tests {
             Some(3),
             "filters 变化必须失效缓存"
         );
+    }
+
+    #[test]
+    fn wasm_domains_contributing_and_domain_l3_share_cached_spec() {
+        use karta_core::{Confidence, Edge, Node, Provenance};
+
+        let mut graph = Graph::new();
+        for file in [
+            "controllers/order.rs",
+            "services/order.rs",
+            "controllers/billing.rs",
+            "services/billing.rs",
+        ] {
+            graph.add_node(Node::file_with_meta(file, 20, Some("rust")));
+            graph.add_node(Node {
+                id: format!("{file}::run"),
+                label: "run".into(),
+                kind: NodeKind::Function,
+                file: file.into(),
+                line: 1,
+                end_line: 2,
+                signature: None,
+                language: Some("rust".into()),
+            });
+        }
+        for (file, name, line) in [
+            ("controllers/order.rs", "OrderController", 3),
+            ("services/order.rs", "OrderService", 7),
+            ("controllers/billing.rs", "BillingController", 3),
+            ("services/billing.rs", "BillingService", 7),
+        ] {
+            graph.add_node(Node {
+                id: format!("{file}::{name}"),
+                label: name.into(),
+                kind: NodeKind::Struct,
+                file: file.into(),
+                line,
+                end_line: line + 2,
+                signature: Some(format!("struct {name}")),
+                language: Some("rust".into()),
+            });
+        }
+        let typed = |src: &str, dst: &str, relation: Relation, confidence: Confidence| Edge {
+            src: format!("{src}::run"),
+            dst: format!("{dst}::run"),
+            relation,
+            confidence,
+            file: Some(src.into()),
+            line: 5,
+            scope: Default::default(),
+            provenance: if confidence == Confidence::Inferred {
+                Provenance::HeuristicAst
+            } else {
+                Provenance::StaticNormalized
+            },
+        };
+        graph.add_edge(Edge {
+            src: "controllers/order.rs::OrderController".into(),
+            dst: "services/order.rs::OrderService".into(),
+            relation: Relation::HasField,
+            confidence: Confidence::Extracted,
+            file: Some("controllers/order.rs".into()),
+            line: 4,
+            scope: Default::default(),
+            provenance: Provenance::StaticNormalized,
+        });
+        graph.add_edge(Edge {
+            src: "controllers/billing.rs::BillingController".into(),
+            dst: "services/billing.rs::BillingService".into(),
+            relation: Relation::HasField,
+            confidence: Confidence::Extracted,
+            file: Some("controllers/billing.rs".into()),
+            line: 4,
+            scope: Default::default(),
+            provenance: Provenance::StaticNormalized,
+        });
+        graph.add_edge(typed(
+            "controllers/order.rs",
+            "controllers/billing.rs",
+            Relation::Calls,
+            Confidence::Extracted,
+        ));
+        graph.add_edge(typed(
+            "services/order.rs",
+            "controllers/billing.rs",
+            Relation::Calls,
+            Confidence::Inferred,
+        ));
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+        let spec = r#"{"version":2,"mode":"allowlist","domains":[
+            {"id":"order","label":"Order","include_globs":[],"exclude_globs":[],"pinned_files":["controllers/order.rs","services/order.rs"]},
+            {"id":"billing","label":"Billing","include_globs":[],"exclude_globs":[],"pinned_files":["controllers/billing.rs","services/billing.rs"]}
+        ],"forbid":[]}"#;
+
+        let domains: serde_json::Value =
+            serde_json::from_str(&engine.domains(spec, "").unwrap()).unwrap();
+        assert_eq!(domains["domains"].as_array().map(Vec::len), Some(2));
+        // Step 3：WASM domains() 与 HTTP /api/view/domains 同步输出单文件展开数据与内部结构边。
+        assert!(domains["file_symbols"].is_array());
+        assert!(domains["symbol_edges"].is_array());
+        let file_edges = domains["file_edges"].as_array().expect("file_edges 数组");
+        let extracted = file_edges
+            .iter()
+            .find(|edge| {
+                edge["src"] == "controllers/order.rs" && edge["dst"] == "controllers/billing.rs"
+            })
+            .expect("Extracted 跨域文件边");
+        assert_eq!(extracted["relations"]["calls"], 1);
+        assert_eq!(extracted["inferred_ref_count"], 0);
+        assert_eq!(extracted["boundary_violation"], false);
+        let inferred = file_edges
+            .iter()
+            .find(|edge| {
+                edge["src"] == "services/order.rs" && edge["dst"] == "controllers/billing.rs"
+            })
+            .expect("Inferred 跨域文件边");
+        assert_eq!(inferred["relations"]["calls"], 1);
+        assert_eq!(inferred["inferred_ref_count"], 1);
+
+        // filters.extracted_only 通过 WASM parse_domain_options 生效。
+        let exact: serde_json::Value = serde_json::from_str(
+            &engine
+                .domains(spec, r#"{"filters":{"extracted_only":true}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            exact["file_edges"]
+                .as_array()
+                .is_some_and(|edges| edges.iter().all(|edge| {
+                    !(edge["src"] == "services/order.rs" && edge["dst"] == "controllers/billing.rs")
+                })),
+            "exact_only 过滤后不得保留 Inferred 文件边: {}",
+            exact["file_edges"]
+        );
+        assert!(
+            exact["file_edges"]
+                .as_array()
+                .is_some_and(|edges| edges.iter().any(|edge| {
+                    edge["src"] == "controllers/order.rs" && edge["dst"] == "controllers/billing.rs"
+                }))
+        );
+
+        // 复用 domains 建立的缓存 spec，解析 domain:<id> 端点并展示显示名。
+        let evidence: serde_json::Value = serde_json::from_str(
+            &engine
+                .contributing(
+                    "domain:order",
+                    "domain:billing",
+                    r#"{"tree_mode":"logical_domain"}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(evidence["total"], 2);
+        assert_eq!(evidence["packages"][0]["id"], "Order → Billing");
+        assert_eq!(evidence["packages"][0]["src_package"], "Order");
+        assert_eq!(evidence["packages"][0]["dst_package"], "Billing");
+        assert_eq!(
+            evidence["packages"][0]["file_pairs"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+
+        let exact_evidence: serde_json::Value = serde_json::from_str(
+            &engine
+                .contributing(
+                    "domain:order",
+                    "domain:billing",
+                    r#"{"tree_mode":"logical_domain","filters":{"extracted_only":true}}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(exact_evidence["total"], 1);
+
+        let file_evidence: serde_json::Value = serde_json::from_str(
+            &engine
+                .contributing(
+                    "file:controllers/order.rs",
+                    "file:controllers/billing.rs",
+                    r#"{"tree_mode":"logical_domain"}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file_evidence["total"], 1);
+        assert_eq!(
+            file_evidence["packages"][0]["file_pairs"][0]["src_file"],
+            "controllers/order.rs"
+        );
+        assert_eq!(
+            file_evidence["packages"][0]["file_pairs"][0]["dst_file"],
+            "controllers/billing.rs"
+        );
+
+        // DOMAIN L3：domain() 复用缓存 spec 按业务域文件集合过滤。
+        let model: serde_json::Value =
+            serde_json::from_str(&engine.domain(r#"{"domain_id":"order"}"#).unwrap()).unwrap();
+        assert_eq!(model["domain_id"], "order");
+        assert!(model["scope"].is_null());
+        let ids: Vec<&str> = model["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), 2, "只返回 order 域内类型: {ids:?}");
+        assert!(ids.contains(&"controllers/order.rs::OrderController"));
+        assert!(ids.contains(&"services/order.rs::OrderService"));
+        assert!(ids.iter().all(|id| !id.contains("billing")));
+        let mut containers: Vec<&str> = model["containers"]
+            .as_array()
+            .expect("containers")
+            .iter()
+            .filter_map(|container| container["path"].as_str())
+            .collect();
+        containers.sort_unstable();
+        assert_eq!(
+            containers,
+            vec!["controllers/order.rs", "services/order.rs"]
+        );
+
+        // 没有缓存时直接调用 domain() 回退无 spec：未知域为空集，绝不猜目录。
+        let fresh = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+        let unknown: serde_json::Value = serde_json::from_str(
+            &fresh
+                .domain(r#"{"domain_id":"missing-domain-xyz"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unknown["domain_id"], "missing-domain-xyz");
+        assert_eq!(unknown["nodes"].as_array().map(Vec::len), Some(0));
+        assert_eq!(unknown["total_type_count"], 0);
     }
 
     #[test]

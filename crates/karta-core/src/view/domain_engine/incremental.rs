@@ -100,6 +100,13 @@ impl IncrementalDomainCache {
         &self.session.view
     }
 
+    /// 建立缓存（或最近一次改派）时使用的 `ArchSpec` 只读引用。
+    ///
+    /// 供 WASM 侧下钻证据树与域内类型模型复用同一份配置域归属，避免重算口径分叉。
+    pub fn spec(&self) -> Option<&ArchSpec> {
+        self.spec.as_ref()
+    }
+
     /// 缓存的稀疏 PPR 状态（测试可据此断言融合矩阵被复用）。
     pub fn ppr(&self) -> &PprState {
         &self.session.state.ppr

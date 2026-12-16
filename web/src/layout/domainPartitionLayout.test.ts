@@ -14,22 +14,36 @@ import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkNode } from "elkjs/lib/elk-api";
 import type {
   DomainDockGroup,
+  DomainEdge,
   DomainFile,
+  DomainFileSymbol,
   DomainGovernanceDomain,
   DomainGovernanceEdge,
+  DomainTypeNode,
 } from "../api/types";
 import {
   DOMAIN_CONTAINER_ID,
   DOMAIN_DOCK_ID,
+  DOMAIN_ENTRY_ROW_SIZE,
+  DOMAIN_EXPANDED_FILE_EMPTY_HEIGHT,
+  DOMAIN_EXPANDED_FILE_WIDTH,
+  DOMAIN_EXPANDED_FOOTER_HEIGHT,
+  DOMAIN_EXPANDED_LAYOUT_OPTIONS,
+  DOMAIN_EXPANDED_PADDING,
   DOMAIN_FILE_NODE_SIZE,
+  domainSymbolEdgeLabel,
+  domainSymbolEdgeLabelSize,
   DOMAIN_OVERVIEW_LAYOUT_OPTIONS,
   DOMAIN_PARTITION_LAYOUT_OPTIONS,
+  DOMAIN_TYPE_ROW_SIZE,
   dockNodeId,
   domainNodeId,
   domainPartitionGraph,
   domainsOverviewGraph,
   droppedOverviewEdges,
   dockVisibleFiles,
+  expansionLinks,
+  type DomainFileExpansion,
   filesByPartition,
   fileNodeId,
   placeDock,
@@ -152,6 +166,38 @@ describe("四角色分区图（真实 ELK）", () => {
     // 同一分区内的两个文件共用一列（x 相同）。
     expect(absolute(positions, fileNodeId("src/order/http.rs")).x).toBe(entry.x);
     expect(absolute(positions, fileNodeId("src/order/pricing.rs")).x).toBe(internal.x);
+  });
+
+  it("direction=DOWN 时四角色分区切换为 TB 行序：Entrypoint → ExportedApi → Internal → DataAccess", async () => {
+    const graph = domainPartitionGraph({
+      domain: DOMAIN,
+      dock: DOCK,
+      links: [
+        { src: "src/order/http.rs", dst: "src/order/api.rs", ref_count: 2 },
+        { src: "src/order/api.rs", dst: "src/order/service.rs", ref_count: 4 },
+      ],
+      direction: "DOWN",
+    });
+    const result = await elk.layout(graph, {
+      layoutOptions: { ...DOMAIN_PARTITION_LAYOUT_OPTIONS, "elk.direction": "DOWN" },
+    });
+    const { positions } = extractElkLayout(result);
+    const entry = absolute(positions, fileNodeId("src/order/main.rs"));
+    const api = absolute(positions, fileNodeId("src/order/api.rs"));
+    const internal = absolute(positions, fileNodeId("src/order/service.rs"));
+    const data = absolute(positions, fileNodeId("src/order/repo.rs"));
+    expect(entry.y).toBeLessThan(api.y);
+    expect(api.y).toBeLessThan(internal.y);
+    expect(internal.y).toBeLessThan(data.y);
+    // 同角色文件在同一 TB 行内展开，且所有文件卡片互不重叠。
+    const sameRow = absolute(positions, fileNodeId("src/order/pricing.rs"));
+    expect(Math.abs(sameRow.y - internal.y)).toBeLessThanOrEqual(1);
+    const rects = [entry, api, internal, data, sameRow];
+    for (const [index, left] of rects.entries()) {
+      for (const right of rects.slice(index + 1)) {
+        expect(overlaps(left, right)).toBe(false);
+      }
+    }
   });
 
   it("角色 → 分区列映射是权威口径，列号 1..4 连续", () => {
@@ -325,5 +371,306 @@ describe("全景图（域 + Dock）", () => {
     expect(positions[domainNodeId("billing")]).toBeDefined();
     expect(positions[dockNodeId("shared_kernel")]).toBeDefined();
     expect(Object.keys(routed)).toEqual(["de0"]);
+  });
+
+  it("L1 原地展开单域：只把该域节点换成四角色容器尺寸，其余域卡片与域间边端点保持", async () => {
+    const expanded = { id: "order", width: 660, height: 380 };
+    const graph = domainsOverviewGraph({ domains, dock: DOCK, edges, expandedDomain: expanded });
+    const orderNode = graph.children?.find((node) => node.id === domainNodeId("order"));
+    const billingNode = graph.children?.find((node) => node.id === domainNodeId("billing"));
+    expect(orderNode).toMatchObject({ width: 660, height: 380 });
+    expect(billingNode).toMatchObject({ width: 248, height: 104 });
+    // 域间边仍以同一个 domain:<id> 为端点，不因原地展开而丢失。
+    expect(graph.edges).toEqual([{ id: "de0", sources: [domainNodeId("order")], targets: [domainNodeId("billing")] }]);
+    const result = await elk.layout(graph, { layoutOptions: DOMAIN_OVERVIEW_LAYOUT_OPTIONS });
+    const positions = extractElkLayout(result).positions;
+    expect(positions[domainNodeId("order")]?.width).toBe(660);
+    expect(positions[domainNodeId("order")]?.height).toBe(380);
+    expect(positions[dockNodeId("shared_kernel")]).toBeDefined();
+  });
+});
+
+describe("Step 4：ELK 复合子图展开与内部符号降噪", () => {
+  const typeNode = (id: string, label: string, file = "src/order/service.rs"): DomainTypeNode => ({
+    id,
+    label,
+    kind: "struct",
+    role: "entity",
+    container_id: file,
+    file,
+    line: 10,
+    end_line: 20,
+    group: "order",
+    method_count: 0,
+    sample_methods: [],
+    field_out_count: 0,
+    impl_count: 0,
+    in_degree: 1,
+    out_degree: 1,
+    is_external_to_scope: false,
+  });
+  const symbol = (
+    id: string,
+    label: string,
+    file = "src/order/service.rs",
+    extra: Partial<DomainFileSymbol> = {},
+  ): DomainFileSymbol => ({
+    id,
+    label,
+    kind: "function",
+    file,
+    line: 100,
+    end_line: 120,
+    is_entry: false,
+    ...extra,
+  });
+  const service = "src/order/service.rs";
+  const repo = "src/order/repo.rs";
+  const expansion: DomainFileExpansion = {
+    file: service,
+    types: [
+      typeNode(`${service}::OrderService`, "OrderService"),
+      typeNode(`${service}::OrderRepo`, "OrderRepo"),
+      typeNode(`${service}::PricingPolicy`, "PricingPolicy"),
+      typeNode(`${service}::Settlement`, "Settlement"),
+    ],
+    symbols: [
+      symbol(`${service}::run`, "run", service, { is_entry: true }),
+      symbol(`${service}::settle`, "settle", service, { is_cross_file: true }),
+    ],
+    hiddenSymbolCount: 4,
+    symbolTotal: 2,
+    typeTotal: 4,
+  };
+  const edge = (
+    src: string,
+    dst: string,
+    kind: "implements" | "references" | "calls",
+  ): DomainEdge => ({
+    src,
+    dst,
+    kind,
+    count: 1,
+    confidence: "EXTRACTED",
+    sample_locations: [],
+  });
+
+  it("展开文件作为 ELK 复合父容器进入输入图：子节点/同文件边在文件内，跨文件边在域容器", () => {
+    const runId = `${service}::run`;
+    const settleId = `${service}::settle`;
+    const repoId = `${repo}::SqlRepo`;
+    const repoExpansion: DomainFileExpansion = {
+      file: repo,
+      types: [typeNode(repoId, "SqlRepo", repo)],
+      symbols: [],
+    };
+    const symbolLinks = expansionLinks(
+      [expansion, repoExpansion],
+      [
+        edge(`${service}::OrderService`, `${service}::OrderRepo`, "implements"),
+        edge(`${service}::OrderService`, runId, "references"),
+        edge(runId, settleId, "calls"),
+        edge(runId, repoId, "references"),
+      ],
+    );
+    const graph = domainPartitionGraph({
+      domain: { id: "order", label: "订单", files: FILES },
+      links: [{ src: "src/order/http.rs", dst: service, ref_count: 2, sample_callsites: [] }],
+      dock: [],
+      expansions: [expansion, repoExpansion],
+      symbolLinks,
+    });
+    const container = graph.children?.find((node) => node.id === DOMAIN_CONTAINER_ID);
+    const files = container?.children ?? [];
+    const expanded = files.find((node) => node.id === fileNodeId(service));
+    // 展开节点不再由前端写死宽高，也不是叶子；它保留 partition 归属并携带真实子节点。
+    expect(expanded?.width).toBeUndefined();
+    expect(expanded?.height).toBeUndefined();
+    expect(expanded?.children?.map((node) => node.id)).toEqual([
+      `${service}::OrderService`,
+      `${service}::OrderRepo`,
+      `${service}::PricingPolicy`,
+      `${service}::Settlement`,
+      runId,
+      settleId,
+    ]);
+    expect(expanded?.children?.find((node) => node.id === `${service}::OrderService`)).toMatchObject({
+      width: DOMAIN_TYPE_ROW_SIZE.width,
+      height: DOMAIN_TYPE_ROW_SIZE.height,
+    });
+    expect(expanded?.children?.find((node) => node.id === runId)).toMatchObject({
+      width: DOMAIN_ENTRY_ROW_SIZE.width,
+      height: DOMAIN_ENTRY_ROW_SIZE.height,
+    });
+    expect(expanded?.layoutOptions).toMatchObject({
+      "elk.partitioning.partition": String(PARTITION_INTERNAL),
+      "elk.algorithm": "layered",
+      "elk.edgeRouting": "ORTHOGONAL",
+    });
+    expect(String(expanded?.layoutOptions?.["elk.padding"])).toContain(`bottom=${DOMAIN_EXPANDED_PADDING.bottom + DOMAIN_EXPANDED_FOOTER_HEIGHT}`);
+    // 同文件边挂在文件复合容器上；跨文件边挂在域容器上由 ELK INCLUDE_CHILDREN 跨层级路由。
+    expect(expanded?.edges?.map((item) => item.id)).toEqual([
+      `se${service}::OrderService->${service}::OrderRepo:implements`,
+      `se${service}::OrderService->${runId}:references`,
+      `se${runId}->${settleId}:calls`,
+    ]);
+    expect(container?.edges?.map((item) => item.id)).toEqual([
+      "fl0",
+      `se${runId}->${repoId}:references`,
+    ]);
+    expect(container?.layoutOptions?.["elk.hierarchyHandling"]).toBe("INCLUDE_CHILDREN");
+    expect(DOMAIN_EXPANDED_LAYOUT_OPTIONS["elk.algorithm"]).toBe("layered");
+    // 边标签同时喂给 ELK 预留空间：文案与 React Flow 标签一致，跨文件边同样带标签。
+    const internalCall = expanded?.edges?.find((item) => item.id === `se${runId}->${settleId}:calls`);
+    expect(internalCall?.labels?.[0]).toMatchObject({ text: "调用 ×1", width: expect.any(Number), height: expect.any(Number) });
+    const crossRef = container?.edges?.find((item) => item.id === `se${runId}->${repoId}:references`);
+    expect(crossRef?.labels?.[0]).toMatchObject({ text: "引用 ×1" });
+    expect(domainSymbolEdgeLabel("has_field", 3)).toBe("字段 ×3");
+    expect(domainSymbolEdgeLabelSize("字段 ×1").width).toBeGreaterThan(30);
+  });
+
+  it("空展开容器保持最小占位，不塌成 0 尺寸", async () => {
+    const graph = domainPartitionGraph({
+      domain: { id: "order", label: "订单", files: FILES },
+      expansions: [{ file: service, types: [], symbols: [], hiddenSymbolCount: 2 }],
+    });
+    const container = graph.children?.find((node) => node.id === DOMAIN_CONTAINER_ID);
+    const expanded = container?.children?.find((node) => node.id === fileNodeId(service));
+    expect(expanded?.width).toBe(DOMAIN_EXPANDED_FILE_WIDTH);
+    expect(expanded?.height).toBe(DOMAIN_EXPANDED_FILE_EMPTY_HEIGHT + DOMAIN_EXPANDED_FOOTER_HEIGHT);
+    const result = await elk.layout(graph, { layoutOptions: DOMAIN_PARTITION_LAYOUT_OPTIONS });
+    const extended = extractElkLayout(result);
+    expect(extended.positions[fileNodeId(service)]?.width).toBeGreaterThan(0);
+  });
+
+  it("真实 ELK 复合布局：展开容器自适应撑开、留在 Internal 列，内部子节点与边由 ELK 计算", async () => {
+    const runId = `${service}::run`;
+    const settleId = `${service}::settle`;
+    const repoId = `${repo}::SqlRepo`;
+    const repoExpansion: DomainFileExpansion = {
+      file: repo,
+      types: [typeNode(repoId, "SqlRepo", repo)],
+      symbols: [],
+    };
+    const symbolLinks = expansionLinks(
+      [expansion, repoExpansion],
+      [
+        edge(`${service}::OrderService`, `${service}::OrderRepo`, "implements"),
+        edge(`${service}::OrderService`, runId, "references"),
+        edge(`${service}::PricingPolicy`, `${service}::Settlement`, "references"),
+        edge(runId, settleId, "calls"),
+        edge(settleId, repoId, "references"),
+      ],
+    );
+    const graph = domainPartitionGraph({
+      domain: { id: "order", label: "订单", files: FILES },
+      links: [
+        { src: "src/order/http.rs", dst: service, ref_count: 2, sample_callsites: [] },
+        { src: service, dst: repo, ref_count: 3, sample_callsites: [] },
+      ],
+      dock: [],
+      expansions: [expansion, repoExpansion],
+      symbolLinks,
+    });
+    const result = await elk.layout(graph, { layoutOptions: DOMAIN_PARTITION_LAYOUT_OPTIONS });
+    const { positions, edges } = extractElkLayout(result);
+    const expanded = absolute(positions, fileNodeId(service));
+    const repoBox = absolute(positions, fileNodeId(repo));
+    const entryBox = absolute(positions, fileNodeId("src/order/http.rs"));
+    const apiBox = absolute(positions, fileNodeId("src/order/api.rs"));
+    // 展开后由 ELK 自适应撑开（不再是固定 224 竖条），并保留在 Internal 列、不与其它列重叠。
+    expect(expanded.width).toBeGreaterThan(DOMAIN_EXPANDED_FILE_WIDTH);
+    expect(expanded.height).toBeGreaterThan(DOMAIN_FILE_NODE_SIZE.height);
+    expect(expanded.x).toBeGreaterThan(apiBox.x);
+    expect(expanded.x).toBeLessThan(repoBox.x);
+    expect(entryBox.x).toBeLessThan(apiBox.x);
+    const fileRects = FILES.map((item) => absolute(positions, fileNodeId(item.file)));
+    for (const [index, left] of fileRects.entries()) {
+      for (const right of fileRects.slice(index + 1)) {
+        expect(overlaps(left, right), `${left.x} 与 ${right.x} 重叠`).toBe(false);
+      }
+    }
+    const container = absolute(positions, DOMAIN_CONTAINER_ID);
+    for (const rect of fileRects) {
+      expect(rect.x).toBeGreaterThanOrEqual(container.x - 0.5);
+      expect(rect.y).toBeGreaterThanOrEqual(container.y - 0.5);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(container.x + container.width + 0.5);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(container.y + container.height + 0.5);
+    }
+    // 子节点由 ELK 放在复合父容器内部：父子关系、二维分层坐标、互不重叠。
+    const childIds = [
+      `${service}::OrderService`,
+      `${service}::OrderRepo`,
+      `${service}::PricingPolicy`,
+      `${service}::Settlement`,
+      runId,
+      settleId,
+    ];
+    const children = childIds.map((id) => ({ id, rect: absolute(positions, id) }));
+    for (const child of children) {
+      expect(positions[child.id]?.parent).toBe(fileNodeId(service));
+      expect(child.rect.x).toBeGreaterThanOrEqual(expanded.x + DOMAIN_EXPANDED_PADDING.left - 0.5);
+      expect(child.rect.y).toBeGreaterThanOrEqual(expanded.y + DOMAIN_EXPANDED_PADDING.top - 0.5);
+      expect(child.rect.x + child.rect.width).toBeLessThanOrEqual(expanded.x + expanded.width - DOMAIN_EXPANDED_PADDING.right + 0.5);
+      expect(child.rect.y + child.rect.height).toBeLessThanOrEqual(expanded.y + expanded.height - DOMAIN_EXPANDED_PADDING.bottom - DOMAIN_EXPANDED_FOOTER_HEIGHT + 0.5);
+    }
+    for (const [index, left] of children.entries()) {
+      for (const right of children.slice(index + 1)) {
+        expect(overlaps(left.rect, right.rect), `${left.id} 与 ${right.id} 重叠`).toBe(false);
+      }
+    }
+    // 至少两个维度都发生分层/铺开：不是前端单列纵向堆叠。
+    expect(new Set(children.map((child) => Math.round(child.rect.x))).size).toBeGreaterThan(1);
+    expect(new Set(children.map((child) => Math.round(child.rect.y))).size).toBeGreaterThan(1);
+    // 同文件与跨文件符号边都由 ELK 给出折线路由（非 React Flow 中心直连），端点落在对应子卡片内。
+    const internalId = `se${runId}->${settleId}:calls`;
+    const crossId = `se${settleId}->${repoId}:references`;
+    for (const [id, sourceId, targetId] of [
+      [internalId, runId, settleId],
+      [crossId, settleId, repoId],
+    ] as const) {
+      const route = edges[id];
+      expect(route, `缺少 ELK 路由:${id}`).toBeDefined();
+      expect(route!.points.length).toBeGreaterThanOrEqual(2);
+      const first = route!.points[0]!;
+      const last = route!.points.at(-1)!;
+      const sourceRect = absolute(positions, sourceId);
+      const targetRect = absolute(positions, targetId);
+      expect(first.x).toBeGreaterThanOrEqual(sourceRect.x - 1);
+      expect(first.x).toBeLessThanOrEqual(sourceRect.x + sourceRect.width + 1);
+      expect(first.y).toBeGreaterThanOrEqual(sourceRect.y - 1);
+      expect(first.y).toBeLessThanOrEqual(sourceRect.y + sourceRect.height + 1);
+      expect(last.x).toBeGreaterThanOrEqual(targetRect.x - 1);
+      expect(last.x).toBeLessThanOrEqual(targetRect.x + targetRect.width + 1);
+      expect(last.y).toBeGreaterThanOrEqual(targetRect.y - 1);
+      expect(last.y).toBeLessThanOrEqual(targetRect.y + targetRect.height + 1);
+      // ELK 排好的标签中心不落在任何内部节点卡片里，避免 `字段 ×N` 压住文字。
+      const labelPos = route!.labelPos;
+      for (const child of children) {
+        const inside = labelPos.x > child.rect.x
+          && labelPos.x < child.rect.x + child.rect.width
+          && labelPos.y > child.rect.y
+          && labelPos.y < child.rect.y + child.rect.height;
+        expect(inside, `标签 ${id} 压住节点 ${child.id}`).toBe(false);
+      }
+    }
+  });
+
+  it("底部折叠摘要预留额外布局高度，避免压住最后一个内部节点", async () => {
+    const withFooter = domainPartitionGraph({
+      domain: { id: "order", label: "订单", files: FILES },
+      expansions: [expansion],
+    });
+    const withoutFooter = domainPartitionGraph({
+      domain: { id: "order", label: "订单", files: FILES },
+      expansions: [{ ...expansion, hiddenSymbolCount: 0 }],
+    });
+    const [a, b] = await Promise.all([
+      elk.layout(withFooter, { layoutOptions: DOMAIN_PARTITION_LAYOUT_OPTIONS }),
+      elk.layout(withoutFooter, { layoutOptions: DOMAIN_PARTITION_LAYOUT_OPTIONS }),
+    ]);
+    const aPos = extractElkLayout(a).positions[fileNodeId(service)]!;
+    const bPos = extractElkLayout(b).positions[fileNodeId(service)]!;
+    expect(aPos.height - bPos.height).toBeGreaterThanOrEqual(DOMAIN_EXPANDED_FOOTER_HEIGHT - 0.5);
   });
 });

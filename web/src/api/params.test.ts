@@ -116,6 +116,10 @@ describe("DataClient 参数投影", () => {
     });
     recipe.includeSignatureRefs = true;
     expect(domainParams(recipe).include_signature_refs).toBe(true);
+    // 旧业务域 L3 参数已移除：domainParams 不再透传 domain_id，仅保留目录兜底 scope。
+    recipe.domainScope = "crates/karta-core";
+    expect(domainParams(recipe).scope).toBe("crates/karta-core");
+    expect("domain_id" in domainParams(recipe)).toBe(false);
   });
 
   it("契约视图只传两条跨端边，协议/健康态空数组表示全部", () => {

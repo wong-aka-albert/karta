@@ -6,6 +6,7 @@ import {
   ARCH_ACTIVE_NODE_BUDGET,
   ArchBreadcrumb,
   ArchGuardrailBanner,
+  directoryTypeModelScope,
   overActiveNodeBudget,
   scopeSegments,
   type PendingExpansion,
@@ -151,6 +152,22 @@ describe("架构作用域面包屑", () => {
     expect(scopeSegments("/src/api/")).toEqual(["src", "api"]);
   });
 });
+describe("无 karta.arch.toml 兜底：目录级类型模型入口（§8）", () => {
+  it("只有目录/包级节点可进入类型模型，作用域取真实磁盘目录", () => {
+    expect(directoryTypeModelScope(container({ scope_path: "web/src/api", path: "src/api" }))).toBe("web/src/api");
+    expect(directoryTypeModelScope(container({ scope_path: "", path: "src/api" }))).toBe("src/api");
+    expect(directoryTypeModelScope(container({ kind: "group", scope_path: "crates/karta-core/", path: "karta-core" }))).toBe("crates/karta-core");
+  });
+
+  it("文件节点、空路径与根目录不给出误导入口", () => {
+    expect(directoryTypeModelScope(container({ kind: "file", path: "src/main.rs", scope_path: "" }))).toBeNull();
+    expect(directoryTypeModelScope(container({ scope_path: "", path: "" }))).toBeNull();
+    expect(directoryTypeModelScope(container({ scope_path: ".", path: "." }))).toBeNull();
+    expect(directoryTypeModelScope(null)).toBeNull();
+    expect(directoryTypeModelScope(undefined)).toBeNull();
+  });
+});
+
 describe("架构活跃节点预算：>500 提示并一键 DSM", () => {
   it("阈值是 500，等于上限仍可渲染，超出才提示", () => {
     expect(ARCH_ACTIVE_NODE_BUDGET).toBe(500);

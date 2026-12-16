@@ -23,6 +23,37 @@
 .outline-label small { flex: none; color: var(--text-muted); font-size: 11px; }
 .outline-label:hover { background: var(--bg-hover); }
 .outline-label.cycle { color: var(--sem-risk); }
+.outline-label-static { cursor: default; }
+.outline-label-static:hover { background: none; }
+.outline-label-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-row.selected .outline-label { color: var(--accent); font-weight: 600; }
+.outline-leading { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 10px; }
+.outline-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 2px 4px 4px; color: var(--text-muted); font-size: 10.5px; font-weight: 600;
+}
+.outline-heading small { color: var(--text-muted); font-size: 10px; font-weight: 500; }
+/* 逻辑/物理树统一使用同一套徽标与底部独立分组样式（不再有第二套 domain-outline-*）。 */
+.outline-badge {
+  flex: none; padding: 0 4px; border-radius: 3px; font-size: 9px; line-height: 1.6; white-space: nowrap;
+}
+.outline-badge.tone-risk { color: var(--sem-risk); border: 1px solid var(--sem-risk); }
+.outline-badge.tone-warn { color: var(--mfas-break); border: 1px solid var(--mfas-break); }
+.outline-badge.tone-info { color: var(--accent); border: 1px solid var(--accent); }
+.outline-badge.tone-muted { color: var(--text-muted); border: 1px solid var(--border-subtle); }
+.outline-expand.active { color: var(--accent); border-color: var(--border-subtle); background: var(--bg-card); }
+.outline-expand:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.outline-role-item .outline-label { color: var(--role-color); font-size: 9.5px; font-weight: 600; letter-spacing: .03em; padding-top: 2px; padding-bottom: 2px; }
+.outline-role-item .outline-label small { font-size: 9px; font-weight: 500; }
+.outline-role-item .domain-role-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--role-color); display: block; }
+.outline-file-row .outline-label { padding-top: 2px; padding-bottom: 2px; }
+.outline-file-label { font-family: var(--mono); font-size: 10px; color: var(--text-secondary); }
+.outline-file-row.leak .outline-file-label { color: var(--sem-risk); }
+.outline-file-row .outline-label small { font-size: 9px; }
+.outline-bottom-groups { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-subtle); }
+.outline-groups-heading { padding: 2px 4px 4px; }
+.outline-bottom-row .outline-label { color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+.outline-bottom-group.open .outline-bottom-row .outline-label { color: var(--text-primary); }
 
 .isolated-group { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-subtle); }
 .isolated-toggle {
@@ -316,12 +347,20 @@
   min-width: 0; color: var(--text-primary); font-family: var(--mono);
   font-size: 11.5px; font-weight: 600; overflow-wrap: anywhere;
 }
-.dependency-tooltip-confidence {
+.dependency-tooltip-badges { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.dependency-tooltip-confidence,
+.dependency-tooltip-state,
+.dependency-tooltip-cycle {
   flex: none; padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 4px;
-  color: var(--text-secondary); font-size: 10px; line-height: 1.35;
+  color: var(--text-secondary); font-size: 10px; line-height: 1.35; white-space: nowrap;
 }
 .dependency-tooltip-confidence.high { color: var(--sem-trait); border-color: var(--sem-trait); }
 .dependency-tooltip-confidence.inferred { color: var(--mfas-break); border-color: var(--mfas-break); }
+.dependency-tooltip-state.tone-good { color: var(--sem-trait); border-color: var(--sem-trait); }
+.dependency-tooltip-state.tone-risk { color: var(--sem-risk); border-color: var(--sem-risk); }
+.dependency-tooltip-state.tone-warn { color: var(--mfas-break); border-color: var(--mfas-break); }
+.dependency-tooltip-state.tone-neutral { color: var(--text-secondary); }
+.dependency-tooltip-cycle { color: var(--mfas-break); border-color: var(--mfas-break); font-weight: 600; }
 .dependency-tooltip-summary { color: var(--text-secondary); font-size: 11px; }
 .dependency-tooltip-section-title {
   padding-top: 8px; border-top: 1px solid var(--border-subtle);

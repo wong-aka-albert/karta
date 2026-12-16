@@ -100,6 +100,7 @@ export interface ViewRecipe {
   flowShowPure: boolean;
   /** 业务流程四形态；默认 `swimlane`。 */
   flowMode: FlowRenderMode;
+  /** 旧版类型模型仅作无 karta.arch.toml 仓库的目录兜底，按目录前缀过滤；不再有业务域 L3 绑定。 */
   domainScope: string | null;
   domainLimit: number;
   domainHideTests: boolean;

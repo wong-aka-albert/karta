@@ -89,7 +89,7 @@ describe("左栏：业务视图筛选的唯一入口", () => {
 
   it("结构视图左栏给物理目录；业务视图默认「当前筛选」，目录大纲退为次级标签", () => {
     const arch = markup({ view: "architecture" });
-    expect(arch).toContain('class="outline-tree"');
+    expect(arch).toContain('class="outline-tree sidebar-tree-outline"');
     expect(arch).toContain("目录大纲");
     expect(arch).not.toContain('class="sidebar-tabs"');
 
@@ -98,7 +98,7 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     expect(contracts).toContain('class="active" aria-pressed="true">当前筛选');
     expect(contracts).toContain("目录大纲");
     // 默认停在任务筛选：目录树不再把业务控件挤到折叠线以下。
-    expect(contracts).not.toContain('class="outline-tree"');
+    expect(contracts).not.toContain('class="outline-tree sidebar-tree-outline"');
     expect(contracts.indexOf("接口契约筛选")).toBeGreaterThan(-1);
     expect(contracts.indexOf("接口契约筛选")).toBeLessThan(contracts.indexOf("降噪与高级"));
     expect(contracts.indexOf("当前筛选")).toBeLessThan(contracts.indexOf("目录大纲"));

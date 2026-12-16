@@ -10,16 +10,21 @@ import { defaultRecipe } from "../state/recipe";
 import {
   AUDIT_PRIORITY_LABELS,
   DOCK_LABELS,
+  DOMAIN_DOCK_HINT,
+  DOMAIN_LEAK_HINT,
   DOMAIN_ROLE_LABELS,
   PROVENANCE_BADGES,
   UNASSIGNED_ID,
   assignmentTargets,
   auditPriority,
   auditReasonLabels,
+  confidenceHint,
   confidencePercent,
   confidenceTone,
   commonModulePrefix,
   confirmAssignment,
+  domainKindHint,
+  entropyHint,
   entropyPercent,
   focusedDomain,
   inspectorFromAlignmentNode,
@@ -32,6 +37,7 @@ import {
   pendingCount,
   roleDistribution,
   secondaryLabels,
+  secondaryRoleHint,
   signalBars,
   sortAuditQueue,
   stageAssignment,
@@ -255,6 +261,16 @@ describe("检视器与聚焦映射", () => {
       "Internal 1",
       "DataAccess 0",
     ]);
+    // 选中域名称只检视不跳转：右栏同时给出可治理的边界摘要。
+    expect(node.details?.[1]?.title).toBe("边界与归属");
+    expect(node.details?.[1]?.hint).toContain("闭合域");
+    expect(node.details?.[1]?.items.map((item) => `${item.label}:${item.note}`)).toEqual([
+      "文件数:2 个文件",
+      "代码行:300 行代码",
+      "域类型:闭合域",
+      "封装泄露:0 个文件",
+      "归属冲突 / 低置信:0 / 0 个文件",
+    ]);
   });
 
   it("对齐流带节点把错放文件样本摊开", () => {
@@ -301,6 +317,32 @@ describe("检视器与聚焦映射", () => {
     expect(rows[0]).toMatchObject({ label: "V-measure", value: "84.2%" });
     expect(rows[3]).toMatchObject({ label: "Mean DoS", value: "1.42" });
     expect(metricRows({ ...METRICS, v_measure: 2 })[0]!.value).toBe("100.0%");
+  });
+});
+
+describe("卡片徽章白话提示（domain-view-unification §5）", () => {
+  it("开放底座/闭合域解释依赖允许原则，泄露与 DOCK 用统一口径", () => {
+    expect(domainKindHint("open")).toContain("可被其它业务域直接依赖");
+    expect(domainKindHint("closed")).toContain("只允许依赖它的 ExportedApi 门面");
+    expect(domainKindHint("closed")).toContain("绕过门面直连 Internal 实现即封装泄露");
+    expect(DOMAIN_LEAK_HINT).toBe("外部域直接引用了该域的 Internal 实现文件，绕过了 ExportedApi 门面");
+    expect(DOMAIN_DOCK_HINT).toBe("高扇入公共底座（SharedKernel / SharedContract / Infra），允许被业务域直接依赖");
+  });
+
+  it("置信度条/熵/胖 N 给出白话含义与阈值", () => {
+    const high = confidenceHint(0.9);
+    expect(high).toContain("归属置信度 90%");
+    expect(high).toContain("五路信号");
+    expect(high).toContain("≥85% 高置信");
+    expect(high).toContain("<70% 低置信");
+    expect(confidenceHint(0.65)).toContain("归属置信度 65%");
+    const entropy = entropyHint(0.72);
+    expect(entropy).toContain("归属熵 72%");
+    expect(entropy).toContain("只属于一个域");
+    expect(entropy).toContain("≥70%");
+    expect(secondaryRoleHint([])).toContain("只承担一个边界主角色");
+    expect(secondaryRoleHint(["exported_api", "data_access"])).toContain("胖 2");
+    expect(secondaryRoleHint(["exported_api", "data_access"])).toContain("exported_api / data_access");
   });
 });
 

@@ -850,7 +850,7 @@ fn domain_edge_label(kind: DomainEdgeKind) -> &'static str {
         DomainEdgeKind::HasField => "字段",
         DomainEdgeKind::Implements => "实现",
         DomainEdgeKind::Inherits => "继承",
-        DomainEdgeKind::References => "引用",
+        DomainEdgeKind::References | DomainEdgeKind::Calls => "引用",
     }
 }
 

@@ -610,10 +610,12 @@ export interface EntryCandidate {
 }
 
 export type DomainRole = "port" | "adapter" | "state_enum" | "alias" | "entity";
-export type DomainEdgeKind = "has_field" | "implements" | "inherits" | "references";
+export type DomainEdgeKind = "has_field" | "implements" | "inherits" | "references" | "calls";
 
 export interface DomainParams extends ViewFilters {
   scope: string | null;
+  /** 业务域 L2 文件卡片原地展开：精确文件列表；仅返回这些文件的类型/入口符号/结构边。 */
+  files?: string[];
   limit: number;
   hide_isolated: boolean;
   hide_scaffolding: boolean;
@@ -656,11 +658,49 @@ export interface DomainEdge {
   sample_locations: PathEdge[];
 }
 
+export interface DomainFileSymbol {
+  id: string;
+  label: string;
+  kind: NodeKind;
+  file: string;
+  line: number;
+  end_line: number;
+  signature?: string;
+  is_entry: boolean;
+  /** 参与同域跨文件连线（私有函数也可能带此标记并保留在展开容器里）。 */
+  is_cross_file?: boolean;
+}
+
+export interface DomainFileSymbolGroup {
+  file: string;
+  symbols: DomainFileSymbol[];
+  total: number;
+  truncated: boolean;
+}
+
+/** `/api/view/domains` 随投影下发的单文件展开数据：类型卡片 + 入口/跨文件关键符号 + 折叠计数。 */
+export interface DomainFileSymbols {
+  file: string;
+  types: DomainTypeNode[];
+  type_total: number;
+  types_truncated: boolean;
+  symbols: DomainFileSymbol[];
+  /** 满足入口/跨文件条件的可见符号总数（预算截断前）。 */
+  symbol_total: number;
+  symbols_truncated: boolean;
+  /** 默认折叠的其余内部符号数（纯内部 helper + 超预算项），只画容器底部一行摘要。 */
+  hidden_symbol_count?: number;
+}
+
 export interface DomainModelView {
   scope: string | null;
+  /** L3 业务域类型模型：实际生效的业务域 ID；目录作用域或全仓核心时缺省。 */
+  domain_id?: string | null;
   containers: DomainContainer[];
   nodes: DomainTypeNode[];
   edges: DomainEdge[];
+  /** 仅 `files` 展开投影返回：每个文件的关键入口符号。 */
+  file_symbols?: DomainFileSymbolGroup[];
   isolated_types: AuditSymbol[];
   truncated: boolean;
   total_type_count: number;
@@ -820,15 +860,32 @@ export interface DomainGovernanceEdge {
   dst: string;
   state: ReflexionState;
   ref_count: number;
+  /** 不同的「来源文件 → 目标文件」组数（用于统一边悬停提示）。 */
+  unique_file_pairs?: number;
+  /** 原始引用按关系类型计数（calls / imports / references …）。 */
+  relation_counts?: Record<string, number>;
+  /** 启发式推断引用数（统一悬停定性提示用）。 */
+  inferred_ref_count?: number;
+  /** 测试 / 构建开发作用域引用数。 */
+  test_ref_count?: number;
   sample_callsites: PathEdge[];
   reason?: string;
 }
 
-/** 域内文件级耦合；后端提供后形态 1 才画文件间箭头（缺省时只排版不画线）。 */
+/**
+ * 域内文件级耦合；后端从真实依赖聚合。
+ *
+ * `boundary_violation` 由 core 按四角色列顺序判定：逆向或跨列跳级（如 Entrypoint→DataAccess）
+ * 为 true；`relations` 是关系类型分布，`inferred_ref_count` / `test_ref_count` 供悬停提示判事实。
+ */
 export interface DomainFileEdge {
   src: string;
   dst: string;
   ref_count: number;
+  relations?: Record<string, number>;
+  boundary_violation?: boolean;
+  inferred_ref_count?: number;
+  test_ref_count?: number;
   sample_callsites?: PathEdge[];
 }
 
@@ -838,6 +895,10 @@ export interface DomainGovernanceView {
   edges: DomainGovernanceEdge[];
   /** 域内文件级边；缺省表示后端尚未提供，UI 不据此补画箭头。 */
   file_edges?: DomainFileEdge[];
+  /** 单文件原地展开数据：类型（含 DDD 角色）+ 关键入口符号，随 domains 一次下发。 */
+  file_symbols?: DomainFileSymbols[];
+  /** 已展开文件内部符号级边（字段/实现/继承/引用/调用），精准落在内部节点之间。 */
+  symbol_edges?: DomainEdge[];
   audit_queue: DomainAuditItem[];
   metrics: DomainGovernanceMetrics;
   /** Bridge 可在同一次响应叠加当前规则的四态反射；旧快照允许缺省。 */

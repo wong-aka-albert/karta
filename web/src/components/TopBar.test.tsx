@@ -163,7 +163,7 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
     expect(html).toContain(
       "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 蝴蝶流 / 路径追踪",
     );
-    expect(html).toContain("业务领域与治理：业务域边界 / Treemap / 物理-逻辑 Alluvial / 域聚类与反射 / 领域类型下钻");
+    expect(html).toContain("业务领域与治理：业务域边界 / Treemap / 物理-逻辑 Alluvial / 域聚类与反射｜点击展开/收起形态浮层");
     expect(html).toContain("业务流程与状态：业务流程");
   });
 

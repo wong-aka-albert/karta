@@ -28,6 +28,7 @@ import type {
 } from "../api/types";
 import type { DomainAssignment } from "../state/archSpec";
 import type { InspectorDetailSection, InspectorNode } from "../components/ui";
+import { formatExactCount } from "../components/NodeMetricChips";
 import type { ViewRecipe } from "../state/recipe";
 
 /** `unassigned` 是「没有归属」的稳定 id，不是业务域。 */
@@ -85,6 +86,48 @@ export const DOCK_LABELS: Record<DomainDockId, string> = {
   infra: "Infra",
   unassigned: "Unassigned",
 };
+
+/** 开放底座 / 闭合域：一句话说清依赖允许原则。 */
+export const DOMAIN_KIND_HINTS: Record<"open" | "closed", string> = {
+  open: "开放底座：可被其它业务域直接依赖的共享实现（SharedKernel / SharedContract / Infra），不设门面限制",
+  closed: "闭合域：其它业务域只允许依赖它的 ExportedApi 门面；绕过门面直连 Internal 实现即封装泄露",
+};
+
+export function domainKindHint(kind: "open" | "closed"): string {
+  return DOMAIN_KIND_HINTS[kind];
+}
+
+/** 泄露徽章白话：卡片的「泄露 N」与文件卡片红框共用。 */
+export const DOMAIN_LEAK_HINT = "外部域直接引用了该域的 Internal 实现文件，绕过了 ExportedApi 门面";
+
+/** DOCK 徽章白话：允许被业务域直接依赖的高扇入公共底座。 */
+export const DOMAIN_DOCK_HINT = "高扇入公共底座（SharedKernel / SharedContract / Infra），允许被业务域直接依赖";
+
+/** 置信度条白话 + 阈值：与 `confidenceTone` 的高/中/低分档同口径。 */
+export function confidenceHint(value: number): string {
+  const percent = confidencePercent(value);
+  return `归属置信度 ${percent}：综合结构 / 锚点 / 词法 / 共变 / P0 规则五路信号；≥85% 高置信，≥70% 中置信，<70% 低置信建议人工复核`;
+}
+
+/** 归属熵白话 + 阈值：越高越不专属于单一业务域。 */
+export function entropyHint(value: number): string {
+  const percent = entropyPercent(value);
+  return `归属熵 ${percent}：0% 表示只属于一个域，越高表示在多个域之间越摇摆；≥70% 且与第二名分差 <0.15 会记为归属纠缠`;
+}
+
+/** 胖 N 白话：次角色数量与含义。 */
+export function secondaryRoleHint(roles: readonly string[]): string {
+  if (roles.length === 0) return "只承担一个边界主角色";
+  return `胖 ${roles.length}：除主角色外还兼任 ${roles.length} 种角色（${roles.join(" / ")}），承担多重边界职责通常意味着需要拆分`;
+}
+
+/** 业务域边界回调元数据：由视图补齐环与标签，App 只据此查 evidence 树与展示。 */
+export interface DomainEdgeContext {
+  cycleIndex: number | null;
+  cycleLabels: string[];
+  srcLabel: string;
+  dstLabel: string;
+}
 
 /** 置信度百分比（四舍五入到整百分比；`0.695` 显示 70%，不显示 69%）。 */
 export function confidencePercent(value: number): string {
@@ -246,6 +289,10 @@ export function inspectorFromDomainFile(file: DomainFile): InspectorNode {
 /** 域卡片 → 检视器节点。 */
 export function inspectorFromDomain(domain: DomainGovernanceDomain): InspectorNode {
   const distribution = roleDistribution(domain.files);
+  const leaks = domain.files.filter((file) => file.encapsulation_leak).length;
+  const conflicts = domain.files.filter((file) => file.conflict).length;
+  const low = domain.files.filter((file) => file.confidence < 0.7).length;
+  const dockFiles = domain.files.filter((file) => file.domain_id !== domain.id).length;
   return {
     id: `domain:${domain.id}`,
     label: domain.label,
@@ -255,14 +302,29 @@ export function inspectorFromDomain(domain: DomainGovernanceDomain): InspectorNo
     end_line: domain.loc,
     in_degree: domain.file_count,
     out_degree: domain.loc,
-    details: [{
-      title: "四角色分布",
-      hint: "同一业务域内的边界角色占比",
-      items: distribution.map((segment) => ({
-        label: `${DOMAIN_ROLE_LABELS[segment.role]} ${segment.count}`,
-        note: `${(segment.ratio * 100).toFixed(0)}%`,
-      })),
-    }],
+    details: [
+      {
+        title: "四角色分布",
+        hint: "同一业务域内的边界角色占比",
+        items: distribution.map((segment) => ({
+          label: `${DOMAIN_ROLE_LABELS[segment.role]} ${segment.count}`,
+          note: `${(segment.ratio * 100).toFixed(0)}%`,
+        })),
+      },
+      {
+        title: "边界与归属",
+        hint: domainKindHint(domain.kind),
+        items: [
+          { label: "文件数", note: `${formatExactCount(domain.file_count)} 个文件` },
+          { label: "代码行", note: `${formatExactCount(domain.loc)} 行代码` },
+          { label: "域类型", note: domain.kind === "open" ? "开放底座" : "闭合域" },
+          { label: "封装泄露", note: `${leaks} 个文件` },
+          { label: "归属冲突 / 低置信", note: `${conflicts} / ${low} 个文件` },
+          ...(domain.smells.length > 0 ? [{ label: "结构告警", note: domain.smells.join(" / ") }] : []),
+          ...(dockFiles > 0 ? [{ label: "共享 Dock 文件", note: `${dockFiles} 个文件` }] : []),
+        ],
+      },
+    ],
   };
 }
 

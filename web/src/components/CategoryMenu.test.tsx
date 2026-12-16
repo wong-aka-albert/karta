@@ -24,24 +24,24 @@ function items(html: string): string[] {
 }
 
 describe("工作台锚定浮层", () => {
-  it("业务领域与治理列出该组 5 个形态、当前态与一句话说明，自身是 overlay 不占文档流", () => {
+  it("业务领域与治理列出该组 4 个形态（领域类型模型收归 L3），自身是 overlay 不占文档流", () => {
     const html = markup("domains", "alignment");
     expect(html).toContain('role="menu"');
     expect(html).toContain(`id="${navMenuId("domains")}"`);
     expect(html).toContain('aria-label="业务领域与治理形态"');
-    expect((html.match(/role="menuitemradio"/g) ?? []).length).toBe(5);
+    expect((html.match(/role="menuitemradio"/g) ?? []).length).toBe(4);
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(1);
     expect(html).toContain("业务域边界");
     expect(html).toContain("Treemap");
     expect(html).toContain("物理-逻辑 Alluvial");
     expect(html).toContain("域聚类与反射");
-    expect(html).toContain("领域类型下钻");
+    // 领域类型模型不再作为独立主菜单入口：它是业务域边界的 L3 下钻。
+    expect(html).not.toContain("领域类型下钻");
     // 每个条目都带一句纯函数提供的说明。
     expect(html).toContain("Entrypoint / ExportedApi / Internal / DataAccess 四角色分区与 Shared Dock");
     expect(html).toContain("按代码体积铺排并着色依赖");
     expect(html).toContain("物理目录到逻辑域的流带、错位文件与 V-measure / DoS / DoF");
     expect(html).toContain("确定性业务域聚类与 arch.toml 四态校验");
-    expect(html).toContain("领域类型、角色与实现关系（域内类型下钻）");
     // 定位与宽度由 TopBar 以 fixed 坐标传入，浮层不撑开布局。
     expect(html).toContain(`width:${NAV_MENU_WIDTH}px`);
     expect(html).toContain("top:48px");

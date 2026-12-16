@@ -17,6 +17,11 @@ interface LayoutState {
   error: string | null;
 }
 
+// 空结果必须是稳定引用：调用方常把 positions/edges 放进 useMemo 依赖，
+// 每次渲染返回新 `{}` 会让派生图节点/边反复重建，甚至触发 React Flow 更新风暴。
+const EMPTY_POSITIONS: Record<string, LayoutPosition> = {};
+const EMPTY_EDGES: Record<string, LayoutEdgeRoute> = {};
+
 export function useElkLayout(
   graph: ElkNode | null,
   options: Record<string, string>,
@@ -26,8 +31,8 @@ export function useElkLayout(
   const activeInputRef = useRef<LayoutInput | null>(null);
   const [state, setState] = useState<LayoutState>({
     input: null,
-    positions: {},
-    edges: {},
+    positions: EMPTY_POSITIONS,
+    edges: EMPTY_EDGES,
     loading: graph !== null,
     error: null,
   });
@@ -39,7 +44,7 @@ export function useElkLayout(
       const response = event.data;
       if (!latestRef.current.isLatest(response.requestId)) return;
       if ("error" in response) {
-        setState({ input: activeInputRef.current, positions: {}, edges: {}, loading: false, error: response.error });
+        setState({ input: activeInputRef.current, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: response.error });
       } else {
         setState({
           input: activeInputRef.current,
@@ -54,8 +59,8 @@ export function useElkLayout(
       latestRef.current.invalidate();
       setState({
         input: activeInputRef.current,
-        positions: {},
-        edges: {},
+        positions: EMPTY_POSITIONS,
+        edges: EMPTY_EDGES,
         loading: false,
         error: event.message,
       });
@@ -72,10 +77,10 @@ export function useElkLayout(
     activeInputRef.current = input;
     const requestId = latestRef.current.begin();
     if (!graph) {
-      setState({ input, positions: {}, edges: {}, loading: false, error: null });
+      setState({ input, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: null });
       return;
     }
-    setState({ input: null, positions: {}, edges: {}, loading: true, error: null });
+    setState({ input: null, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: true, error: null });
     workerRef.current?.postMessage({ requestId, graph, options });
   }, [graph, options]);
 
@@ -87,5 +92,5 @@ export function useElkLayout(
       error: state.error,
     };
   }
-  return { positions: {}, edges: {}, loading: graph !== null, error: null };
+  return { positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: graph !== null, error: null };
 }

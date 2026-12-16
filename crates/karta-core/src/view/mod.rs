@@ -78,8 +78,9 @@ pub use data_model::{
     data_model_view,
 };
 pub use domain::{
-    DomainContainer, DomainEdge, DomainEdgeKind, DomainModelView, DomainOptions, DomainRole,
-    DomainTypeNode, domain_model_view,
+    DOMAIN_FILE_SYMBOL_LIMIT, DOMAIN_FILE_TYPE_LIMIT, DomainContainer, DomainEdge, DomainEdgeKind,
+    DomainFileSymbol, DomainFileSymbolGroup, DomainFileSymbols, DomainModelView, DomainOptions,
+    DomainRole, DomainTypeNode, domain_model_view, domain_model_view_with_spec,
 };
 pub use domain_engine::{
     ArchDomainPatch, ArchPatchMode, ArchPatchPlan, DomainAssignment, DomainAuditItem,

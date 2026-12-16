@@ -1226,8 +1226,19 @@ pub fn contributing_view_with_spec(
         inline_samples: false,
         ..ArchOptions::default()
     };
-    let (logical, _) = logical_domains(graph, spec, &arch_options);
-    let package_of = |file: &str| logical.get(file).cloned().unwrap_or_else(|| group_of(file));
+    let (logical, logical_labels) = logical_domains(graph, spec, &arch_options);
+    // 逻辑域模式下展示配置的域显示名（如 `Order`），物理模式保持原分组/目录名。
+    let package_of = |file: &str| {
+        logical
+            .get(file)
+            .map(|container| {
+                logical_labels
+                    .get(container)
+                    .cloned()
+                    .unwrap_or_else(|| container.clone())
+            })
+            .unwrap_or_else(|| group_of(file))
+    };
     let mut records: Vec<(String, String, String, ContributingCallSite)> = Vec::new();
     let mut seen = BTreeSet::new();
     for link in dependency_links(graph, &options.filters) {
@@ -1658,5 +1669,177 @@ mod contributing_tests {
             view.scc_attributions[0].cause,
             crate::view::cycles::CycleCause::TrueFileCycle { .. }
         ));
+    }
+
+    #[test]
+    fn contributing_domain_edges_use_display_labels_and_real_file_pairs() {
+        use crate::view::{ArchDomain, ArchDomainKind, ArchSpec};
+
+        let files = [
+            "order/main.rs",
+            "order/internal/svc.rs",
+            "billing/service.rs",
+        ];
+        let mut nodes = Vec::new();
+        for file in files {
+            nodes.push(Node::file(file));
+            nodes.push(Node {
+                id: format!("{file}::run"),
+                label: "run".into(),
+                kind: NodeKind::Function,
+                file: file.into(),
+                line: 1,
+                end_line: 1,
+                signature: None,
+                language: Some("rust".into()),
+            });
+        }
+        let edge = |src: &str, dst: &str, scope: EdgeScope, line: u32| Edge {
+            src: format!("{src}::run"),
+            dst: format!("{dst}::run"),
+            relation: Relation::Calls,
+            confidence: Confidence::Extracted,
+            file: Some(src.into()),
+            line,
+            scope,
+            provenance: Provenance::StaticNormalized,
+        };
+        let graph = Graph::from_parts(
+            nodes,
+            vec![
+                edge(
+                    "order/main.rs",
+                    "billing/service.rs",
+                    EdgeScope::Production,
+                    4,
+                ),
+                edge(
+                    "order/internal/svc.rs",
+                    "billing/service.rs",
+                    EdgeScope::Production,
+                    6,
+                ),
+                edge("order/main.rs", "billing/service.rs", EdgeScope::Test, 9),
+            ],
+        );
+        let spec = ArchSpec {
+            domains: vec![
+                ArchDomain {
+                    id: "order".into(),
+                    label: "Order".into(),
+                    kind: ArchDomainKind::Closed,
+                    locked: true,
+                    include_globs: vec!["order/**".into()],
+                    ..ArchDomain::default()
+                },
+                ArchDomain {
+                    id: "billing".into(),
+                    label: "Billing".into(),
+                    kind: ArchDomainKind::Closed,
+                    locked: true,
+                    include_globs: vec!["billing/**".into()],
+                    ..ArchDomain::default()
+                },
+            ],
+            ..ArchSpec::default()
+        };
+        let logical = |hide_tests: bool| ContributingOptions {
+            filters: FilterOptions {
+                hide_tests,
+                ..FilterOptions::default()
+            },
+            tree_mode: HierarchyTreeMode::LogicalDomain,
+            ..ContributingOptions::default()
+        };
+        let view = contributing_view_with_spec(
+            &graph,
+            Some(&spec),
+            "domain:order",
+            "domain:billing",
+            &logical(false),
+        );
+        assert_eq!(view.src, "domain:order");
+        assert_eq!(view.dst, "domain:billing");
+        assert_eq!(view.total, 3);
+        assert!(!view.truncated);
+        assert_eq!(view.packages.len(), 1);
+        let package = &view.packages[0];
+        assert_eq!(package.id, "Order → Billing");
+        assert_eq!(package.src_package, "Order");
+        assert_eq!(package.dst_package, "Billing");
+        assert_eq!(package.file_pairs.len(), 2);
+        let main_pair = package
+            .file_pairs
+            .iter()
+            .find(|pair| pair.src_file == "order/main.rs")
+            .expect("main.rs 文件对");
+        assert_eq!(main_pair.dst_file, "billing/service.rs");
+        assert_eq!(main_pair.callsites.len(), 2);
+        assert!(
+            main_pair
+                .callsites
+                .iter()
+                .any(|site| site.scope == EdgeScope::Test && site.line == 9)
+        );
+        let svc_pair = package
+            .file_pairs
+            .iter()
+            .find(|pair| pair.src_file == "order/internal/svc.rs")
+            .expect("svc.rs 文件对");
+        assert_eq!(svc_pair.dst_file, "billing/service.rs");
+        assert_eq!(svc_pair.callsites.len(), 1);
+
+        // hide_tests 过滤口径生效。
+        let filtered = contributing_view_with_spec(
+            &graph,
+            Some(&spec),
+            "domain:order",
+            "domain:billing",
+            &logical(true),
+        );
+        assert_eq!(filtered.total, 2);
+        let filtered_main = filtered.packages[0]
+            .file_pairs
+            .iter()
+            .find(|pair| pair.src_file == "order/main.rs")
+            .expect("隐藏测试后的 main.rs 文件对");
+        assert_eq!(filtered_main.callsites.len(), 1);
+        assert_eq!(filtered_main.callsites[0].line, 4);
+
+        // 域内文件边端点走同一棵证据树，文件对始终是真实路径。
+        let file_view = contributing_view_with_spec(
+            &graph,
+            Some(&spec),
+            "file:order/main.rs",
+            "file:billing/service.rs",
+            &logical(false),
+        );
+        assert_eq!(file_view.total, 2);
+        assert_eq!(file_view.packages.len(), 1);
+        assert_eq!(file_view.packages[0].src_package, "Order");
+        assert_eq!(file_view.packages[0].dst_package, "Billing");
+        assert_eq!(file_view.packages[0].file_pairs.len(), 1);
+        assert_eq!(
+            file_view.packages[0].file_pairs[0].src_file,
+            "order/main.rs"
+        );
+        assert_eq!(
+            file_view.packages[0].file_pairs[0].dst_file,
+            "billing/service.rs"
+        );
+
+        // physical 模式保持原 group 名，不被逻辑域显示名污染。
+        let physical = contributing_view_with_spec(
+            &graph,
+            Some(&spec),
+            "order",
+            "billing",
+            &ContributingOptions::default(),
+        );
+        assert_eq!(physical.total, 2);
+        assert_eq!(physical.packages.len(), 1);
+        assert_eq!(physical.packages[0].id, "order → billing");
+        assert_eq!(physical.packages[0].src_package, "order");
+        assert_eq!(physical.packages[0].dst_package, "billing");
     }
 }

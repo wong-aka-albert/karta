@@ -64,21 +64,29 @@ function memoryStorage(initial: Record<string, string> = {}): StorageLike & { da
 }
 
 describe("顶栏三大核心工作台映射", () => {
-  it("13 个扁平形态恰好分到 3 个工作台（依赖全景 7、业务领域 5、流程 1）", () => {
+  it("13 个扁平形态恰好分到 3 个工作台（依赖全景 7、业务领域 4、流程 1；domain 仅作 L3 深链）", () => {
     for (const view of VIEW_KINDS) {
       expect(categoryOfView(view)).toBe(WORKBENCH_OF_VIEW[view]);
-      expect(viewsOfCategory(categoryOfView(view))).toContain(view);
+    }
+    for (const view of VIEW_KINDS) {
+      if (view === "domain") {
+        // 领域类型模型仍是合法子形态，但不再列为任何工作台主菜单入口。
+        expect(viewsOfCategory(categoryOfView(view))).not.toContain(view);
+      } else {
+        expect(viewsOfCategory(categoryOfView(view))).toContain(view);
+      }
     }
     expect(VIEW_CATEGORIES.map((category) => category.id)).toEqual([
       "dependencies",
       "domains",
       "flow",
     ]);
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 5, 1]);
-    // 每个形态只属于一个工作台：并集恰好是全部形态，无重复。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 4, 1]);
     const all = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
-    expect(all).toHaveLength(VIEW_KINDS.length);
-    expect(new Set(all).size).toBe(VIEW_KINDS.length);
+    expect(all).toHaveLength(12);
+    expect(new Set(all).size).toBe(12);
+    expect(all).not.toContain("domain");
+    // 文案/说明表仍覆盖全部 13 个子形态（深链与工具提示可用）。
     expect(Object.keys(VIEW_LABELS).sort()).toEqual([...VIEW_KINDS].sort());
   });
 
@@ -165,20 +173,20 @@ describe("顶栏三大核心工作台映射", () => {
     expect(targetViewForCategory("flow", "architecture", empty)).toBe("flow");
   });
 
-  it("最近形态按工作台持久化，非法/跨工作台值被丢弃", () => {
+  it("最近形态按工作台持久化，非法/跨工作台/下钻层值被丢弃", () => {
     const storage = memoryStorage();
     const first = createCategoryMemory(storage);
     first.remember("dsm");
     first.remember("butterfly");
     first.remember("domain");
+    // domain 是业务域边界的 L3 下钻，不覆盖工作台最近入口，也不能成为工作台记忆。
     expect(JSON.parse(storage.data[CATEGORY_STORAGE_KEY] ?? "{}")).toEqual({
       dependencies: "butterfly",
-      domains: "domain",
     });
 
     const reloaded = createCategoryMemory(storage);
     expect(reloaded.get("dependencies")).toBe("butterfly");
-    expect(reloaded.get("domains")).toBe("domain");
+    expect(reloaded.get("domains")).toBeNull();
     expect(reloaded.get("flow")).toBeNull();
 
     const corrupted = createCategoryMemory(memoryStorage({
@@ -188,7 +196,7 @@ describe("顶栏三大核心工作台映射", () => {
         flow: "butterfly",
       }),
     }));
-    // 三条跨工作台的脏记忆全部丢弃，不会让顶栏落到「无激活工作台」。
+    // 三条跨工作台/不可直达的记忆全部丢弃，不会让顶栏落到「无激活工作台」。
     expect(corrupted.get("dependencies")).toBeNull();
     expect(corrupted.get("domains")).toBeNull();
     expect(corrupted.get("flow")).toBeNull();

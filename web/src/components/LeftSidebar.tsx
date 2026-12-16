@@ -22,6 +22,10 @@ import type {
   ArchitectureView,
   AuditOverlay,
   DataClient,
+  DomainDockGroup,
+  DomainFile,
+  DomainGovernanceDomain,
+  DomainGovernanceView as DomainGovernanceProjection,
   Relation,
   SymbolHit,
   ViewFilters,
@@ -43,6 +47,8 @@ import {
 import { NumberFilter, RangeFilter, SelectFilter, TextFilter } from "./FilterFields";
 import { GraphHealthPanel, healthTone } from "./GraphHealth";
 import { Button, IconButton } from "./Button";
+import { DomainOutline } from "./DomainOutline";
+import { SidebarTreeOutline, type SidebarTreeGroup, type SidebarTreeItem } from "./SidebarTreeOutline";
 import { relationShortLabel, type InspectorNode } from "./ui";
 import { useData } from "../hooks/useData";
 import {
@@ -107,9 +113,14 @@ const DSM_SEQUENCING_OPTIONS = [
   { value: "alap_banding", label: "ALAP 底座靠前" },
 ];
 
-/** 结构视图：这些视图的「任务」本身就是物理结构，左栏直接给目录大纲。 */
+/**
+ * 结构视图：这些视图的「任务」本身就是结构，左栏直接给大纲而不是业务筛选双 Tab。
+ *
+ * `domain_governance` 纳入主结构视图模式（业务域大纲，不再拆当前筛选/目录大纲）；
+ * 其余业务视图仍保留「当前筛选」+ 次级「目录大纲」。
+ */
 export function isStructureView(view: ViewKind): boolean {
-  return view === "architecture" || view === "dsm" || view === "treemap";
+  return view === "architecture" || view === "dsm" || view === "treemap" || view === "domain_governance";
 }
 
 /** 左栏 Activity Bar 的 3 个互斥面板。 */
@@ -133,6 +144,20 @@ interface Props {
   impactPanel?: ReactNode;
   /** 左栏「图健康」面板内容；省略时由本组件按 `client` + `stale` 按需读取 Audit 渲染。 */
   healthPanel?: ReactNode;
+  /** 业务域投影：`domain_governance` 左栏渲染业务域大纲（由 App 共享同一份数据，不重复请求）。 */
+  domainView?: DomainGovernanceProjection | null;
+  /** 聚焦/取消聚焦某个业务域（L2）。 */
+  onDomainFocus?(id: string | null): void;
+  /** 单击域名称：在右栏展示域详情（不触发页面跳转）。 */
+  onDomainSelect?(domain: DomainGovernanceDomain): void;
+  /** 单击域内/Dock 文件：打开右栏源码与五信号证据。 */
+  onDomainSelectFile?(file: DomainFile): void;
+  /** 单击共享 Dock 分组：在右栏查看底座详情。 */
+  onDockSelect?(group: DomainDockGroup): void;
+  /** 业务域 L2 当前已展开的文件（与画布 DomainFileCard +/− 共用状态）。 */
+  domainExpandedFiles?: readonly string[];
+  /** 左栏文件行 +/−：与画布文件卡片原地展开双向联动。 */
+  onToggleDomainFile?(file: string): void;
   /** 索引新鲜度（过期文件数 + 样本），供图健康面板与 Activity Bar 黄点使用。 */
   stale?: { changed: number; removed: number; sample: string[] } | null;
   onDismissStale?(): void;
@@ -323,6 +348,9 @@ export function LeftSidebar(props: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [isolatedOpen, setIsolatedOpen] = useState(true);
   const structureView = isStructureView(recipe.view);
+  const domainStructure = recipe.view === "domain_governance";
+  /** 只有物理图结构视图消费传递约简/关系筛选；业务域边界只消费 hide_tests 与 only exact。 */
+  const supportsGraphFilters = recipe.view === "architecture" || recipe.view === "dsm" || recipe.view === "treemap";
   const [sidebarTab, setSidebarTab] = useState<"task" | "outline">(
     () => (structureView ? "outline" : "task"),
   );
@@ -331,7 +359,6 @@ export function LeftSidebar(props: Props) {
   }, [recipe.view]);
   const showOutline = structureView || sidebarTab === "outline";
   const showTask = !structureView && sidebarTab === "task";
-  const isBusiness = !structureView;
   const nodes = props.architecture?.nodes ?? [];
   const isolated = props.architecture?.isolated_groups ?? [];
   const groupPaths = nodes.filter((node) => node.kind === "group").map((node) => node.path);
@@ -340,41 +367,50 @@ export function LeftSidebar(props: Props) {
   const drillable = (node: ArchNode): boolean =>
     node.kind === "group" || (node.kind === "directory" && node.file_count > 0);
 
-  const renderNode = (node: ArchNode, depth = 0): ReactNode => {
+  const archItem = (node: ArchNode): SidebarTreeItem => {
     const children = childrenOf(node.id);
-    const isCollapsed = collapsed.has(node.id);
-    return (
-      <div key={node.id}>
-        <div className="outline-row" style={{ paddingLeft: `${depth * 12 + 4}px` }}>
-          {children.length > 0 ? (
-            <button
-              className="tree-toggle"
-              aria-label={isCollapsed ? "展开目录" : "折叠目录"}
-              onClick={() => {
-                setCollapsed((previous) => {
-                  const next = new Set(previous);
-                  if (next.has(node.id)) next.delete(node.id); else next.add(node.id);
-                  return next;
-                });
-              }}
-            >{isCollapsed ? "▸" : "▾"}</button>
-          ) : <span className="tree-spacer" />}
-          <button className={`outline-label ${node.has_cycle ? "cycle" : ""}`} onClick={() => props.onSelect(node)}>
-            <span>{node.label}</span><small>{node.kind === "group" ? node.file_count : node.symbol_count}</small>
-          </button>
-          {drillable(node) && (
-            <button
-              className="outline-expand"
-              aria-label={recipe.expanded.includes(node.path) ? `收起 ${node.label}` : `展开 ${node.label}`}
-              title={recipe.expanded.includes(node.path) ? "收起一层" : `展开一层（新增 ${node.direct_child_count} 个直接子项）`}
-              onClick={() => props.onToggleExpand(node)}
-            >{recipe.expanded.includes(node.path) ? "−" : "+"}</button>
-          )}
-        </div>
-        {!isCollapsed && children.map((child) => renderNode(child, depth + 1))}
-      </div>
-    );
+    const expanded = recipe.expanded.includes(node.path);
+    return {
+      id: node.id,
+      label: node.label,
+      count: node.kind === "group" ? node.file_count : node.symbol_count,
+      foldable: children.length > 0,
+      expanded: !collapsed.has(node.id),
+      children: children.map(archItem),
+      labelClassName: node.has_cycle ? "cycle" : "",
+      onSelect: () => props.onSelect(node),
+      onToggleFold: () => {
+        setCollapsed((previous) => {
+          const next = new Set(previous);
+          if (next.has(node.id)) next.delete(node.id); else next.add(node.id);
+          return next;
+        });
+      },
+      ...(drillable(node) ? {
+        onToggleExpand: () => props.onToggleExpand(node),
+        expandIcon: expanded ? "−" : "+",
+        expandPressed: expanded,
+        expandAriaLabel: expanded ? `收起 ${node.label}` : `展开 ${node.label}`,
+        expandTitle: expanded ? "收起一层" : `展开一层（新增 ${node.direct_child_count} 个直接子项）`,
+      } : {}),
+    };
   };
+  const archItems = roots.map(archItem);
+  const isolatedGroups: SidebarTreeGroup[] = isolated.length > 0 ? [{
+    id: "isolated",
+    label: "无跨组连边",
+    count: isolated.length,
+    title: "当前关系筛选下没有任何跨组连边，已从主画布收纳；源码直连与 HTTP/表跨边界关系都算在内",
+    open: isolatedOpen,
+    onToggle: () => setIsolatedOpen((open) => !open),
+    items: isolated.map((node) => ({
+      id: `isolated:${node.id}`,
+      label: `◇ ${node.label}`,
+      count: `${node.file_count} 文件`,
+      title: `查看 ${node.label} 的节点详情`,
+      onSelect: () => props.onSelect(node),
+    })),
+  }] : [];
 
   const toggleRelation = (relation: Relation) => {
     const current = props.filters.relations;
@@ -447,6 +483,9 @@ export function LeftSidebar(props: Props) {
         task = (
           <div className="filter-body">
             <div className="section-title">领域模型范围</div>
+            <p className="sidebar-hint" title="旧版领域类型模型仅作无 karta.arch.toml 仓库的目录兜底，不再按业务域归属过滤">
+              仅在仓库没有 `karta.arch.toml` 时，从架构图的目录节点进入此类型模型兜底。
+            </p>
             <div className="filter-form">
               <SelectFilter
                 label="作用域"
@@ -809,12 +848,8 @@ export function LeftSidebar(props: Props) {
         );
         break;
       case "domain_governance":
-        task = (
-          <div className="filter-body">
-            <div className="section-title">当前筛选</div>
-            <p className="sidebar-hint">当前视图没有独立筛选；四态叠加与共享 Dock 在「投影与分组」，全局降噪在下方。</p>
-          </div>
-        );
+        // 业务域边界是结构视图：左栏给业务域大纲，不渲染「当前筛选」任务表单。
+        task = null;
         break;
       default:
         task = null;
@@ -1265,46 +1300,63 @@ export function LeftSidebar(props: Props) {
           </div>
         )}
         <section className="sidebar-section sidebar-primary" data-section="filter" aria-label="大纲与当前筛选">
-          {structureView && <div className="section-title sidebar-outline-title">目录大纲</div>}
-          {showOutline && (
-            <div className="outline-tree">
-              {roots.map((node) => renderNode(node))}
-              {roots.length === 0 && isolated.length === 0 && <div className="empty-state">架构数据加载后显示目录。</div>}
-              {isolated.length > 0 && (
-                <div className="isolated-group">
-                  <button
-                    type="button"
-                    className="isolated-toggle"
-                    title="当前关系筛选下没有任何跨组连边，已从主画布收纳；源码直连与 HTTP/表跨边界关系都算在内"
-                    onClick={() => setIsolatedOpen((open) => !open)}
-                  >
-                    <span>{isolatedOpen ? "▾" : "▸"} 无跨组连边</span>
-                    <small className="tabular">{isolated.length}</small>
-                  </button>
-                  {isolatedOpen && isolated.map((node) => (
-                    <div key={node.id} className="outline-row">
-                      <span className="tree-spacer" />
-                      <button className="outline-label muted" onClick={() => props.onSelect(node)}>
-                        <span>◇ {node.label}</span>
-                        <small className="tabular">{node.file_count} 文件</small>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+          {structureView && (
+            <div className="section-title sidebar-outline-title">
+              {domainStructure ? "业务域大纲" : "目录大纲"}
             </div>
+          )}
+          {domainStructure && (
+            <DomainOutline
+              view={props.domainView ?? null}
+              focus={recipe.focus}
+              onSelectDomain={(domain) => props.onDomainSelect?.(domain)}
+              onFocusDomain={(domain) => {
+                const active = (recipe.focus ?? "").replace(/^domain:/, "") === domain.id;
+                if (!active) props.onDomainFocus?.(domain.id);
+              }}
+              onSelectFile={(file) => props.onDomainSelectFile?.(file)}
+              {...(props.onDockSelect ? { onSelectDockGroup: props.onDockSelect } : {})}
+              {...(props.domainExpandedFiles ? { expandedFiles: props.domainExpandedFiles } : {})}
+              {...(props.onToggleDomainFile ? { onToggleFile: props.onToggleDomainFile } : {})}
+            />
+          )}
+          {showOutline && !domainStructure && (
+            <SidebarTreeOutline
+              ariaLabel="目录大纲"
+              items={archItems}
+              groups={isolatedGroups}
+              empty={roots.length === 0 && isolated.length === 0 ? "架构数据加载后显示目录。" : undefined}
+            />
           )}
           {showTask && task}
         </section>
 
         {!props.businessEmpty && projection !== null && (
-          <section className="sidebar-section sidebar-projection" data-section="projection" aria-label="投影与分组">
-            <div className="section-title">投影与分组</div>
+          <section
+            className="sidebar-section sidebar-projection"
+            data-section="projection"
+            aria-label={domainStructure ? "投影与降噪" : "投影与分组"}
+          >
+            <div className="section-title">{domainStructure ? "投影与降噪" : "投影与分组"}</div>
             {projection}
+            {domainStructure && (
+              <>
+                <label className="toggle-row">
+                  <input type="checkbox" checked={hideTests} onChange={(event) => setHideTests(event.target.checked)} />隐藏测试
+                </label>
+                <label className="toggle-row" title="只保留语法树直接确认的关系，隐藏跨文件推断连线">
+                  <input
+                    type="checkbox"
+                    checked={props.filters.extracted_only}
+                    onChange={(event) => props.onFilters({ ...props.filters, extracted_only: event.target.checked })}
+                  />仅精确解析
+                </label>
+              </>
+            )}
           </section>
         )}
 
-        {!props.businessEmpty && (
+        {!props.businessEmpty && !domainStructure && (
         <section className="sidebar-section sidebar-advanced" data-section="advanced" aria-label="降噪与高级">
           <div className="section-title">降噪与高级</div>
           <label className="toggle-row">
@@ -1317,7 +1369,7 @@ export function LeftSidebar(props: Props) {
               onChange={(event) => props.onFilters({ ...props.filters, extracted_only: event.target.checked })}
             />仅精确解析
           </label>
-          {!isBusiness && (
+          {supportsGraphFilters && (
             <label className="toggle-row" title="快捷键 T">
               <input type="checkbox" checked={props.reduce} onChange={props.onReduce} />传递约简 <kbd>T</kbd>
             </label>
@@ -1326,7 +1378,7 @@ export function LeftSidebar(props: Props) {
             <summary>高级参数</summary>
             <div className="advanced-body">
               {advanced}
-              {!isBusiness && (
+              {supportsGraphFilters && (
                 <div className="advanced-relations">
                   <span className="advanced-label">关系类型</span>
                   <div className="relation-filter">

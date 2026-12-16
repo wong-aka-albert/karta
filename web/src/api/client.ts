@@ -779,6 +779,7 @@ export class WasmClient implements DataClient {
       options: JSON.stringify({
         filters: filtersOf(params),
         scope: params.scope,
+        files: params.files ?? [],
         limit: params.limit,
         hide_isolated: params.hide_isolated,
         hide_scaffolding: params.hide_scaffolding,

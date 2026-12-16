@@ -60,7 +60,20 @@ export function extractElkLayout(layout: ElkNode): {
           section.endPoint,
         ], offset);
         if (points.length >= 2) {
-          edges[edge.id] = { points, labelPos: routeLabelPosition(points) };
+          // ELK 已按标签占位排好标签坐标（相对 edge.container）：优先使用，避免 React Flow
+          // 仍按折线弧长中点摆放，造成 `字段 ×N` 压在卡片文字或别的标签上。
+          const placed = edge.labels?.[0];
+          const labelPos = placed
+            && typeof placed.x === "number"
+            && typeof placed.y === "number"
+            && typeof placed.width === "number"
+            && typeof placed.height === "number"
+            ? {
+              x: offset.x + placed.x + placed.width / 2,
+              y: offset.y + placed.y + placed.height / 2,
+            }
+            : routeLabelPosition(points);
+          edges[edge.id] = { points, labelPos };
         }
       }
     }

@@ -18,10 +18,10 @@ use karta_core::{
     apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
     build_business_icfg, business_flow_view, business_flow_view_from_icfg, butterfly_view,
     cluster_view, compute_domains_with_spec, contracts_view, contributing_view_with_spec,
-    data_model_view, detect_stale, display_path, domain_alignment_view, domain_model_view,
-    dsm_view, events_view, export_view, find_arch_spec, human_patch, impact_overlay,
-    is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch, reflexion_view,
-    resolve_target, search, sha256_hex, trace_paths, treemap_view_with_spec,
+    data_model_view, detect_stale, display_path, domain_alignment_view,
+    domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
+    impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
+    reflexion_view, resolve_target, search, sha256_hex, trace_paths, treemap_view_with_spec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -401,8 +401,10 @@ impl Bridge {
                     hide_tests: true,
                     ..FilterOptions::default()
                 };
-                let view = domain_model_view(
+                let spec = self.current_spec()?;
+                let view = domain_model_view_with_spec(
                     &snapshot.graph,
+                    spec.as_ref(),
                     &DomainOptions {
                         filters: filters(&query, defaults)?,
                         scope: query
@@ -415,6 +417,21 @@ impl Bridge {
                         hide_scaffolding: query.flag_or("hide_scaffolding", true),
                         include_signature_refs: query.flag("include_signature_refs"),
                         hide_third_party: query.flag_or("hide_third_party", true),
+                        domain_id: query
+                            .get("domain_id")
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string),
+                        files: query
+                            .get("files")
+                            .map(|raw| {
+                                raw.split(',')
+                                    .map(str::trim)
+                                    .filter(|file| !file.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     },
                 );
                 Ok(ApiResponse::json(200, view))
@@ -1458,13 +1475,14 @@ fn edge_ids(query: &Query) -> Result<Vec<u32>, ApiError> {
     Ok(ids)
 }
 
-/// 领域引擎参数：只消费过滤口径里的 `hide_tests`，其余保持默认。
+/// 领域引擎参数：消费过滤口径里的 `hide_tests` 与 `extracted_only`，其余保持默认。
 ///
 /// 与 WASM `parse_domain_options` 同口径，避免 Bridge 与离线模式在同一份查询串下给出不同文件集。
 fn domain_options(query: &Query) -> Result<DomainEngineOptions, ApiError> {
     let filters = filters(query, FilterOptions::default())?;
     Ok(DomainEngineOptions {
         include_tests: !filters.hide_tests,
+        exact_only: filters.extracted_only,
         ..DomainEngineOptions::default()
     })
 }
@@ -1964,6 +1982,141 @@ include_globs = ["crates/b/**"]
                 .any(|file| file == "crates/a/tests/main_test.rs"),
             "关闭 hide_tests 后应与 WASM 一样包含测试文件: {files:?}"
         );
+    }
+
+    #[test]
+    fn domain_view_filters_by_domain_id_and_domains_view_honours_extracted_only() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join(ARCH_SPEC_FILE),
+            "version = 2\nmode = \"allowlist\"\n\
+             [domains.order]\nlabel = \"Order\"\nlocked = true\npinned_files = [\"controllers/order.rs\", \"services/order.rs\"]\n\
+             [domains.billing]\nlabel = \"Billing\"\nlocked = true\npinned_files = [\"controllers/billing.rs\", \"services/billing.rs\"]\n",
+        )
+        .unwrap();
+        let mut graph = Graph::new();
+        for file in [
+            "controllers/order.rs",
+            "services/order.rs",
+            "controllers/billing.rs",
+            "services/billing.rs",
+        ] {
+            graph.add_node(Node::file_with_meta(file, 20, Some("rust")));
+        }
+        for (file, name, line) in [
+            ("controllers/order.rs", "OrderController", 3),
+            ("services/order.rs", "OrderService", 7),
+            ("controllers/billing.rs", "BillingController", 3),
+            ("services/billing.rs", "BillingService", 7),
+        ] {
+            graph.add_node(Node {
+                id: format!("{file}::{name}"),
+                label: name.into(),
+                kind: NodeKind::Struct,
+                file: file.into(),
+                line,
+                end_line: line + 2,
+                signature: Some(format!("struct {name}")),
+                language: Some("rust".into()),
+            });
+        }
+        let field_edge = |src: &str, dst: &str, confidence: Confidence, line: u32| Edge {
+            src: src.to_string(),
+            dst: dst.to_string(),
+            relation: Relation::HasField,
+            confidence,
+            file: Some(src.split("::").next().unwrap_or(src).into()),
+            line,
+            scope: Default::default(),
+            provenance: Default::default(),
+        };
+        for (src, dst, confidence, line) in [
+            (
+                "controllers/order.rs::OrderController",
+                "services/order.rs::OrderService",
+                Confidence::Extracted,
+                4,
+            ),
+            (
+                "controllers/order.rs::OrderController",
+                "services/order.rs::OrderService",
+                Confidence::Inferred,
+                5,
+            ),
+            (
+                "controllers/billing.rs::BillingController",
+                "services/billing.rs::BillingService",
+                Confidence::Extracted,
+                4,
+            ),
+        ] {
+            graph.add_edge(field_edge(src, dst, confidence, line));
+        }
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let graph_file = GraphFile::from_parts(&graph, &display_path(&root), vec![]);
+        let manifest = IndexManifest::new(&root, "rust");
+        let bridge = Bridge::from_parts(graph_file, manifest, None).unwrap();
+
+        let response = bridge.handle("GET", "/api/view/domain?domain_id=order", "");
+        assert_eq!(response.status, 200);
+        let view: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(view["domain_id"], "order");
+        assert!(view["scope"].is_null());
+        let ids: Vec<&str> = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), 2, "只返回 order 域类型: {ids:?}");
+        assert!(ids.contains(&"controllers/order.rs::OrderController"));
+        assert!(ids.contains(&"services/order.rs::OrderService"));
+        assert!(ids.iter().all(|id| !id.contains("billing")));
+        let mut containers: Vec<&str> = view["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|container| container["path"].as_str())
+            .collect();
+        containers.sort_unstable();
+        assert_eq!(
+            containers,
+            vec!["controllers/order.rs", "services/order.rs"]
+        );
+
+        let missing = bridge.handle("GET", "/api/view/domain?domain_id=missing", "");
+        assert_eq!(missing.status, 200);
+        let missing: Value = serde_json::from_slice(&missing.body).unwrap();
+        assert_eq!(missing["domain_id"], "missing");
+        assert_eq!(missing["nodes"].as_array().map(Vec::len), Some(0));
+
+        let find_edge = |view: &Value| -> Value {
+            view["file_edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|edge| {
+                    edge["src"] == "controllers/order.rs" && edge["dst"] == "services/order.rs"
+                })
+                .cloned()
+                .expect("order 文件边")
+        };
+        let defaults = bridge.handle("GET", "/api/view/domains", "");
+        assert_eq!(defaults.status, 200);
+        let defaults: Value = serde_json::from_slice(&defaults.body).unwrap();
+        let edge = find_edge(&defaults);
+        assert_eq!(edge["ref_count"], 2);
+        assert_eq!(edge["relations"]["has_field"], 2);
+        assert_eq!(edge["inferred_ref_count"], 1);
+        assert_eq!(edge["boundary_violation"], false);
+
+        let exact = bridge.handle("GET", "/api/view/domains?extracted_only=true", "");
+        assert_eq!(exact.status, 200);
+        let exact: Value = serde_json::from_slice(&exact.body).unwrap();
+        let edge = find_edge(&exact);
+        assert_eq!(edge["ref_count"], 1);
+        assert_eq!(edge["relations"]["has_field"], 1);
+        assert_eq!(edge["inferred_ref_count"], 0);
     }
 
     #[test]

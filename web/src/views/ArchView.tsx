@@ -1,14 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
-  Background,
   Handle,
-  MiniMap,
   Position,
-  ReactFlow,
   type Edge,
   type Node,
   type NodeProps,
-  type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
 import type {
@@ -21,28 +17,28 @@ import type {
 import { archEdgeVisual, archLayoutOptions, architectureLayoutGraph } from "../layout/archGraph";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { buildDependencyTooltip } from "../components/dependencyInsight";
-import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
+import { layoutSignature, useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { auditCount, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "./overlayStyle";
 import { useElkLayout } from "../layout/useElkLayout";
-import { formatCompactCount, kindIcon, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
-import { CanvasLegend } from "../components/CanvasLegend";
+import { kindIcon, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
+import { formatExactCount, NodeMetricChips } from "../components/NodeMetricChips";
 import { ARCH_LEGEND_ITEMS } from "../components/legendItems";
 import {
   ArchGuardrailBanner,
   ARCH_ACTIVE_NODE_BUDGET,
+  directoryTypeModelScope,
   overActiveNodeBudget,
   scopeSegments,
   type PendingExpansion,
 } from "./archChrome";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
 import type { ViewRecipe } from "../state/recipe";
 import {
-  FlowCanvasControlIsland,
   MetricsPopover,
   ViewContextPath,
   ViewShell,
   type ContextPathItem,
 } from "../components/ViewShell";
+import { GraphStage } from "../components/GraphStage";
 
 
 type LodLevel = "macro" | "mid" | "micro";
@@ -80,6 +76,8 @@ interface Props {
   onForceExpand(node: ArchNode): void;
   onDismissExpansion(): void;
   onOpenInDsm(path: string | null, hasSubdirs: boolean): void;
+  /** 选中目录/包时进入该目录的类型模型（无 karta.arch.toml 仓库的兜底入口）。 */
+  onOpenTypeModel?(scope: string | null): void;
   /** 聚合边点击：带上无损证据 ID，由上层按需拉 contributing 证据树。 */
   onEdge(edge: ArchEdge): void;
 }
@@ -105,24 +103,6 @@ type CardNode = Node<{
   onToggle(): void;
   onEnterScope(): void;
 } & Record<string, unknown>, "archCard">;
-
-/** 线稿图标：卡片底部指标统一「图标 + 数字」，不折行、不带单位长文案。 */
-function CardFileIcon() {
-  return (
-    <svg className="arch-metric-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M2.75 1.5h4.1l2.4 2.4v6.6h-6.5z" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
-      <path d="M6.85 1.5v2.4h2.4" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function CardLinesIcon() {
-  return (
-    <svg className="arch-metric-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M2 2.75h1.6M5.2 2.75H10M2 6h1.6M5.2 6H10M2 9.25h1.6M5.2 9.25H10" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
-    </svg>
-  );
-}
 
 function ArchCard({ data, selected }: NodeProps<CardNode>) {
   const node = data.arch;
@@ -165,21 +145,19 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
       {node.path && node.path !== node.label && shortPath(node.path, 30) !== node.label && (
         <div className="card-path" title={node.path}>{shortPath(node.path, 30)}</div>
       )}
-      <div className="card-metrics tabular" title={`入度 ${node.in_degree} · 出度 ${node.out_degree} · 精确 LOC ${node.loc}`}>
-        <span className="metric-item" title={`${node.file_count} 个文件（含子目录内文件）`}>
-          <CardFileIcon />
-          {node.file_count}
-        </span>
-        <span className="metric-separator" aria-hidden="true">·</span>
-        <span className="metric-item" title={`代码行数（精确）：${node.loc} 行；符号数 ${node.symbol_count}（详见右栏检视器）`}>
-          <CardLinesIcon />
-          {formatCompactCount(node.loc)}
-        </span>
-        <span
-          className="metric-instability"
-          title={`Martin 不稳定性 I = 出度 / (入度 + 出度) = ${node.out_degree} / (${node.in_degree} + ${node.out_degree}) = ${node.instability.toFixed(2)}`}
-        >I {node.instability.toFixed(2)}</span>
-      </div>
+      <NodeMetricChips
+        className="card-metrics"
+        files={node.file_count}
+        loc={node.loc}
+        filesTitle={`${formatExactCount(node.file_count)} 个文件（含子目录内文件）`}
+        locTitle={`${formatExactCount(node.loc)} 行代码（精确）；符号数 ${node.symbol_count}（详见右栏检视器）`}
+        trailing={(
+          <span
+            className="metric-instability"
+            title={`Martin 不稳定性 I = 出度 / (入度 + 出度) = ${node.out_degree} / (${node.in_degree} + ${node.out_degree}) = ${node.instability.toFixed(2)}`}
+          >I {node.instability.toFixed(2)}</span>
+        )}
+      />
       {drillable && (
         <div className="arch-card-actions">
           <button
@@ -237,33 +215,14 @@ export function ArchView({
   onForceExpand,
   onDismissExpansion,
   onOpenInDsm,
+  onOpenTypeModel,
   onEdge,
 }: Props) {
-  const spacePan = useSpacePan();
   const [direction, setDirection] = useState<"DOWN" | "RIGHT">("DOWN");
   const [lod, setLod] = useState<LodLevel>("mid");
-  const [viewWidth, setViewWidth] = useState(960);
-  const wrapRef = useRef<HTMLDivElement>(null);
   const graph = useMemo(() => data ? architectureLayoutGraph(data) : null, [data]);
   const options = useMemo(() => archLayoutOptions(direction), [direction]);
   const layout = useElkLayout(graph, options);
-  const flowRef = useRef<ReactFlowInstance<CardNode, ArchFlowEdge> | null>(null);
-
-  useEffect(() => {
-    const element = wrapRef.current;
-    if (!element) return;
-    const update = () => setViewWidth(element.clientWidth);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!layout.loading && Object.keys(layout.positions).length > 0) {
-      void flowRef.current?.fitView({ padding: 0.12, minZoom: 0.15, maxZoom: 1 });
-    }
-  }, [layout.loading, layout.positions]);
 
   const baseNodes = useMemo<CardNode[]>(() => {
     if (!data) return [];
@@ -353,7 +312,13 @@ export function ArchView({
 
   const interaction = useInteractiveGraph(baseNodes, baseEdges, spotlight);
   const showMiniMap = Boolean(
-    data && viewWidth >= 576 && (data.nodes.length > 6 || data.expanded_containers.length > 0),
+    data && (data.nodes.length > 6 || data.expanded_containers.length > 0),
+  );
+  const fitIdentity = useMemo(
+    () => (data && !layout.loading && baseNodes.length > 0
+      ? `arch:${scope ?? "global"}:${direction}:${layoutSignature(baseNodes)}`
+      : null),
+    [baseNodes, direction, data, layout.loading, scope],
   );
 
   const onViewportChange = (_: unknown, viewport: Viewport) => {
@@ -390,14 +355,29 @@ export function ArchView({
       ]}
     />
   ) : undefined;
-  const primaryAction = scope ? (
-    <button
-      type="button"
-      className="view-action"
-      title={`在依赖结构矩阵里查看 ${scope} 的耦合密度`}
-      onClick={() => onOpenInDsm(scope, hasDirectories)}
-    >在 DSM 查看此目录</button>
-  ) : undefined;
+  // 选中目录/包时优先给出目录级类型模型入口（无 karta.arch.toml 仓库的兜底）；
+  // 没有选中容器时，作用域动作仍是「在 DSM 查看此目录」。右槽始终最多一个主动作。
+  const selectedNode = interaction.focus?.kind === "node"
+    ? data?.nodes.find((node) => node.id === interaction.focus?.id) ?? null
+    : null;
+  const typeModelScope = directoryTypeModelScope(selectedNode);
+  const primaryAction = typeModelScope !== null && onOpenTypeModel
+    ? (
+      <button
+        type="button"
+        className="view-action"
+        title={`查看目录 ${typeModelScope} 的类型模型（不依赖业务域配置）`}
+        onClick={() => onOpenTypeModel(typeModelScope)}
+      >查看该目录类型模型 →</button>
+    )
+    : scope ? (
+      <button
+        type="button"
+        className="view-action"
+        title={`在依赖结构矩阵里查看 ${scope} 的耦合密度`}
+        onClick={() => onOpenInDsm(scope, hasDirectories)}
+      >在 DSM 查看此目录</button>
+    ) : undefined;
   const banner = (overBudget || pendingExpansion) ? (
     <>
       {overBudget && (
@@ -428,66 +408,40 @@ export function ArchView({
     body = <div className="view-message error">ELK 布局失败：{layout.error}</div>;
   } else {
     body = (
-      <ReactFlow
-        className={spacePan ? SPACE_PAN_CLASS : undefined}
+      <GraphStage<CardNode, ArchFlowEdge>
         nodes={interaction.nodes}
         edges={interaction.edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
-        onNodesChange={interaction.onNodesChange}
-        onInit={(instance) => {
-          flowRef.current = instance;
-          setLod((current) => nextLod(current, instance.getViewport().zoom));
-        }}
-        onMove={onViewportChange}
-        elevateNodesOnSelect={false}
-        elevateEdgesOnSelect
-        fitView
-        fitViewOptions={{ padding: 0.12, minZoom: 0.15, maxZoom: 1 }}
-        minZoom={0.15}
-        maxZoom={1.8}
-        nodesDraggable={!spacePan}
-        nodesConnectable={false}
-        elementsSelectable
-        onPaneClick={interaction.clearSelection}
-        onNodeClick={(_, node) => {
-          interaction.selectNode(node.id);
-          onNode(inspectorFromArch(node.data.arch));
-        }}
-        onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-        onNodeMouseLeave={() => interaction.hoverNode(null)}
-        onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-        onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-        onEdgeClick={(_, edge) => {
-          interaction.selectEdge(edge.id);
+        interaction={interaction}
+        onNodeClick={(node) => onNode(inspectorFromArch(node.data.arch))}
+        onEdgeClick={(edge) => {
           const archEdge = edge.data as ArchEdge | undefined;
           if (archEdge) onEdge(archEdge);
         }}
-      >
-        <Background gap={24} size={1} color="var(--grid-dot)" />
-        <CanvasLegend title="架构图例" items={ARCH_LEGEND_ITEMS} />
-        <FlowCanvasControlIsland
-          direction={direction}
-          onToggleDirection={() => setDirection((prev) => (prev === "DOWN" ? "RIGHT" : "DOWN"))}
-          onReset={interaction.resetLayout}
-          canReset={interaction.canReset}
-          fitPadding={0.12}
-        />
-        {showMiniMap && (
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={(node) => {
-              const arch = (node.data as { arch?: ArchNode }).arch;
-              return arch && (arch.expanded || arch.kind === "directory")
-                ? "rgba(120, 117, 110, 0.15)"
-                : "var(--sem-struct)";
-            }}
-            nodeStrokeColor="var(--border-hi)"
-            maskColor="var(--minimap-mask)"
-          />
-        )}
-      </ReactFlow>
+        legendTitle="架构图例"
+        legendItems={ARCH_LEGEND_ITEMS}
+        fitIdentity={fitIdentity}
+        direction={direction}
+        onToggleDirection={() => setDirection((prev) => (prev === "DOWN" ? "RIGHT" : "DOWN"))}
+        miniMap={showMiniMap}
+        miniMapLabel="分层架构缩略图"
+        miniMapNodeColor={(node) => {
+          const arch = (node.data as { arch?: ArchNode }).arch;
+          return arch && (arch.expanded || arch.kind === "directory")
+            ? "rgba(120, 117, 110, 0.15)"
+            : "var(--sem-struct)";
+        }}
+        minZoom={0.15}
+        maxZoom={1.8}
+        elevateEdgesOnSelect
+        fitView
+        fitViewOptions={{ padding: 0.12, minZoom: 0.15, maxZoom: 1 }}
+        onInit={(instance) => {
+          setLod((current) => nextLod(current, instance.getViewport().zoom));
+        }}
+        onMove={onViewportChange}
+      />
     );
   }
 
@@ -501,7 +455,7 @@ export function ArchView({
       {...(primaryAction ? { primaryAction } : {})}
       {...(banner ? { banner } : {})}
     >
-      <div className="arch-canvas-wrap" ref={wrapRef}>
+      <div className="arch-canvas-wrap">
         {body}
       </div>
     </ViewShell>

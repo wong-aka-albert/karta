@@ -53,13 +53,18 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     ] as const;
     for (const view of logicalDomainViews) {
       expect(categoryOfView(view)).toBe("domains");
-      expect(viewsOfCategory("domains")).toContain(view);
     }
+    // domain（领域类型模型）是业务域边界 L2 的 L3 下钻：保留深链，但不在主菜单单列。
+    expect(viewsOfCategory("domains")).toContain("domain_governance");
+    expect(viewsOfCategory("domains")).toContain("treemap");
+    expect(viewsOfCategory("domains")).toContain("alignment");
+    expect(viewsOfCategory("domains")).toContain("reflexion");
+    expect(viewsOfCategory("domains")).not.toContain("domain");
     const dependencyViews = [...viewsOfCategory("dependencies")];
     for (const view of logicalDomainViews) {
       expect(dependencyViews).not.toContain(view);
     }
-    // 三个工作台仍保持 7 / 5 / 1 的既有分工。
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 5, 1]);
+    // 三个工作台主菜单保持 7 / 4 / 1；隐藏的 domain 仅通过业务域边界或目录节点进入。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 4, 1]);
   });
 });

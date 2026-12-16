@@ -98,6 +98,8 @@ interface ControllerProps {
   nodeCount: number;
   /** 手动适配序号：变化即在同一身份下强制再适配一次。 */
   request?: number;
+  /** 适配留白；缺省沿用共享口径 0.1，GraphStage 固定传 0.12。 */
+  fitPadding?: number;
 }
 
 /**
@@ -107,7 +109,7 @@ interface ControllerProps {
  * 数据模型、事件流、逻辑反射共用同一套口径：身份来自布局坐标签名，
  * hover/选中/overlay/拖拽都不改身份，因此不会重置用户的缩放与平移。
  */
-export function LayoutFitController({ identity, nodeCount, request = 0 }: ControllerProps) {
+export function LayoutFitController({ identity, nodeCount, request = 0, fitPadding }: ControllerProps) {
   const flow = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const containerReady = useStore((state) => state.width > 0 && state.height > 0);
@@ -127,8 +129,10 @@ export function LayoutFitController({ identity, nodeCount, request = 0 }: Contro
     if (identity === null || !shouldFitDataModel(gate)) return;
     // 先记账再适配：fitView 是异步（rAF）结算的，重复触发不能排队。
     fitted.current = { identity, request };
-    void flow.fitView(DATA_MODEL_FIT_OPTIONS);
-  }, [containerReady, flow, identity, nodeCount, nodesInitialized, request, storeNodeCount]);
+    void flow.fitView(fitPadding === undefined
+      ? DATA_MODEL_FIT_OPTIONS
+      : { ...DATA_MODEL_FIT_OPTIONS, padding: fitPadding });
+  }, [containerReady, fitPadding, flow, identity, nodeCount, nodesInitialized, request, storeNodeCount]);
 
   return null;
 }

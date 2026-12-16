@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::graph::{EdgeScope, Graph, Relation};
+use crate::graph::{Confidence, EdgeScope, Graph, Relation};
 use crate::query::PathEdge;
 
 use super::super::arch::dependency_links;
@@ -250,7 +250,12 @@ fn discover_state(
         .iter()
         .map(|file| data.files[*file].clone())
         .collect::<Vec<_>>();
-    let (file_edges, edges_truncated) = build_file_edges(graph, &selected_paths);
+    let (file_edges, edges_truncated) = build_file_edges(
+        graph,
+        &selected_paths,
+        options.include_tests,
+        options.exact_only,
+    );
     DomainEngineState {
         data,
         anchors,
@@ -347,14 +352,16 @@ fn project_state(
     }
     let metrics = alignment_metrics(&files);
     let reflexion = spec.map(|spec| reflexion_view(graph, spec, &ReflexionOptions::default()));
-    let file_edges = &state.file_edges;
-    let edges = build_domain_edges(file_edges, &files, reflexion.as_ref());
+    // 文件边的边界越界标记依赖角色与归属（增量改派也会改变角色），因此在投影层现算。
+    let mut file_edges = state.file_edges.clone();
+    annotate_boundary_violations(&mut file_edges, &files);
+    let edges = build_domain_edges(&file_edges, &files, reflexion.as_ref());
     let (mut domains, dock) = build_domain_groups(
         &files,
         &domain_ids,
         &domain_labels,
         &domain_kinds,
-        file_edges,
+        &file_edges,
     );
     // 自动锚点若全部落在其它域的 P0 锁内，不应留下零文件“空壳域”；显式声明的空域仍保留。
     domains.retain(|domain| {
@@ -362,11 +369,25 @@ fn project_state(
     });
     let (audit_queue, audit_truncated) =
         build_audit_queue(graph, data, &files, options.audit_limit);
+    // 单文件展开数据：随治理投影同步下发，前端点 + / − 不再发第二请求。
+    // 按业务域分组传入：跨文件符号只认同域文件之间的连线，避免把跨域库调用误算成 L2 内部连线。
+    let domain_files: Vec<Vec<String>> = domains
+        .iter()
+        .map(|domain| domain.files.iter().map(|file| file.file.clone()).collect())
+        .collect();
+    let (file_symbols, symbol_edges) = crate::view::domain::build_domain_file_symbols(
+        graph,
+        &domain_files,
+        options.include_tests,
+        options.exact_only,
+    );
     DomainGovernanceView {
         domains,
         dock,
         edges,
-        file_edges: state.file_edges.clone(),
+        file_edges,
+        file_symbols,
+        symbol_edges,
         audit_queue,
         metrics,
         reflexion,
@@ -895,14 +916,32 @@ fn channel_conflict(data: &AffinityData, assignments: &[CandidateAssignment], fi
     winners.len() >= 2
 }
 
-fn build_file_edges(graph: &Graph, selected: &[String]) -> (Vec<DomainFileEdge>, bool) {
+#[derive(Default)]
+struct FileEdgeAccumulator {
+    ref_count: usize,
+    samples: Vec<PathEdge>,
+    relations: BTreeMap<String, usize>,
+    inferred_ref_count: usize,
+    test_ref_count: usize,
+}
+
+fn build_file_edges(
+    graph: &Graph,
+    selected: &[String],
+    include_tests: bool,
+    exact_only: bool,
+) -> (Vec<DomainFileEdge>, bool) {
     let selected = selected.iter().map(String::as_str).collect::<BTreeSet<_>>();
     let filters = FilterOptions {
-        hide_tests: false,
+        // 与 `DomainEngineOptions.include_tests` 严格同口径：隐藏测试时不仅裁剪测试文件，
+        // 也过滤生产文件内 `EdgeScope::Test`（如 `#[cfg(test)]`）的引用，保证 `file_edges`
+        // 与同 filters 的 contributing 证据树总数/文件对一致。
+        hide_tests: !include_tests,
         include_type_only: true,
+        extracted_only: exact_only,
         ..FilterOptions::default()
     };
-    let mut aggregated = BTreeMap::<(String, String), (usize, Vec<PathEdge>)>::new();
+    let mut aggregated = BTreeMap::<(String, String), FileEdgeAccumulator>::new();
     for link in dependency_links(graph, &filters) {
         if !selected.contains(link.src_file.as_str())
             || !selected.contains(link.dst_file.as_str())
@@ -910,19 +949,33 @@ fn build_file_edges(graph: &Graph, selected: &[String]) -> (Vec<DomainFileEdge>,
         {
             continue;
         }
+        let edge = graph.edges().get(link.edge_id as usize);
         let entry = aggregated
             .entry((link.src_file, link.dst_file))
             .or_default();
-        entry.0 += 1;
-        if entry.1.len() < 10 {
-            entry.1.push(link.evidence);
+        entry.ref_count += 1;
+        if entry.samples.len() < 10 {
+            entry.samples.push(link.evidence.clone());
+        }
+        *entry
+            .relations
+            .entry(link.evidence.relation.as_str().to_string())
+            .or_default() += 1;
+        if let Some(edge) = edge {
+            if edge.confidence == Confidence::Inferred {
+                entry.inferred_ref_count += 1;
+            }
+            if matches!(edge.scope, EdgeScope::Test | EdgeScope::BuildDev) {
+                entry.test_ref_count += 1;
+            }
         }
     }
     let truncated = aggregated.len() > MAX_FILE_EDGES;
     let edges = aggregated
         .into_iter()
         .take(MAX_FILE_EDGES)
-        .map(|((src, dst), (ref_count, mut samples))| {
+        .map(|((src, dst), accumulator)| {
+            let mut samples = accumulator.samples;
             samples.sort_by(|left, right| {
                 left.file
                     .cmp(&right.file)
@@ -932,12 +985,69 @@ fn build_file_edges(graph: &Graph, selected: &[String]) -> (Vec<DomainFileEdge>,
             DomainFileEdge {
                 src,
                 dst,
-                ref_count,
+                ref_count: accumulator.ref_count,
                 sample_callsites: samples,
+                relations: accumulator.relations,
+                boundary_violation: false,
+                inferred_ref_count: accumulator.inferred_ref_count,
+                test_ref_count: accumulator.test_ref_count,
             }
         })
         .collect();
     (edges, truncated)
+}
+
+/// 同一业务域内按四角色列序标注越界文件边。
+///
+/// 角色列序沿用 [`role_rank`]：`Entrypoint(0) → ExportedApi(1) → Internal(2) → DataAccess(3)`。
+/// 同列或向相邻右列（`dst == src + 1`）是正常依赖；逆向（`dst < src`）或跨两级及以上
+/// （`dst > src + 1`，如 `Entrypoint → DataAccess`）记为越界。仅同一业务域两端参与计算，
+/// Dock 与跨域边不标。
+fn annotate_boundary_violations(file_edges: &mut [DomainFileEdge], files: &[DomainFile]) {
+    let index = files
+        .iter()
+        .map(|file| {
+            (
+                file.file.as_str(),
+                (file.domain_id.as_str(), file.boundary_role),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for edge in file_edges {
+        let Some((src_domain, src_role)) = index.get(edge.src.as_str()).copied() else {
+            continue;
+        };
+        let Some((dst_domain, dst_role)) = index.get(edge.dst.as_str()).copied() else {
+            continue;
+        };
+        if src_domain != dst_domain || is_dock_domain_id(src_domain) {
+            continue;
+        }
+        let src_rank = role_rank(src_role);
+        let dst_rank = role_rank(dst_role);
+        edge.boundary_violation = dst_rank < src_rank || dst_rank > src_rank + 1;
+    }
+}
+
+fn is_dock_domain_id(id: &str) -> bool {
+    [
+        DomainDockId::SharedKernel,
+        DomainDockId::SharedContract,
+        DomainDockId::Infra,
+        DomainDockId::Unassigned,
+    ]
+    .into_iter()
+    .any(|dock| dock.as_str() == id)
+}
+
+#[derive(Default)]
+struct DomainEdgeAccumulator {
+    ref_count: usize,
+    file_pairs: BTreeSet<(String, String)>,
+    relation_counts: BTreeMap<String, usize>,
+    inferred_ref_count: usize,
+    test_ref_count: usize,
+    samples: Vec<PathEdge>,
 }
 
 fn build_domain_edges(
@@ -949,7 +1059,7 @@ fn build_domain_edges(
         .iter()
         .map(|file| (file.file.as_str(), file.domain_id.as_str()))
         .collect::<BTreeMap<_, _>>();
-    let mut aggregated = BTreeMap::<(String, String), (usize, Vec<PathEdge>)>::new();
+    let mut aggregated = BTreeMap::<(String, String), DomainEdgeAccumulator>::new();
     for edge in file_edges {
         let (Some(src), Some(dst)) = (
             domains.get(edge.src.as_str()),
@@ -963,16 +1073,24 @@ fn build_domain_edges(
         let entry = aggregated
             .entry(((*src).to_string(), (*dst).to_string()))
             .or_default();
-        entry.0 += edge.ref_count;
+        entry.ref_count += edge.ref_count;
+        entry
+            .file_pairs
+            .insert((edge.src.clone(), edge.dst.clone()));
+        for (relation, count) in &edge.relations {
+            *entry.relation_counts.entry(relation.clone()).or_default() += *count;
+        }
+        entry.inferred_ref_count += edge.inferred_ref_count;
+        entry.test_ref_count += edge.test_ref_count;
         for sample in &edge.sample_callsites {
-            if entry.1.len() < 10 {
-                entry.1.push(sample.clone());
+            if entry.samples.len() < 10 {
+                entry.samples.push(sample.clone());
             }
         }
     }
     aggregated
         .into_iter()
-        .map(|((src, dst), (ref_count, samples))| {
+        .map(|((src, dst), accumulator)| {
             let rule = reflexion.and_then(|view| {
                 view.edges
                     .iter()
@@ -984,8 +1102,12 @@ fn build_domain_edges(
                 state: rule
                     .map(|edge| edge.state)
                     .unwrap_or(ReflexionState::Unmapped),
-                ref_count,
-                sample_callsites: samples,
+                ref_count: accumulator.ref_count,
+                unique_file_pairs: accumulator.file_pairs.len(),
+                relation_counts: accumulator.relation_counts,
+                inferred_ref_count: accumulator.inferred_ref_count,
+                test_ref_count: accumulator.test_ref_count,
+                sample_callsites: accumulator.samples,
                 reason: rule.and_then(|edge| edge.reason.clone()),
             }
         })
@@ -1337,6 +1459,10 @@ mod tests {
             dst: dst.to_string(),
             ref_count,
             sample_callsites: Vec::new(),
+            relations: BTreeMap::new(),
+            boundary_violation: false,
+            inferred_ref_count: 0,
+            test_ref_count: 0,
         }
     }
 
@@ -1787,5 +1913,292 @@ mod tests {
             .find(|signal| signal.kind == DomainSignalKind::P0)
             .expect("P0 信号");
         assert_eq!(p0.evidence, vec!["locked/pinned → orders"]);
+    }
+
+    #[test]
+    fn file_edges_track_relations_inferred_test_counts_and_exact_only() {
+        let mut graph = Graph::new();
+        files_and_symbols(&mut graph, &["order/a.rs", "order/b.rs"]);
+        graph.add_edge(call("order/a.rs", "order/b.rs"));
+        graph.add_edge(Edge {
+            confidence: Confidence::Inferred,
+            provenance: Provenance::HeuristicAst,
+            ..call("order/a.rs", "order/b.rs")
+        });
+        graph.add_edge(test_call("order/a.rs", "order/b.rs"));
+        let selected = vec!["order/a.rs".to_string(), "order/b.rs".to_string()];
+        let (all, truncated) = build_file_edges(&graph, &selected, true, false);
+        assert!(!truncated);
+        assert_eq!(all.len(), 1);
+        let edge = &all[0];
+        assert_eq!(edge.ref_count, 3);
+        assert_eq!(edge.relations.get("calls"), Some(&3));
+        assert_eq!(edge.inferred_ref_count, 1);
+        assert_eq!(edge.test_ref_count, 1);
+        assert!(!edge.boundary_violation, "归属投影前默认不标越界");
+
+        // include_tests=false ⇔ hide_tests=true：Test 作用域引用不再进入 file_edges。
+        let (prod, _) = build_file_edges(&graph, &selected, false, false);
+        assert_eq!(prod.len(), 1);
+        let edge = &prod[0];
+        assert_eq!(edge.ref_count, 2, "hide_tests 必须过滤 Test 作用域边");
+        assert_eq!(edge.relations, BTreeMap::from([("calls".to_string(), 2)]));
+        assert_eq!(edge.inferred_ref_count, 1);
+        assert_eq!(edge.test_ref_count, 0, "测试边被过滤后计数自然为 0");
+
+        let (exact, _) = build_file_edges(&graph, &selected, true, true);
+        assert_eq!(exact.len(), 1);
+        let edge = &exact[0];
+        assert_eq!(edge.ref_count, 2, "exact_only 必须过滤 Inferred 启发式边");
+        assert_eq!(edge.relations, BTreeMap::from([("calls".to_string(), 2)]));
+        assert_eq!(edge.inferred_ref_count, 0);
+        assert_eq!(edge.test_ref_count, 1, "Test 作用域的 AST 抽取边仍保留");
+
+        let (exact_prod, _) = build_file_edges(&graph, &selected, false, true);
+        let edge = &exact_prod[0];
+        assert_eq!(edge.ref_count, 1);
+        assert_eq!(edge.relations, BTreeMap::from([("calls".to_string(), 1)]));
+        assert_eq!(edge.inferred_ref_count, 0);
+        assert_eq!(edge.test_ref_count, 0);
+    }
+
+    fn closed_domain(id: &str, globs: &[&str], exported: &[&str]) -> crate::view::ArchDomain {
+        crate::view::ArchDomain {
+            id: id.to_string(),
+            label: id.to_string(),
+            kind: ArchDomainKind::Closed,
+            locked: true,
+            include_globs: globs.iter().map(|glob| (*glob).to_string()).collect(),
+            exported_api_globs: exported.iter().map(|glob| (*glob).to_string()).collect(),
+            ..crate::view::ArchDomain::default()
+        }
+    }
+
+    fn role_fixture_graph() -> Graph {
+        let mut graph = Graph::new();
+        files_and_symbols(
+            &mut graph,
+            &[
+                "order/main.rs",
+                "order/api/public.rs",
+                "order/internal/svc.rs",
+                "order/internal/other.rs",
+                "order/repo.rs",
+            ],
+        );
+        // 入口函数 `main` → Entrypoint。
+        graph.add_node(Node {
+            id: "order/main.rs::main".into(),
+            label: "main".into(),
+            kind: crate::graph::NodeKind::Function,
+            file: "order/main.rs".into(),
+            line: 1,
+            end_line: 2,
+            signature: None,
+            language: Some("rust".into()),
+        });
+        // 表读写出边 → DataAccess（目标节点不在图里也不影响角色判定）。
+        graph.add_edge(Edge {
+            src: "order/repo.rs::run".into(),
+            dst: "table:orders".into(),
+            relation: Relation::ReadsTable,
+            confidence: Confidence::Extracted,
+            file: Some("order/repo.rs".into()),
+            line: 3,
+            scope: EdgeScope::Production,
+            provenance: Provenance::StaticNormalized,
+        });
+        // 正常逐层右移。
+        graph.add_edge(call("order/main.rs", "order/api/public.rs"));
+        graph.add_edge(call("order/api/public.rs", "order/internal/svc.rs"));
+        graph.add_edge(call("order/internal/other.rs", "order/repo.rs"));
+        // 同角色互调。
+        graph.add_edge(call("order/internal/svc.rs", "order/internal/other.rs"));
+        // 跳级与逆向：Entrypoint → DataAccess、ExportedApi → DataAccess、Internal → Entrypoint。
+        graph.add_edge(call("order/main.rs", "order/repo.rs"));
+        graph.add_edge(Edge {
+            confidence: Confidence::Inferred,
+            provenance: Provenance::HeuristicAst,
+            ..call("order/main.rs", "order/repo.rs")
+        });
+        graph.add_edge(test_call("order/main.rs", "order/repo.rs"));
+        graph.add_edge(call("order/api/public.rs", "order/repo.rs"));
+        graph.add_edge(call("order/internal/svc.rs", "order/main.rs"));
+        graph
+    }
+
+    #[test]
+    fn file_edges_flag_boundary_violations_by_role_rank() {
+        let graph = role_fixture_graph();
+        let spec = ArchSpec {
+            domains: vec![closed_domain("order", &["order/**"], &["order/api/**"])],
+            ..ArchSpec::default()
+        };
+        let output =
+            compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default());
+        let view = output.view;
+        let role = |path: &str| {
+            view.domains
+                .iter()
+                .flat_map(|domain| domain.files.iter())
+                .find(|file| file.file == path)
+                .unwrap_or_else(|| panic!("missing file {path}"))
+                .boundary_role
+        };
+        assert_eq!(role("order/main.rs"), DomainBoundaryRole::Entrypoint);
+        assert_eq!(role("order/api/public.rs"), DomainBoundaryRole::ExportedApi);
+        assert_eq!(role("order/internal/svc.rs"), DomainBoundaryRole::Internal);
+        assert_eq!(
+            role("order/internal/other.rs"),
+            DomainBoundaryRole::Internal
+        );
+        assert_eq!(role("order/repo.rs"), DomainBoundaryRole::DataAccess);
+
+        let edge = |src: &str, dst: &str| {
+            view.file_edges
+                .iter()
+                .find(|edge| edge.src == src && edge.dst == dst)
+                .unwrap_or_else(|| panic!("missing file edge {src} -> {dst}"))
+        };
+        // 相邻右移与同角色都是正常依赖。
+        assert!(!edge("order/main.rs", "order/api/public.rs").boundary_violation);
+        assert!(!edge("order/api/public.rs", "order/internal/svc.rs").boundary_violation);
+        assert!(!edge("order/internal/other.rs", "order/repo.rs").boundary_violation);
+        assert!(!edge("order/internal/svc.rs", "order/internal/other.rs").boundary_violation);
+        // 跨两级及以上与任何逆向都算越界。
+        let jump = edge("order/main.rs", "order/repo.rs");
+        assert!(
+            jump.boundary_violation,
+            "Entrypoint → DataAccess 必须标越界"
+        );
+        assert_eq!(jump.ref_count, 3);
+        assert_eq!(jump.relations.get("calls"), Some(&3));
+        assert_eq!(jump.inferred_ref_count, 1);
+        assert_eq!(jump.test_ref_count, 1);
+        assert!(edge("order/api/public.rs", "order/repo.rs").boundary_violation);
+        assert!(edge("order/internal/svc.rs", "order/main.rs").boundary_violation);
+
+        let exact = compute_domains_with_spec(
+            &graph,
+            Some(&spec),
+            &DomainEngineOptions {
+                exact_only: true,
+                ..DomainEngineOptions::default()
+            },
+        );
+        let jump = exact
+            .view
+            .file_edges
+            .iter()
+            .find(|edge| edge.src == "order/main.rs" && edge.dst == "order/repo.rs")
+            .expect("exact edge");
+        assert!(jump.boundary_violation);
+        assert_eq!(jump.ref_count, 2);
+        assert_eq!(jump.inferred_ref_count, 0);
+        assert_eq!(jump.relations.get("calls"), Some(&2));
+        assert_eq!(jump.test_ref_count, 1);
+
+        // include_tests=false：同一图上 Test 作用域边不再进入 file_edges。
+        let no_tests = compute_domains_with_spec(
+            &graph,
+            Some(&spec),
+            &DomainEngineOptions {
+                include_tests: false,
+                ..DomainEngineOptions::default()
+            },
+        );
+        let jump = no_tests
+            .view
+            .file_edges
+            .iter()
+            .find(|edge| edge.src == "order/main.rs" && edge.dst == "order/repo.rs")
+            .expect("no-tests edge");
+        assert!(jump.boundary_violation);
+        assert_eq!(jump.ref_count, 2);
+        assert_eq!(jump.relations.get("calls"), Some(&2));
+        assert_eq!(jump.inferred_ref_count, 1);
+        assert_eq!(jump.test_ref_count, 0);
+    }
+
+    #[test]
+    fn domain_edges_aggregate_file_pairs_relations_and_counts() {
+        let mut graph = Graph::new();
+        files_and_symbols(
+            &mut graph,
+            &[
+                "order/main.rs",
+                "order/internal/svc.rs",
+                "billing/service.rs",
+            ],
+        );
+        graph.add_edge(call("order/main.rs", "billing/service.rs"));
+        graph.add_edge(Edge {
+            confidence: Confidence::Inferred,
+            provenance: Provenance::HeuristicAst,
+            ..call("order/main.rs", "billing/service.rs")
+        });
+        graph.add_edge(test_call("order/main.rs", "billing/service.rs"));
+        graph.add_edge(call("order/internal/svc.rs", "billing/service.rs"));
+        graph.add_edge(Edge {
+            relation: Relation::Imports,
+            ..call("order/internal/svc.rs", "billing/service.rs")
+        });
+        let spec = ArchSpec {
+            domains: vec![
+                closed_domain("order", &["order/**"], &[]),
+                closed_domain("billing", &["billing/**"], &[]),
+            ],
+            ..ArchSpec::default()
+        };
+        let output =
+            compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default());
+        let edge = output
+            .view
+            .edges
+            .iter()
+            .find(|edge| edge.src == "order" && edge.dst == "billing")
+            .expect("order → billing 域间边");
+        assert_eq!(edge.ref_count, 5);
+        assert_eq!(edge.unique_file_pairs, 2);
+        assert_eq!(edge.relation_counts.get("calls"), Some(&4));
+        assert_eq!(edge.relation_counts.get("imports"), Some(&1));
+        assert_eq!(edge.inferred_ref_count, 1);
+        assert_eq!(edge.test_ref_count, 1);
+        assert!(edge.sample_callsites.len() <= 10);
+
+        // 同一 spec/graph：include_tests=false 时 Test 作用域边不计入 file_edges/域间边 ref_count。
+        let hidden = compute_domains_with_spec(
+            &graph,
+            Some(&spec),
+            &DomainEngineOptions {
+                include_tests: false,
+                ..DomainEngineOptions::default()
+            },
+        );
+        let edge = hidden
+            .view
+            .edges
+            .iter()
+            .find(|edge| edge.src == "order" && edge.dst == "billing")
+            .expect("order → billing 域间边");
+        assert_eq!(edge.ref_count, 4);
+        assert_eq!(edge.unique_file_pairs, 2);
+        assert_eq!(edge.relation_counts.get("calls"), Some(&3));
+        assert_eq!(edge.relation_counts.get("imports"), Some(&1));
+        assert_eq!(edge.inferred_ref_count, 1);
+        assert_eq!(edge.test_ref_count, 0);
+        let hidden_file = hidden
+            .view
+            .file_edges
+            .iter()
+            .find(|edge| edge.src == "order/main.rs" && edge.dst == "billing/service.rs")
+            .expect("order/main.rs → billing/service.rs 文件边");
+        assert_eq!(hidden_file.ref_count, 2);
+        assert_eq!(
+            hidden_file.relations,
+            BTreeMap::from([("calls".to_string(), 2)])
+        );
+        assert_eq!(hidden_file.inferred_ref_count, 1);
+        assert_eq!(hidden_file.test_ref_count, 0);
     }
 }

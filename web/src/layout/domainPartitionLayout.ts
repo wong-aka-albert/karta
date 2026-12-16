@@ -21,11 +21,14 @@ import type { ElkNode } from "elkjs/lib/elk-api";
 import type {
   DomainBoundaryRole,
   DomainDockGroup,
+  DomainEdge,
   DomainFile,
   DomainFileEdge,
+  DomainFileSymbol,
   DomainGovernanceDomain,
   DomainGovernanceEdge,
   DomainGovernanceView,
+  DomainTypeNode,
 } from "../api/types";
 
 /** 物理分区列：ELK `elk.partitioning.partition` 的取值。 */
@@ -105,6 +108,54 @@ export const DOMAIN_OVERVIEW_LAYOUT_OPTIONS: Record<string, string> = {
 
 /** 文件卡片尺寸：角色角标 + 标题 + 置信度条 + 来源徽章三行足够，不预留列表高度。 */
 export const DOMAIN_FILE_NODE_SIZE = { width: 212, height: 78 } as const;
+/** 空展开容器（没有任何可见类型/符号）的最小尺寸；有子节点时容器宽高由 ELK 复合布局自适应。 */
+export const DOMAIN_EXPANDED_FILE_WIDTH = 224;
+export const DOMAIN_EXPANDED_FILE_EMPTY_HEIGHT = 112;
+/** 展开容器内子卡片尺寸：类型行（kind+角色 / 名称+指标）与入口/跨文件符号行。 */
+export const DOMAIN_TYPE_ROW_SIZE = { width: 200, height: 50 } as const;
+export const DOMAIN_ENTRY_ROW_SIZE = { width: 200, height: 28 } as const;
+/** ELK 复合容器内边距：顶部给头部（角色/路径/指标）预留 68px，左右各 12px。 */
+export const DOMAIN_EXPANDED_PADDING = { top: 68, left: 12, right: 12, bottom: 12 } as const;
+/** 容器底部「其余 N 个内部符号」摘要行预留高度（加在 ELK bottom padding 上，避免压住最后一行）。 */
+export const DOMAIN_EXPANDED_FOOTER_HEIGHT = 30;
+/** 展开文件内部 layered 子图：节点排布与同文件调用/引用边全部交给 ELK 复合布局。 */
+export const DOMAIN_EXPANDED_LAYOUT_OPTIONS: Record<string, string> = {
+  "elk.algorithm": "layered",
+  "elk.direction": "DOWN",
+  "elk.edgeRouting": "ORTHOGONAL",
+  "elk.spacing.nodeNode": "14",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "26",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "14",
+  "elk.spacing.edgeNode": "14",
+  "elk.spacing.edgeEdge": "10",
+  "elk.layered.mergeEdges": "false",
+  "elk.separateConnectedComponents": "false",
+};
+
+const SYMBOL_EDGE_RANK_LABELS: Record<DomainEdge["kind"], string> = {
+  has_field: "字段",
+  implements: "实现",
+  inherits: "继承",
+  references: "引用",
+  calls: "调用",
+};
+
+/** 展开容器内符号级边的展示文案（同时喂给 ELK 作为标签占位，与实际 React Flow 标签一致）。 */
+export function domainSymbolEdgeLabel(kind: DomainEdge["kind"], count: number): string {
+  return `${SYMBOL_EDGE_RANK_LABELS[kind]} ×${count}`;
+}
+
+/**
+ * 标签占位尺寸：ELK 会按它给标签预留空间并绕开子节点，避免 `字段 ×N` 压住卡片文字。
+ * 按 9px 等宽字体（中文按双宽）+ 左右 6px 内边距 + 边框估算，取整并留 1px 余量。
+ */
+export function domainSymbolEdgeLabelSize(text: string): { width: number; height: number } {
+  let width = 0;
+  for (const char of text) {
+    width += (char.codePointAt(0) ?? 0) > 0x2e80 ? 10 : 5.6;
+  }
+  return { width: Math.ceil(width + 14), height: 18 };
+}
 /** 全景域卡片尺寸。 */
 export const DOMAIN_CARD_SIZE = { width: 248, height: 104 } as const;
 /** Dock 卡片：标题 + 计数 + 角色分布条。 */
@@ -167,6 +218,59 @@ export interface DomainPartitionInput {
   links?: readonly DomainFileEdge[] | undefined;
   /** 共享底座分组；由 [`placeDock`] 在布局结果下方排开，不进入 ELK 分区。 */
   dock?: readonly DomainDockGroup[] | undefined;
+  /** 已展开文件：文件卡片原地变 ELK 复合父容器，内部类型/关键符号子图由 ELK 自动布局。 */
+  expansions?: readonly DomainFileExpansion[] | undefined;
+  /** 两端都已展开的符号级边（同文件边进文件复合容器，跨文件边进域容器由 ELK 跨层级路由）。 */
+  symbolLinks?: readonly DomainExpansionLink[] | undefined;
+  /** 四角色分区方向：LR（RIGHT，默认）或 TB（DOWN），由左下角控制岛统一切换。 */
+  direction?: "DOWN" | "RIGHT" | undefined;
+}
+
+/** 一个已展开文件的数据切片：只含该文件的类型与入口/跨文件函数。 */
+export interface DomainFileExpansion {
+  file: string;
+  types: readonly DomainTypeNode[];
+  symbols: readonly DomainFileSymbol[];
+  /** 后端返回的类型总数与关键符号总数；与列出条数不等时说明触发了预算截断。 */
+  typeTotal?: number;
+  typesTruncated?: boolean;
+  symbolTotal?: number;
+  symbolsTruncated?: boolean;
+  /** 默认折叠、不画成卡片的其余内部符号数（容器底部一行摘要）。 */
+  hiddenSymbolCount?: number;
+}
+
+/** 文件展开后的符号级边：同文件进复合容器，跨文件进域容器由 ELK 跨层级路由。 */
+export interface DomainExpansionLink extends DomainEdge {
+  id: string;
+  srcFile: string;
+  dstFile: string;
+  internal: boolean;
+}
+
+/** 从展开投影中筛出两端都在已展开文件可见子节点集合内的边；缺端点不猜不补。 */
+export function expansionLinks(
+  expansions: readonly DomainFileExpansion[],
+  edges: readonly DomainEdge[] | undefined,
+): DomainExpansionLink[] {
+  if (!edges || edges.length === 0 || expansions.length === 0) return [];
+  const fileOf = new Map<string, string>();
+  for (const expansion of expansions) {
+    for (const type of expansion.types) fileOf.set(type.id, expansion.file);
+    for (const symbol of expansion.symbols) fileOf.set(symbol.id, expansion.file);
+  }
+  return edges.flatMap((edge) => {
+    const srcFile = fileOf.get(edge.src);
+    const dstFile = fileOf.get(edge.dst);
+    if (!srcFile || !dstFile) return [];
+    return [{
+      ...edge,
+      id: `se${edge.src}->${edge.dst}:${edge.kind}`,
+      srcFile,
+      dstFile,
+      internal: srcFile === dstFile,
+    }];
+  });
 }
 
 /**
@@ -195,6 +299,90 @@ export function partitionLinks(
  */
 export function domainPartitionGraph(input: DomainPartitionInput): ElkNode {
   const files = input.domain.files;
+  const direction = input.direction ?? "RIGHT";
+  const expansions = new Map((input.expansions ?? []).map((expansion) => [expansion.file, expansion] as const));
+  const symbolLinks = input.symbolLinks ?? [];
+  const children = files.map((file): ElkNode => {
+    const id = fileNodeId(file.file);
+    const partition = String(PARTITION_OF_ROLE[file.boundary_role]);
+    const expansion = expansions.get(file.file);
+    if (!expansion) {
+      return {
+        id,
+        width: DOMAIN_FILE_NODE_SIZE.width,
+        height: DOMAIN_FILE_NODE_SIZE.height,
+        layoutOptions: { "elk.partitioning.partition": partition },
+      };
+    }
+    // 展开文件是真正的 ELK 复合父容器：类型/函数子卡片和同文件符号边一起交给 ELK。
+    // 不预设固定宽高，由 ELK 根据子图分层结果与 padding 自适应撑开。
+    const childNodes: ElkNode[] = [
+      ...expansion.types.map((type): ElkNode => ({
+        id: type.id,
+        width: DOMAIN_TYPE_ROW_SIZE.width,
+        height: DOMAIN_TYPE_ROW_SIZE.height,
+      })),
+      ...expansion.symbols.map((symbol): ElkNode => ({
+        id: symbol.id,
+        width: DOMAIN_ENTRY_ROW_SIZE.width,
+        height: DOMAIN_ENTRY_ROW_SIZE.height,
+      })),
+    ];
+    const hiddenCount = expansion.hiddenSymbolCount ?? 0;
+    const bottom = DOMAIN_EXPANDED_PADDING.bottom + (hiddenCount > 0 ? DOMAIN_EXPANDED_FOOTER_HEIGHT : 0);
+    if (childNodes.length === 0) {
+      return {
+        id,
+        width: DOMAIN_EXPANDED_FILE_WIDTH,
+        height: DOMAIN_EXPANDED_FILE_EMPTY_HEIGHT + (hiddenCount > 0 ? DOMAIN_EXPANDED_FOOTER_HEIGHT : 0),
+        layoutOptions: { "elk.partitioning.partition": partition },
+      };
+    }
+    const internalEdges = symbolLinks
+      .filter((link) => link.internal && link.srcFile === file.file)
+      .map((link) => {
+        const text = domainSymbolEdgeLabel(link.kind, link.count);
+        const size = domainSymbolEdgeLabelSize(text);
+        return {
+          id: link.id,
+          sources: [link.src],
+          targets: [link.dst],
+          labels: [{ id: `${link.id}::label`, text, ...size }],
+        };
+      });
+    return {
+      id,
+      layoutOptions: {
+        ...DOMAIN_EXPANDED_LAYOUT_OPTIONS,
+        "elk.partitioning.partition": partition,
+        "elk.padding": `[top=${DOMAIN_EXPANDED_PADDING.top},left=${DOMAIN_EXPANDED_PADDING.left},bottom=${bottom},right=${DOMAIN_EXPANDED_PADDING.right}]`,
+      },
+      children: childNodes,
+      edges: internalEdges,
+    };
+  });
+  const edges = [
+    ...partitionLinks(files, input.links).map((link) => ({
+      id: link.id,
+      sources: [fileNodeId(link.src)],
+      targets: [fileNodeId(link.dst)],
+    })),
+    // 跨文件符号边连接到各展开文件内部的子节点：ELK INCLUDE_CHILDREN 负责跨层级路由。
+    // 同样带标签占位，ELK 会把标签放在不压住节点文字的通道上。
+    ...symbolLinks
+      .filter((link) => !link.internal)
+      .map((link) => {
+        const text = domainSymbolEdgeLabel(link.kind, link.count);
+        const size = domainSymbolEdgeLabelSize(text);
+        return {
+          id: link.id,
+          sources: [link.src],
+          targets: [link.dst],
+          labels: [{ id: `${link.id}::label`, text, ...size }],
+        };
+      }),
+  ];
+  const hasNested = children.some((child) => (child.children?.length ?? 0) > 0);
   return {
     id: "domain-partition",
     layoutOptions: { "elk.direction": "DOWN" },
@@ -202,22 +390,13 @@ export function domainPartitionGraph(input: DomainPartitionInput): ElkNode {
       {
         id: DOMAIN_CONTAINER_ID,
         layoutOptions: {
-          "elk.direction": "RIGHT",
-          "elk.partitioning.activate": "true",
-          "elk.separateConnectedComponents": "false",
+          ...DOMAIN_PARTITION_LAYOUT_OPTIONS,
+          "elk.direction": direction,
+          ...(hasNested ? { "elk.hierarchyHandling": "INCLUDE_CHILDREN" } : {}),
           "elk.padding": "[top=80,left=18,bottom=18,right=18]",
         },
-        children: files.map((file) => ({
-          id: fileNodeId(file.file),
-          width: DOMAIN_FILE_NODE_SIZE.width,
-          height: DOMAIN_FILE_NODE_SIZE.height,
-          layoutOptions: { "elk.partitioning.partition": String(PARTITION_OF_ROLE[file.boundary_role]) },
-        })),
-        edges: partitionLinks(files, input.links).map((link) => ({
-          id: link.id,
-          sources: [fileNodeId(link.src)],
-          targets: [fileNodeId(link.dst)],
-        })),
+        children,
+        edges,
       },
     ],
   };
@@ -293,6 +472,8 @@ export interface DomainsOverviewInput {
   domains: readonly DomainGovernanceDomain[];
   dock: readonly DomainDockGroup[];
   edges: readonly DomainGovernanceEdge[];
+  /** L1 原地展开的单域：用其四角色容器尺寸替换折叠域卡片，其余域保持折叠。 */
+  expandedDomain?: { id: string; width: number; height: number } | undefined;
 }
 
 /** 全景里真实存在的节点集合（域 + 有文件的 Dock 组）。 */
@@ -312,7 +493,12 @@ export function overviewNodeIds(input: Pick<DomainsOverviewInput, "domains" | "d
 export function domainsOverviewGraph(input: DomainsOverviewInput): ElkNode {
   const known = overviewNodeIds(input);
   const children: NonNullable<ElkNode["children"]> = [
-    ...input.domains.map((domain) => ({ id: domainNodeId(domain.id), ...domainBoxSize(domain) })),
+    ...input.domains.map((domain) => {
+      const size = input.expandedDomain?.id === domain.id
+        ? { width: input.expandedDomain.width, height: input.expandedDomain.height }
+        : domainBoxSize(domain);
+      return { id: domainNodeId(domain.id), ...size };
+    }),
     ...input.dock
       .filter((group) => group.files.length > 0)
       .map((group) => ({ id: dockNodeId(group.id), ...dockCardSize(group) })),

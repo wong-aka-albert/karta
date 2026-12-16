@@ -10,7 +10,7 @@ import {
 } from "@xyflow/react";
 import type { LayoutEdgeRoute, LayoutPoint } from "../layout/types";
 import { DependencyEdgeTooltip } from "./DependencyEdgeTooltip";
-import type { DependencyEdgeTooltipData } from "./dependencyInsight";
+import type { DependencyEdgeTooltipData, TooltipRect } from "./dependencyInsight";
 import {
   arrowHeadPath,
   diamondBack,
@@ -99,11 +99,44 @@ export function dynamicPortOffsets(edgeId: string): { source: number; target: nu
   };
 }
 
+/**
+ * 悬停边自己的屏幕占位：整条折线 + 两端节点。
+ *
+ * Tooltip 不能盖住正在看的边和它的源/目标卡片，否则「悬停看线索」反而把线索挡没了；
+ * 具体避让由 `placeDependencyTooltip` 与画布固定浮件一起求解。
+ */
+export function edgeTooltipObstacles(
+  hoverElement: SVGGElement | null,
+  source: string,
+  target: string,
+): TooltipRect[] {
+  if (typeof document === "undefined") return [];
+  const rects: TooltipRect[] = [];
+  const push = (element: Element | null | undefined) => {
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      rects.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+    }
+  };
+  push(hoverElement);
+  const escape = (value: string) => (
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(value)
+      : value.replace(/["\\]/g, "\\$&")
+  );
+  for (const id of [source, target]) {
+    push(document.querySelector(`.react-flow__node[data-id="${escape(id)}"]`));
+  }
+  return rects;
+}
+
 export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   const { data, style, label, selected } = props;
   const [tooltipAt, setTooltipAt] = useState<{ x: number; y: number } | null>(null);
   const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tooltipPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverGroupRef = useRef<SVGGElement | null>(null);
   useEffect(() => () => {
     if (tooltipTimerRef.current !== null) clearTimeout(tooltipTimerRef.current);
   }, []);
@@ -187,6 +220,7 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   return (
     <>
       <g
+        ref={hoverGroupRef}
         className="elk-edge-hover-target"
         onMouseEnter={tooltipEnter}
         onMouseMove={tooltipMove}
@@ -244,6 +278,7 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
           data={data.tooltip}
           pointerX={tooltipAt.x}
           pointerY={tooltipAt.y}
+          avoid={edgeTooltipObstacles(hoverGroupRef.current, props.source, props.target)}
         />,
         document.body,
       )}
