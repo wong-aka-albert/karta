@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -7,6 +9,8 @@ import {
   type EdgeProps,
 } from "@xyflow/react";
 import type { LayoutEdgeRoute, LayoutPoint } from "../layout/types";
+import { DependencyEdgeTooltip } from "./DependencyEdgeTooltip";
+import type { DependencyEdgeTooltipData } from "./dependencyInsight";
 import {
   arrowHeadPath,
   diamondBack,
@@ -33,7 +37,11 @@ export interface RoutedEdgeData extends Record<string, unknown> {
    * 语义色必须由标签自己携带。
    */
   labelClass?: string;
+  /** 依赖边的悬停提示数据；仅架构聚合依赖边等拥有完整事实的调用方传入。 */
+  tooltip?: DependencyEdgeTooltipData;
 }
+
+const TOOLTIP_DELAY_MS = 120;
 
 function withoutDuplicates(points: LayoutPoint[]): LayoutPoint[] {
   return points.filter((point, index) => index === 0 || point.x !== points[index - 1]!.x || point.y !== points[index - 1]!.y);
@@ -66,8 +74,63 @@ export function roundedOrthogonalPath(input: LayoutPoint[], radius = 8): string 
   return `${path} L ${last.x},${last.y}`;
 }
 
+/**
+ * 拖动节点后旧 ELK 走廊失效，退回动态正交路由时给端点加确定性的端口偏移。
+ *
+ * 只用 ReactFlow 回调坐标做 getSmoothStepPath 会让同一源/目标节点的多条入边
+ * 走成一根完全重合的线；这里用边 ID 的稳定哈希分配扇出槽位，使拖动期间与松手后
+ * 多条边仍可区分，且同一份图永远得到同一组偏移（不依赖渲染顺序或随机数）。
+ */
+export function dynamicPortSlot(edgeId: string, slots = 9): number {
+  let hash = 2166136261;
+  for (let index = 0; index < edgeId.length; index += 1) {
+    hash ^= edgeId.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  const half = (slots - 1) / 2;
+  return ((hash >>> 0) % slots) - half;
+}
+
+export function dynamicPortOffsets(edgeId: string): { source: number; target: number } {
+  const normalize = (value: number) => (value === 0 ? 0 : value);
+  return {
+    source: normalize(dynamicPortSlot(`${edgeId}:source`) * 4),
+    target: normalize(dynamicPortSlot(`${edgeId}:target`) * 4),
+  };
+}
+
 export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   const { data, style, label, selected } = props;
+  const [tooltipAt, setTooltipAt] = useState<{ x: number; y: number } | null>(null);
+  const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tooltipPointerRef = useRef<{ x: number; y: number } | null>(null);
+  useEffect(() => () => {
+    if (tooltipTimerRef.current !== null) clearTimeout(tooltipTimerRef.current);
+  }, []);
+  const tooltipEnter = (event: ReactMouseEvent) => {
+    if (!data?.tooltip) return;
+    const point = { x: event.clientX, y: event.clientY };
+    tooltipPointerRef.current = point;
+    if (tooltipTimerRef.current !== null || tooltipAt !== null) return;
+    tooltipTimerRef.current = setTimeout(() => {
+      tooltipTimerRef.current = null;
+      if (tooltipPointerRef.current) setTooltipAt(tooltipPointerRef.current);
+    }, TOOLTIP_DELAY_MS);
+  };
+  const tooltipMove = (event: ReactMouseEvent) => {
+    if (!data?.tooltip) return;
+    const point = { x: event.clientX, y: event.clientY };
+    tooltipPointerRef.current = point;
+    if (tooltipAt !== null) setTooltipAt(point);
+  };
+  const tooltipLeave = () => {
+    if (tooltipTimerRef.current !== null) {
+      clearTimeout(tooltipTimerRef.current);
+      tooltipTimerRef.current = null;
+    }
+    tooltipPointerRef.current = null;
+    setTooltipAt(null);
+  };
   const curved = data?.curved === true;
   const arrow = data?.arrow ?? "filled";
   const route = !curved && data?.route && !data.dynamic ? data.route : undefined;
@@ -78,8 +141,17 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   if (routedArrow && arrow === "diamond") {
     routedArrow.shaft[routedArrow.shaft.length - 1] = diamondBack(routedArrow.head);
   }
+  const verticalPorts = props.sourcePosition === "left"
+    || props.sourcePosition === "right"
+    || props.targetPosition === "left"
+    || props.targetPosition === "right";
+  const portOffsets = !route && !curved ? dynamicPortOffsets(props.id) : { source: 0, target: 0 };
+  const sourceX = props.sourceX + (verticalPorts ? 0 : portOffsets.source);
+  const sourceY = props.sourceY + (verticalPorts ? portOffsets.source : 0);
+  const targetX = props.targetX + (verticalPorts ? 0 : portOffsets.target);
+  const targetY = props.targetY + (verticalPorts ? portOffsets.target : 0);
   const dynamicArrow = route ? null : makeArrowHead(
-    { x: props.targetX, y: props.targetY },
+    { x: targetX, y: targetY },
     targetDirection(props.targetPosition),
     strokeWidth,
   );
@@ -99,11 +171,11 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
         targetPosition: props.targetPosition,
       })
       : getSmoothStepPath({
-        sourceX: props.sourceX,
-        sourceY: props.sourceY,
+        sourceX,
+        sourceY,
         sourcePosition: props.sourcePosition,
-        targetX: dynamicEnd?.x ?? props.targetX,
-        targetY: dynamicEnd?.y ?? props.targetY,
+        targetX: dynamicEnd?.x ?? targetX,
+        targetY: dynamicEnd?.y ?? targetY,
         targetPosition: props.targetPosition,
         borderRadius: 8,
       });
@@ -114,37 +186,44 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   const showCasing = opacity >= 0.35 && path.length > 0;
   return (
     <>
-      {showCasing && (
-        <path
-          className="elk-edge-casing"
-          d={path}
-          fill="none"
-          stroke="var(--bg-canvas)"
-          strokeWidth={strokeWidth + 6}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          opacity={Math.min(1, opacity + 0.15)}
-          pointerEvents="none"
+      <g
+        className="elk-edge-hover-target"
+        onMouseEnter={tooltipEnter}
+        onMouseMove={tooltipMove}
+        onMouseLeave={tooltipLeave}
+      >
+        {showCasing && (
+          <path
+            className="elk-edge-casing"
+            d={path}
+            fill="none"
+            stroke="var(--bg-canvas)"
+            strokeWidth={strokeWidth + 6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={Math.min(1, opacity + 0.15)}
+            pointerEvents="none"
+          />
+        )}
+        <BaseEdge
+          id={props.id}
+          path={path}
+          interactionWidth={14}
+          style={{ ...style, strokeLinecap: "butt" }}
+          className={`elk-orthogonal-path ${selected ? "selected" : ""}`}
         />
-      )}
-      <BaseEdge
-        id={props.id}
-        path={path}
-        interactionWidth={14}
-        style={{ ...style, strokeLinecap: "butt" }}
-        className={`elk-orthogonal-path ${selected ? "selected" : ""}`}
-      />
-      {head && (
-        <path
-          className={`elk-arrow-head arrow-${arrow}`}
-          d={arrow === "diamond" ? diamondHeadPath(head) : arrowHeadPath(head)}
-          fill={arrow === "hollow" ? "var(--bg-card)" : color}
-          stroke={arrow === "hollow" ? color : "none"}
-          strokeWidth={arrow === "hollow" ? 1.4 : 0}
-          opacity={style?.opacity}
-          pointerEvents="all"
-        />
-      )}
+        {head && (
+          <path
+            className={`elk-arrow-head arrow-${arrow}`}
+            d={arrow === "diamond" ? diamondHeadPath(head) : arrowHeadPath(head)}
+            fill={arrow === "hollow" ? "var(--bg-card)" : color}
+            stroke={arrow === "hollow" ? color : "none"}
+            strokeWidth={arrow === "hollow" ? 1.4 : 0}
+            opacity={style?.opacity}
+            pointerEvents="all"
+          />
+        )}
+      </g>
       {label !== undefined && label !== "" && (
         <EdgeLabelRenderer>
           <div
@@ -154,8 +233,19 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
               transform: `translate(-50%, -50%) translate(${labelPos.x}px,${labelPos.y}px)`,
               pointerEvents: "all",
             }}
+            onMouseEnter={tooltipEnter}
+            onMouseMove={tooltipMove}
+            onMouseLeave={tooltipLeave}
           >{label}</div>
         </EdgeLabelRenderer>
+      )}
+      {tooltipAt && data?.tooltip && typeof document !== "undefined" && createPortal(
+        <DependencyEdgeTooltip
+          data={data.tooltip}
+          pointerX={tooltipAt.x}
+          pointerY={tooltipAt.y}
+        />,
+        document.body,
       )}
     </>
   );

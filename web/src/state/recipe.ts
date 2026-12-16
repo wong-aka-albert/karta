@@ -4,7 +4,6 @@ import type {
   DataViewMode,
   DsmGranularity,
   DsmSequencing,
-  HierarchyTreeMode,
   ReflexionMode,
   Relation,
   TreemapMode,
@@ -20,12 +19,41 @@ import type {
  */
 export type FlowRenderMode = "swimlane" | "sequence" | "decision_tree" | "side_effects";
 
+/** Treemap 投影度量；与 `views/treemapLayout.ts` 的 `TreemapMetric` 保持同一组稳定取值。 */
+export type TreemapMetricKey =
+  | "loc"
+  | "symbol_count"
+  | "cross_coupling"
+  | "unresolved_count"
+  | "isolated_symbol_count"
+  | "revision_count";
+
+/** Treemap 色调；`auto` 随视角解析为物理域色或逻辑置信度。 */
+export type TreemapTintKey =
+  | "auto"
+  | "domain"
+  | "confidence"
+  | "entropy"
+  | "churn"
+  | "leak"
+  | "metric";
+
+/** 物理→逻辑 Alluvial 的流带面积口径。 */
+export type AlignmentWeightKey = "file_count" | "loc";
+
 export const FLOW_RENDER_MODES: readonly FlowRenderMode[] = [
   "swimlane",
   "sequence",
   "decision_tree",
   "side_effects",
 ];
+
+export const FLOW_RENDER_MODE_LABELS: Record<FlowRenderMode, string> = {
+  swimlane: "横泳道",
+  sequence: "时序",
+  decision_tree: "决策树",
+  side_effects: "副作用切片",
+};
 
 export function isFlowRenderMode(value: string | null | undefined): value is FlowRenderMode {
   return value !== null && value !== undefined && (FLOW_RENDER_MODES as readonly string[]).includes(value);
@@ -40,8 +68,6 @@ export interface ViewRecipe {
   expanded: string[];
   /** 架构图目录作用域（null 表示全仓顶层分组）。 */
   archScope: string | null;
-  /** 架构包含树口径：物理包/目录树或逻辑业务域树。 */
-  archTreeMode: HierarchyTreeMode;
   /** 是否内联最多 10 条证据样本；大仓默认 false，靠 evidence_ids 按需下钻。 */
   archInlineSamples: boolean;
   /** DSM 聚合粒度。 */
@@ -132,6 +158,19 @@ export interface ViewRecipe {
   eventsLimit: number;
   /** 事件流独立隐藏测试开关；与 core `EventsOptions` 默认一致为 true。 */
   eventsHideTests: boolean;
+  /** 业务域边界：四态叠加与共享 Dock 是构图投影，收进左栏并随配方持久化。 */
+  domainShowRules: boolean;
+  domainShowDock: boolean;
+  /** 物理→逻辑 Alluvial：面积口径、只看错放与当前流带选择。 */
+  alignmentWeight: AlignmentWeightKey;
+  alignmentOnlyMisplaced: boolean;
+  alignmentSelected: string | null;
+  /** Treemap 投影口径：面积、颜色与 `metric` 色调使用的度量。 */
+  treemapArea: TreemapMetricKey;
+  treemapTint: TreemapTintKey;
+  treemapColorMetric: TreemapMetricKey;
+  /** 路径追踪只沿 calls 边（关闭时包含 references/imports/implements/inherits）。 */
+  pathCallsOnly: boolean;
 }
 
 /** 源码直连关系：导入/调用/引用等，来自 AST 抽取。 */
@@ -182,7 +221,6 @@ export function defaultRecipe(): ViewRecipe {
     to: null,
     expanded: [],
     archScope: null,
-    archTreeMode: "physical",
     archInlineSamples: false,
     dsmGranularity: "group",
     dsmSequencing: "component_partition",
@@ -190,7 +228,7 @@ export function defaultRecipe(): ViewRecipe {
     dsmScope: null,
     dsmLimit: 0,
     filters: {
-      hide_tests: false,
+      hide_tests: true,
       extracted_only: false,
       relations: [...ALL_RELATIONS],
     },
@@ -240,6 +278,15 @@ export function defaultRecipe(): ViewRecipe {
     eventsTopicPrefix: null,
     eventsLimit: 100,
     eventsHideTests: true,
+    domainShowRules: true,
+    domainShowDock: true,
+    alignmentWeight: "file_count",
+    alignmentOnlyMisplaced: false,
+    alignmentSelected: null,
+    treemapArea: "loc",
+    treemapTint: "auto",
+    treemapColorMetric: "cross_coupling",
+    pathCallsOnly: true,
   };
 }
 
@@ -269,12 +316,42 @@ export function normalizeDsmSequencing(value: DsmSequencing): DsmSequencing {
   return value === "aeap_banding" || value === "alap_banding" ? value : "component_partition";
 }
 
+const TREEMAP_METRICS: readonly TreemapMetricKey[] = [
+  "loc",
+  "symbol_count",
+  "cross_coupling",
+  "unresolved_count",
+  "isolated_symbol_count",
+  "revision_count",
+];
+
+const TREEMAP_TINTS: readonly TreemapTintKey[] = [
+  "auto",
+  "domain",
+  "confidence",
+  "entropy",
+  "churn",
+  "leak",
+  "metric",
+];
+
+function normalizeTreemapMetric(value: unknown, fallback: TreemapMetricKey): TreemapMetricKey {
+  return typeof value === "string" && (TREEMAP_METRICS as readonly string[]).includes(value)
+    ? value as TreemapMetricKey
+    : fallback;
+}
+
+function normalizeTreemapTint(value: unknown): TreemapTintKey {
+  return typeof value === "string" && (TREEMAP_TINTS as readonly string[]).includes(value)
+    ? value as TreemapTintKey
+    : "auto";
+}
+
 export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
   return {
     ...recipe,
     expanded: [...new Set(recipe.expanded)].sort(),
     archScope: normalizeScopeToken(recipe.archScope),
-    archTreeMode: recipe.archTreeMode === "logical_domain" ? "logical_domain" : "physical",
     archInlineSamples: recipe.archInlineSamples === true,
     dsmSequencing: normalizeDsmSequencing(recipe.dsmSequencing),
     dsmIndirect: recipe.dsmIndirect === true,
@@ -311,5 +388,14 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     eventsScope: recipe.eventsScope?.trim() || null,
     eventsTopicPrefix: recipe.eventsTopicPrefix?.trim() || null,
     eventsLimit: Math.max(10, Math.min(200, Math.round(recipe.eventsLimit))),
+    domainShowRules: recipe.domainShowRules !== false,
+    domainShowDock: recipe.domainShowDock !== false,
+    alignmentWeight: recipe.alignmentWeight === "loc" ? "loc" : "file_count",
+    alignmentOnlyMisplaced: recipe.alignmentOnlyMisplaced === true,
+    alignmentSelected: recipe.alignmentSelected?.trim() || null,
+    treemapArea: normalizeTreemapMetric(recipe.treemapArea, "loc"),
+    treemapTint: normalizeTreemapTint(recipe.treemapTint),
+    treemapColorMetric: normalizeTreemapMetric(recipe.treemapColorMetric, "cross_coupling"),
+    pathCallsOnly: recipe.pathCallsOnly !== false,
   };
 }

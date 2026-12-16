@@ -22,7 +22,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -43,7 +42,17 @@ import type {
   PathEdge,
 } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import { kindIcon, relationShortLabel, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { CONTRACTS_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextChip,
+  ViewShell,
+} from "../components/ViewShell";
+import { flowFromHandler } from "../state/viewShortcuts";
+import { ContractToFlowAction } from "./viewActions";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
 import {
@@ -73,7 +82,6 @@ import {
   inspectorFromParty,
   pathEdgeFromContractEdge,
 } from "./contractsShared";
-import { ContractsToolbar } from "./ContractsToolbar";
 import { BudgetConfirm } from "./BudgetConfirm";
 import { budgetGate } from "./budgetShared";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
@@ -93,7 +101,7 @@ type BusNode = Node<
   "contractBus"
 >;
 type EndpointNode = Node<
-  { endpoint: ContractEndpointCard; onBlast(id: string): void } & Record<string, unknown>,
+  { endpoint: ContractEndpointCard } & Record<string, unknown>,
   "contractEndpoint"
 >;
 type GraphNode = Node<Record<string, unknown>>;
@@ -162,15 +170,6 @@ function EndpointCard({ data, selected }: NodeProps<EndpointNode>) {
         <span>处理 {endpoint.handler_count}</span>
         <span title={`${endpoint.file}:${endpoint.line}`}>{shortPath(endpoint.file, 24)}:{endpoint.line}</span>
       </div>
-      <button
-        type="button"
-        className="contract-blast nodrag"
-        title="以该端点为目标运行真实 impact 查询（不使用伪造结果）"
-        onClick={(event) => {
-          event.stopPropagation();
-          data.onBlast(endpoint.id);
-        }}
-      >Blast Radius</button>
       <Handle type="source" position={Position.Right} />
     </div>
   );
@@ -254,8 +253,8 @@ interface Props {
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
-  /** 端点一键 Blast Radius：设置真实 impact target。 */
-  onImpact(targetId: string): void;
+  /** 兼容旧调用方；端点卡上的 Blast 按钮已移除，影响面统一从右栏或 ⋯ 更多触发。 */
+  onImpact?(targetId: string): void;
   /** 上报「这个仓库根本没有契约资产」，供左栏收起无效筛选。 */
   onBusinessEmpty(empty: boolean): void;
 }
@@ -266,7 +265,6 @@ export function ContractsView({
   onRecipe,
   onNode,
   onEdge,
-  onImpact,
   onBusinessEmpty,
 }: Props) {
   const spacePan = useSpacePan();
@@ -368,7 +366,7 @@ export function ContractsView({
         parentId: CONTRACT_BUS_ID,
         extent: "parent",
         zIndex: 1,
-        data: { endpoint, onBlast: onImpact },
+        data: { endpoint },
       });
     }
     for (const party of data.parties) {
@@ -391,7 +389,7 @@ export function ContractsView({
       });
     }
     return result;
-  }, [budgetHolds, data, layout.positions, onImpact]);
+  }, [budgetHolds, data, layout.positions]);
 
   const baseEdges = useMemo<ContractFlowEdge[]>(() => {
     if (!data || budgetHolds) return [];
@@ -416,47 +414,84 @@ export function ContractsView({
   );
   const [focusToken, setFocusToken] = useState(0);
 
-  if (query.error) {
-    return <div className="contracts-view"><div className="view-message error">契约图查询失败：{query.error}</div></div>;
-  }
-  if (!data || query.loading) {
-    return <div className="contracts-view"><div className="view-message"><span className="spinner" />正在投影跨端契约…</div></div>;
-  }
-
   const clearHandler = () => {
     setHandlerId(null);
   };
 
   // 「重置布局」同时恢复可读焦点：先还原被拖拽的坐标，再让控制器按身份键重新定位一次。
-  // Controls 的 fit 按钮不走这条链路，随时仍可看全图，两者不会互相改写。
+  // 全图 fit 由共享控制岛触发，与这个语义互不改写。
   const resetLayout = () => {
     interaction.resetLayout();
     setFocusToken((token) => token + 1);
   };
 
   // 当前选中的服务端 Handler：单一事实来源是 handlerId，避免持有过期节点。
-  const handler = data.parties.find(
+  const handler = data?.parties.find(
     (party) => party.side === "server" && party.id === handlerId,
   ) ?? null;
-
-  return (
-    <div className="contracts-view">
-      <ContractsToolbar
-        recipe={recipe}
-        data={data}
-        handler={handler}
-        onRecipe={onRecipe}
-        onResetLayout={resetLayout}
-        canResetLayout={interaction.canReset}
-      />
-      {data.endpoints.length > 0 && (
-        <div className="contracts-legend">
-          <span className="calls">→ {relationShortLabel("calls_endpoint")} · 客户端发起</span>
-          <span className="handled">→ {relationShortLabel("handled_by")} · 路由绑定</span>
-          <span>左=调用方模块 · 中=契约端点 · 右=处理方模块</span>
-          <span className="tabular">活跃 {contractActiveNodeCount(data)} 节点</span>
+  const contextPath = recipe.contractPathPrefix ? (
+    <ViewContextChip
+      label="前缀"
+      value={recipe.contractPathPrefix}
+      clearLabel="清除路径前缀"
+      onClear={() => onRecipe({ ...recipe, contractPathPrefix: null })}
+    />
+  ) : undefined;
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="接口契约健康摘要"
+      summary={`✓ ${data.summary.connected_count} · ⚠ ${data.summary.dangling_client_count} · ○ ${data.summary.orphan_server_count}`}
+      metrics={[
+        { label: "端点总数（过滤后、截断前）", value: data.summary.total_endpoints, hint: "按当前协议/健康态/作用域口径" },
+        { label: "✓ 已连通", value: data.summary.connected_count, tone: "good", hint: "既有调用方也有处理方" },
+        { label: "⚠ 悬空客户端", value: data.summary.dangling_client_count, tone: data.summary.dangling_client_count > 0 ? "warn" : "default", hint: "有调用方但无实现" },
+        { label: "○ 孤立服务端", value: data.summary.orphan_server_count, tone: data.summary.orphan_server_count > 0 ? "warn" : "default", hint: "有处理方但无调用方" },
+        { label: "当前渲染端点", value: data.endpoints.length, hint: data.truncated ? `已截断（上限 ${recipe.contractLimit}）` : "未截断", tone: data.truncated ? "warn" : "default" },
+        { label: "图活跃节点", value: contractActiveNodeCount(data), hint: "容器 + 参与方 + 端点 + 总线" },
+        { label: "契约边", value: data.edges.length, hint: "calls_endpoint / handled_by" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          显示 {data.endpoints.length}/{data.total_count} 端点：端点按协议/路径稳定排序后截断。
         </div>
       )}
+    </MetricsPopover>
+  ) : undefined;
+  const primaryAction = handler && flowFromHandler(recipe, handler) ? (
+    <ContractToFlowAction recipe={recipe} handler={handler} onRecipe={onRecipe} />
+  ) : undefined;
+  const banner = data?.truncated ? (
+    <div className="view-banner warning" role="status">
+      <strong>端点已按预算截断</strong>
+      <span>显示 {data.endpoints.length}/{data.total_count} 端点（上限 {recipe.contractLimit}）；按协议/路径稳定排序后截断。</span>
+    </div>
+  ) : undefined;
+
+  if (query.error) {
+    return (
+      <ViewShell className="contracts-view" ariaLabel="接口契约与跨端通信" {...(contextPath ? { contextPath } : {})}>
+        <div className="view-message error">契约图查询失败：{query.error}</div>
+      </ViewShell>
+    );
+  }
+  if (!data || query.loading) {
+    return (
+      <ViewShell className="contracts-view" ariaLabel="接口契约与跨端通信" {...(contextPath ? { contextPath } : {})}>
+        <div className="view-message"><span className="spinner" />正在投影跨端契约…</div>
+      </ViewShell>
+    );
+  }
+
+  return (
+    <ViewShell
+      className="contracts-view"
+      ariaLabel="接口契约与跨端通信"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="contracts-canvas">
         {gate === "block" ? (
           <div className="view-message error">{assessment?.message}</div>
@@ -524,12 +559,18 @@ export function ContractsView({
             }}
           >
             <Background gap={24} size={1} color="var(--grid-dot)" />
-            <Controls showInteractive={false} />
+            <FlowCanvasControlIsland
+              onReset={resetLayout}
+              canReset={interaction.canReset}
+              fitPadding={0.08}
+            />
             <ContractFocusViewport target={focusTarget} resetToken={focusToken} />
           </ReactFlow>
         )}
+        {data.endpoints.length > 0 && (
+          <CanvasLegend title="契约图例" items={CONTRACTS_LEGEND_ITEMS} />
+        )}
       </div>
-    </div>
+    </ViewShell>
   );
 }
-

@@ -2,12 +2,12 @@
  * 视图内部的跨视图上下文动作。
  *
  * 本文件包含:
- * - [`FlowToPathAction`] —执行流已选入口时，在 Flow 工具栏显示「在路径追踪中查下游 →」，
+ * - [`FlowToPathAction`] —执行流已选入口时，在画布头主动作槽显示「查下游路径 →」，
  *   设置 `path.from = focus`;
- * - [`ContractToFlowAction`] —接口契约选中服务端函数/方法 Handler 时，在契约工具栏显示
+ * - [`ContractToFlowAction`] —接口契约选中服务端函数/方法 Handler 时，在契约画布头显示
  *   「展开执行流 →」，设置 `flow.focus = handler`。
  *
- * 约束:两个动作都渲染在各自视图**已有**的工具栏里，不新增任何全局布局行;
+ * 约束:动作都渲染在 ViewShell 画布头右槽最多一个主动作的位置，不新增任何全局布局行;
  * recipe 变换全部来自 [`pathFromEntry`]/[`flowFromHandler`] 纯函数，条件不成立时返回 `null`。
  */
 
@@ -33,7 +33,7 @@ export function FlowToPathAction({ recipe, onRecipe }: FlowToPathProps) {
       className="view-action"
       title={`以 ${next.from} 为起点追踪下游`}
       onClick={() => onRecipe(next)}
-    >在路径追踪中查下游 →</button>
+    >查下游路径 →</button>
   );
 }
 
@@ -62,7 +62,7 @@ interface EventToFlowProps {
   onRecipe(recipe: ViewRecipe): void;
 }
 
-/** 事件流选中消费方函数时,在工具栏显示「展开执行流 →」。 */
+/** 事件流选中消费方函数时,在画布头主动作槽显示「展开执行流 →」。 */
 export function EventToFlowAction({ recipe, consumer, onRecipe }: EventToFlowProps) {
   const next = flowFromEventConsumer(recipe, consumer);
   if (!next || !consumer) return null;

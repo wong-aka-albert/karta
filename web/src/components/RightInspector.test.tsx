@@ -66,9 +66,15 @@ describe("右侧检视器：源码 | 引用 双标签与跨视图枢纽", () => 
     expect(html).toContain('class="degree-pill-btn"');
     expect(html).toContain("入度 2");
     expect(html).toContain("出度 5");
-    expect(html).toContain("聚焦蝴蝶流");
-    expect(html).toContain("查看爆炸半径");
-    expect(html).toContain("追踪执行流");
+    expect(html).toContain("蝴蝶流");
+    expect(html).toContain("影响面");
+    expect(html).toContain("执行流");
+    // 右栏固定三段顺序：① 对象头与跳转 → ② 证据/诊断 → ③ 唯一源码预览。
+    expect(html.indexOf('class="inspector-section inspector-object"')).toBeGreaterThan(-1);
+    expect(html.indexOf('class="inspector-section inspector-object"'))
+      .toBeLessThan(html.indexOf('class="inspector-section inspector-evidence"'));
+    expect(html.indexOf('class="inspector-section inspector-evidence"'))
+      .toBeLessThan(html.indexOf('class="inspector-section inspector-source"'));
     // 后端模式（http/wasm）不再作为调试标签裸露在标题栏。
     expect(html).not.toContain(">http<");
     expect(html).not.toContain(">wasm<");
@@ -76,14 +82,15 @@ describe("右侧检视器：源码 | 引用 双标签与跨视图枢纽", () => 
 
   it("非可执行符号没有「追踪执行流」；容器节点降级成只读度数且不给空引用页", () => {
     const struct = markup({ type: "node", node: node({ kind: "struct", in_degree: 1 }) }, handlers);
-    expect(struct).toContain("聚焦蝴蝶流");
-    expect(struct).not.toContain("追踪执行流");
+    expect(struct).toContain("蝴蝶流");
+    expect(struct).toContain("影响面");
+    expect(struct).not.toContain("执行流");
     expect(struct).toContain("结构体");
 
     const group = markup({ type: "node", node: node({ id: "group:crates", kind: "group", in_degree: 4, out_degree: 2 }) }, handlers);
     expect(group).not.toContain('class="inspector-actions"');
-    expect(group).not.toContain("聚焦蝴蝶流");
-    expect(group).not.toContain("查看爆炸半径");
+    expect(group).not.toContain("蝴蝶流");
+    expect(group).not.toContain("影响面");
     // 没有符号级引用：不渲染空「引用」标签，度数只读，并给出跨组依赖的指引。
     expect(group).not.toContain('class="inspector-tabs"');
     expect(group).not.toContain("引用 (");
@@ -188,26 +195,116 @@ describe("右侧检视器：v1 证据树（Package → FilePair → file:line）
     ],
   };
 
-  it("逐层渲染包对 / 文件对 / 调用点，并标出来源精度与作用域", () => {
+  it("对象头只说人话：去 group: 前缀与证据徽章，计数改「组文件 / 处引用」，关系胶囊可筛选并带解释", () => {
     const html = markup({ type: "evidence", title: "DSM · karta-core → web", view: evidence });
     expect(html).toContain('class="right-inspector panel evidence-mode"');
     expect(html).toContain('class="evidence-tree"');
-    expect(html).toContain("karta-core");
-    expect(html).toContain("web");
-    expect(html).toContain("1 文件对");
-    expect(html).toContain("arch.rs");
-    expect(html).toContain("types.ts");
-    expect(html).toContain("接口调用");
-    // 12 个调用点里只带回 2 条：截断要明说，不能假装完整。
-    expect(html).toContain("12 调用点");
+    expect(html).toContain('<strong title="core">core</strong>');
+    expect(html).toContain('<strong title="web">web</strong>');
+    expect(html).toContain("涉及 1 组文件");
+    expect(html).toContain("共 12 处引用");
+    // 12 处引用里只带回 2 条：截断要明说，不能假装完整。
     expect(html).toContain("已截断");
-    expect(html).toContain("契约锚定");
-    expect(html).toContain("推测");
-    expect(html).toContain("生产");
-    expect(html).toContain("构建/开发");
-    expect(html).toContain("#7");
+    expect(html).not.toContain("1 文件对");
+    expect(html).not.toContain("12 调用点");
+    expect(html).not.toContain("group:core");
+    expect(html).not.toContain(">证据</span>");
+    expect(html).toContain('class="dependency-relations"');
+    expect(html).toContain('class="relation-chip active"');
+    expect(html).toContain('title="A 的客户端/前端发请求调用了 B 的后端接口"');
+    expect(html).toContain('title="A 的配置文件（如 Cargo.toml、package.json）声明依赖了 B"');
+    expect(html).toContain('class="dependency-hint tone-amber"');
+    expect(html).toContain("含 1 处测试依赖；查看生产架构可开启「隐藏测试」");
     // 证据模式没有节点/引用双标签：这里只讲证据与源码。
     expect(html).not.toContain('class="inspector-tabs"');
+  });
+
+  it("文件对卡片化 + 固定列宽行：短文件名、仅 :行号、只突出启发式与测试标记", () => {
+    const html = markup({ type: "evidence", title: "DSM · karta-core → web", view: evidence });
+    expect(html).toContain('<section class="evidence-pair">');
+    expect(html).toContain(
+      '<button type="button" class="evidence-pair-head" aria-expanded="true" title="crates/karta-core/src/view/arch.rs → web/src/api/types.ts">',
+    );
+    expect(html).toContain('<strong class="evidence-pair-file" title="crates/karta-core/src/view/arch.rs">arch.rs</strong>');
+    expect(html).toContain('<strong class="evidence-pair-file" title="web/src/api/types.ts">types.ts</strong>');
+    expect(html).toContain('<span class="evidence-pair-count tabular">2 处</span>');
+    expect(html).toContain('<span class="evidence-relation" title="A 的客户端/前端发请求调用了 B 的后端接口">接口调用</span>');
+    expect(html).toContain('<span class="evidence-location" title="crates/karta-core/src/view/arch.rs:412 · architecture_view → ArchNode">');
+    expect(html).toContain('<span class="evidence-line tabular">:412</span>');
+    expect(html).toContain('<span class="evidence-target" title="arch::architecture_view → types::ArchNode">→ ArchNode</span>');
+    // 行内不再重复文件路径前缀。
+    expect(html).not.toContain(">arch.rs:412<");
+    // 常规「精确」弱化；启发式与构建/开发作用域突出。
+    expect(html).toContain('class="evidence-flag confidence-extracted"');
+    expect(html).toContain('class="evidence-flag confidence-inferred"');
+    expect(html).toContain(">启发式</span>");
+    expect(html).toContain('class="evidence-flag scope-build_dev"');
+    expect(html).toContain(">构建/开发</span>");
+    expect(html).toContain("#7");
+    expect(html).toContain("#8");
+    // 新证据树不再渲染旧来源精度/作用域宽徽章。
+    expect(html).not.toContain("provenance-badge");
+    expect(html).not.toContain(">契约锚定<");
+  });
+
+  it("同一行引用多个目标符号是独立原始边：逐条保留并显示目标名，不再看起来像重复引用", () => {
+    const view: ContributingView = {
+      src: "group:crates/karta-cli",
+      dst: "group:crates/karta-mcp",
+      total: 2,
+      truncated: false,
+      links: [],
+      packages: [
+        {
+          id: "crates/karta-cli → crates/karta-mcp",
+          src_package: "crates/karta-cli",
+          dst_package: "crates/karta-mcp",
+          file_pairs: [
+            {
+              src_file: "crates/karta-cli/src/sync.rs",
+              dst_file: "crates/karta-mcp/src/service.rs",
+              callsites: [
+                {
+                  edge_id: 3955,
+                  src: "crates/karta-cli/src/sync.rs::SyncCore::sync",
+                  dst: "crates/karta-mcp/src/service.rs::QuerySyncHint",
+                  relation: "references",
+                  confidence: "INFERRED",
+                  file: "crates/karta-cli/src/sync.rs",
+                  line: 2631,
+                  scope: "production",
+                  provenance: "static_normalized",
+                },
+                {
+                  edge_id: 3956,
+                  src: "crates/karta-cli/src/sync.rs::SyncCore::sync",
+                  dst: "crates/karta-mcp/src/service.rs::SyncTelemetry",
+                  relation: "references",
+                  confidence: "INFERRED",
+                  file: "crates/karta-cli/src/sync.rs",
+                  line: 2631,
+                  scope: "production",
+                  provenance: "static_normalized",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const html = markup({ type: "evidence", title: "聚合依赖 · karta-cli → karta-mcp", view });
+    expect(html).toContain('<span class="evidence-pair-count tabular">2 处</span>');
+    // 两条独立边的行号/关系/置信度相同，但目标符号不同，必须可见地区分。
+    expect(html).toContain('<span class="evidence-target" title="crates/karta-cli/src/sync.rs::SyncCore::sync → crates/karta-mcp/src/service.rs::QuerySyncHint">→ QuerySyncHint</span>');
+    expect(html).toContain('<span class="evidence-target" title="crates/karta-cli/src/sync.rs::SyncCore::sync → crates/karta-mcp/src/service.rs::SyncTelemetry">→ SyncTelemetry</span>');
+    expect(html).toContain("#3955");
+    expect(html).toContain("#3956");
+    expect(html).not.toContain('class="evidence-row active" title="跳到 crates/karta-cli/src/sync.rs:2631 · SyncCore::sync → SyncTelemetry"');
+    expect(html).toContain('title="跳到 crates/karta-cli/src/sync.rs:2631 · SyncCore::sync → QuerySyncHint"');
+    expect(html).toContain('title="跳到 crates/karta-cli/src/sync.rs:2631 · SyncCore::sync → SyncTelemetry"');
+    // 两行同文件同行，但初始只高亮一条原始边（#3955），不再两行同时 active。
+    expect((html.match(/class="evidence-row active"/g) ?? []).length).toBe(1);
+    expect(html).toContain('<button type="button" class="evidence-row active" title="跳到 crates/karta-cli/src/sync.rs:2631 · SyncCore::sync → QuerySyncHint"');
   });
 
   it("没有位置的调用点禁用（不假装能跳），有位置的可点", () => {
@@ -227,9 +324,54 @@ describe("右侧检视器：v1 证据树（Package → FilePair → file:line）
   });
 });
 
-/** Phase 2：域审计队列通过 `auditPanel` 槽位挂在检视器顶部，不影响原有源码/引用面板。 */
+describe("右侧检视器：三段顺序与唯一源码预览", () => {
+  it("对象头 → 证据 → 唯一源码预览依次出现，符号数/LOC 留在对象头", () => {
+    const html = renderToStaticMarkup(
+      <RightInspector
+        client={{
+          mode: "http",
+          capabilities: { source: true, gitDiff: true },
+          source: async () => ({ file: "a.rs", start: 1, end: 1, total_lines: 1, lines: [], available: true, truncated: false }),
+        } as unknown as DataClient}
+        root="/repo"
+        value={{ type: "node", node: node({ symbol_count: 9, loc: 40600, file_count: 12, in_degree: 2, out_degree: 5 }) }}
+        sourceRequest={{ file: "a.rs", line: 1 }}
+        onSource={noop}
+        onClose={noop}
+      />,
+    );
+    const objectAt = html.indexOf('class="inspector-section inspector-object"');
+    const evidenceAt = html.indexOf('class="inspector-section inspector-evidence"');
+    const sourceAt = html.indexOf('class="inspector-section inspector-source"');
+    expect(objectAt).toBeGreaterThan(-1);
+    expect(objectAt).toBeLessThan(evidenceAt);
+    expect(evidenceAt).toBeLessThan(sourceAt);
+    expect((html.match(/class="source-viewer/g) ?? []).length).toBeLessThanOrEqual(1);
+    // 右栏不再承载影响面槽；符号数已从架构卡片移入右栏对象头。
+    expect(html).not.toContain("impact-slot-marker");
+    expect(html).toContain("符号数 9");
+    expect(html).toContain("精确 LOC 40600");
+  });
+
+  it("聚合边证据模式不再重复第二份命中源码块", () => {
+    const html = renderToStaticMarkup(
+      <RightInspector
+        client={{ mode: "http", capabilities: { source: true, gitDiff: false } } as unknown as DataClient}
+        root="/repo"
+        value={{ type: "edge", title: "Contributing · a → b", links: [link(), link({ line: 9 })] }}
+        sourceRequest={{ file: "a.rs", line: 7 }}
+        onSource={noop}
+        onClose={noop}
+      />,
+    );
+    expect((html.match(/class="source-viewer/g) ?? []).length).toBeLessThanOrEqual(1);
+    expect((html.match(/class="inspector-section inspector-source"/g) ?? []).length).toBe(1);
+  });
+});
+
+/** 右栏主标签：Tab1 证据与源码（默认）/ Tab2 域审计（按需出现，与证据互斥显示）。 */
 describe("检视器插槽：域审计队列", () => {
-  it("传入 auditPanel 时渲染在空态之前；不传时不出现任何审计节点", () => {
+  it("传入 auditPanel 时出现「域审计」第二主标签，默认仍停在证据与源码", () => {
     const panelClient = {
       mode: "http",
       capabilities: { source: false, gitDiff: false },
@@ -247,8 +389,12 @@ describe("检视器插槽：域审计队列", () => {
         auditPanel={<section className="domain-audit-queue">审计队列占位</section>}
       />,
     );
-    expect(withPanel).toContain("审计队列占位");
-    expect(withPanel.indexOf("审计队列占位")).toBeLessThan(withPanel.indexOf("inspector-empty"));
+    expect(withPanel).toContain('class="inspector-main-tabs"');
+    expect(withPanel).toMatch(/role="tab"[^>]*aria-selected="true"[^>]*>证据与源码<\/button>/);
+    expect(withPanel).toMatch(/role="tab"[^>]*aria-selected="false"[^>]*>域审计<\/button>/);
+    // 域审计内容只在切到 Tab2 时出现；默认证据标签仍显示空态，不把队列压在源码上方。
+    expect(withPanel).not.toContain("审计队列占位");
+    expect(withPanel).toContain("inspector-empty");
 
     const withoutPanel = renderToStaticMarkup(
       <RightInspector
@@ -261,6 +407,8 @@ describe("检视器插槽：域审计队列", () => {
       />,
     );
     expect(withoutPanel).not.toContain("domain-audit-queue");
+    expect(withoutPanel).not.toContain("inspector-main-tabs");
+    expect(withoutPanel).not.toContain(">域审计<");
     expect(withoutPanel).toContain("inspector-empty");
   });
 });

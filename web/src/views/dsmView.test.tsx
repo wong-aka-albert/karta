@@ -54,9 +54,9 @@ describe("DSM 工具栏：全量默认值与四档粒度", () => {
   });
 
   it("作用域面包屑按层级给出可点路径", () => {
-    expect(scopeTrail(null)).toEqual([{ label: "全部", path: null }]);
+    expect(scopeTrail(null)).toEqual([{ label: "全局", path: null }]);
     expect(scopeTrail("src/api")).toEqual([
-      { label: "全部", path: null },
+      { label: "全局", path: null },
       { label: "src", path: "src" },
       { label: "api", path: "src/api" },
     ]);

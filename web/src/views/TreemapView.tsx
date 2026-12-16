@@ -27,6 +27,16 @@ import type {
 import { auditFlag, impactColor, impactDepth } from "./overlayStyle";
 import { useData } from "../hooks/useData";
 import type { InspectorNode } from "../components/ui";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { TREEMAP_LEGEND_ITEMS } from "../components/legendItems";
+import { MetricsPopover, ViewContextPath, ViewShell, type ContextPathItem } from "../components/ViewShell";
+import type { ViewRecipe, TreemapMetricKey, TreemapTintKey } from "../state/recipe";
+import {
+  TREEMAP_METRIC_LABELS,
+  TREEMAP_TINT_LABELS,
+  effectiveTreemapArea,
+  effectiveTreemapTint,
+} from "./treemapControls";
 import {
   domainColor,
   domainColorMap,
@@ -41,8 +51,8 @@ import {
   type TreemapMetric,
 } from "./treemapLayout";
 
-/** 视角 A/B 的可选着色口径。 */
-export type TreemapTint = "domain" | "confidence" | "entropy" | "churn" | "leak" | "metric";
+/** 视角 A/B 的可选着色口径（不含由配方解析的 `auto`）。 */
+export type TreemapTint = Exclude<TreemapTintKey, "auto">;
 
 interface Props {
   client: DataClient;
@@ -54,30 +64,10 @@ interface Props {
   impact: ImpactOverlay | null;
   onNode(node: InspectorNode): void;
   onDrill(node: TreemapNode): void;
+  /** 投影口径由 LeftSidebar 写同一份 ViewRecipe；省略时按视角默认口径。 */
+  recipe?: ViewRecipe;
+  onRecipe?(recipe: ViewRecipe): void;
 }
-
-const metricLabels: Record<TreemapMetric, string> = {
-  loc: "LOC",
-  symbol_count: "符号数",
-  cross_coupling: "跨组耦合",
-  unresolved_count: "未解析",
-  isolated_symbol_count: "孤立符号",
-  revision_count: "修订数",
-};
-
-const TINT_LABELS: Record<TreemapTint, string> = {
-  domain: "逻辑域",
-  confidence: "置信度",
-  entropy: "归属熵",
-  churn: "Git 热点",
-  leak: "封装泄露",
-  metric: "依赖度量",
-};
-
-const MODE_LABELS: Record<TreemapMode, string> = {
-  physical: "视角 A · 物理目录分布",
-  logical: "视角 B · 逻辑域热点",
-};
 
 export function treemapParams(mode: TreemapMode, filters: ViewFilters): ViewFilters & { mode: TreemapMode } {
   return { ...filters, mode };
@@ -85,8 +75,7 @@ export function treemapParams(mode: TreemapMode, filters: ViewFilters): ViewFilt
 
 /** 视角默认口径：A 按目录面积 + 域着色，B 按 LOC + 置信度着色。 */
 export function areaMetricOf(mode: TreemapMode, areaMetric: TreemapMetric): TreemapMetric {
-  if (mode === "physical") return areaMetric === "revision_count" ? "loc" : areaMetric;
-  return areaMetric === "loc" || areaMetric === "revision_count" ? areaMetric : "loc";
+  return effectiveTreemapArea(mode, areaMetric);
 }
 
 export function colorOf(
@@ -128,12 +117,12 @@ export function hasDomainMetadata(nodes: readonly TreemapNode[]): boolean {
   return filesOf([...nodes]).some((node) => typeof node.domain_id === "string" && node.domain_id !== "");
 }
 
-export function TreemapView({ client, theme, filters, mode, onMode, audit, impact, onNode, onDrill }: Props) {
+export function TreemapView({ client, theme, filters, mode, audit, impact, onNode, onDrill, recipe }: Props) {
   const params = useMemo(() => treemapParams(mode, filters), [filters, mode]);
   const query = useData(() => client.treemap(params), [client, params]);
-  const [areaMetric, setAreaMetric] = useState<TreemapMetric>("loc");
-  const [tint, setTint] = useState<TreemapTint>("domain");
-  const [colorMetric, setColorMetric] = useState<TreemapMetric>("cross_coupling");
+  const areaMetricRaw: TreemapMetricKey = recipe?.treemapArea ?? "loc";
+  const tintRaw: TreemapTintKey = recipe ? recipe.treemapTint : "auto";
+  const colorMetric: TreemapMetricKey = recipe?.treemapColorMetric ?? "cross_coupling";
   const [zoomDir, setZoomDir] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [bounds, setBounds] = useState<Rect>({ x: 0, y: 0, width: 800, height: 600 });
@@ -142,10 +131,8 @@ export function TreemapView({ client, theme, filters, mode, onMode, audit, impac
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // 切换视角时把着色口径换成该视角最有信息量的默认值（不是重置所有状态）。
+  // 切换视角时清空目录钻取；面积/色调由同一个配方解析，不在这里各存一份。
   useEffect(() => {
-    setTint(mode === "physical" ? "domain" : "confidence");
-    setAreaMetric(mode === "physical" ? "loc" : "loc");
     setZoomDir(null);
   }, [mode]);
 
@@ -161,7 +148,8 @@ export function TreemapView({ client, theme, filters, mode, onMode, audit, impac
   );
   const goUp = () => setZoomDir(parentDir ? parentDir.path : null);
 
-  const effectiveArea = areaMetricOf(mode, areaMetric);
+  const effectiveArea = effectiveTreemapArea(mode, areaMetricRaw);
+  const tint: TreemapTint = effectiveTreemapTint(mode, tintRaw);
   const layout = useMemo(
     () => activeRoots.length > 0 ? layoutTreemap(activeRoots, bounds, effectiveArea) : [],
     [activeRoots, bounds, effectiveArea],
@@ -262,95 +250,85 @@ export function TreemapView({ client, theme, filters, mode, onMode, audit, impac
     });
   };
 
-  const tintOptions = mode === "physical"
-    ? (["domain", "metric"] as const)
-    : (["confidence", "entropy", "churn", "leak"] as const);
-  const areaOptions: TreemapMetric[] = mode === "physical"
-    ? ["loc", "symbol_count", "cross_coupling", "unresolved_count", "isolated_symbol_count"]
-    : ["loc", "revision_count"];
+  const visibleLoc = allFiles.reduce((sum, file) => sum + file.loc, 0);
+  const domainIds = [...new Set(allFiles.map((file) => file.domain_id ?? ""))];
+  const contextItems: ContextPathItem[] = ancestors.length > 0
+    ? [
+      { label: "全局", title: "返回全局视图", onClick: () => setZoomDir(null) },
+      ...ancestors.map((dir, index) => {
+        const current = index === ancestors.length - 1;
+        return current
+          ? { label: dir.label, current: true, title: dir.path }
+          : { label: dir.label, title: dir.path, onClick: () => setZoomDir(dir.path) };
+      }),
+    ]
+    : [];
+  const summaryPill = query.data ? (
+    <MetricsPopover
+      title="Treemap 投影口径"
+      summary={`${query.data.total_files} 文件 · ${query.data.total_loc} LOC`}
+      metrics={[
+        { label: "总文件 / LOC", value: `${query.data.total_files} / ${query.data.total_loc}`, hint: "当前过滤口径下全仓投影" },
+        { label: "当前目录文件 / LOC", value: `${allFiles.length} / ${visibleLoc}`, hint: currentDir?.path ?? "全仓" },
+        { label: "视角", value: mode === "physical" ? "视角 A · 物理目录" : "视角 B · 逻辑域" },
+        { label: "面积口径", value: TREEMAP_METRIC_LABELS[effectiveArea], hint: "左栏「投影与分组」切换" },
+        { label: "颜色口径", value: `${TREEMAP_TINT_LABELS[tint]}${tintRaw === "auto" ? "（auto 随视角）" : ""}`, hint: tint === "metric" ? `度量 ${TREEMAP_METRIC_LABELS[colorMetric]}` : "矩形着色语义" },
+        { label: "可见逻辑域", value: domainIds.length, hint: "当前目录文件涉及域数" },
+        { label: "域元数据", value: showMetadata ? "可用" : "缺失", tone: showMetadata ? "good" : "warn", hint: "旧 physical 投影可能没有 domain_id/置信度/熵" },
+        { label: "截断", value: query.data.truncated ? "已截断" : "未截断", tone: query.data.truncated ? "warn" : "default", hint: "按文件指标投影预算" },
+        { label: "选中文件", value: selectedId ?? "未选中", hint: "也可用 Ctrl K 键盘选择文件" },
+      ]}
+    >
+      {query.data.truncated && (
+        <div className="metrics-note">文件指标投影已按预算截断；当前目录显示 {allFiles.length} 个文件。</div>
+      )}
+      {!showMetadata && allFiles.length > 0 && (
+        <div className="metrics-note">
+          当前快照没有逻辑域元数据（旧 physical 投影）：只能按依赖度量着色；升级 Bridge/WASM 后会带上 domain_id / 置信度 / 归属熵。
+        </div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const banner = query.data && (query.data.truncated || (!showMetadata && allFiles.length > 0)) ? (
+    <div className="view-banner warning" role="status">
+      {query.data.truncated && <strong>Treemap 投影已按预算截断</strong>}
+      {!showMetadata && allFiles.length > 0 && (
+        <span>
+          当前快照没有逻辑域元数据（旧 physical 投影）：只能按依赖度量着色；升级 Bridge/WASM 后会自动带上 domain_id / 置信度 / 归属熵。
+        </span>
+      )}
+    </div>
+  ) : undefined;
+  const legendExtra = (
+    <>
+      <span className="treemap-scale" title="顺序热力色阶：低 → 高">
+        低 {[0, 2, 4, 7, 10].map((v) => <i key={v} style={{ background: metricColor(v, 10, theme) }} />)} 高
+      </span>
+      {tint === "domain" && (
+        <span className="treemap-domains" aria-label="逻辑域色板">
+          {domainIds.slice(0, 8).map((id) => (
+            <span key={id || "unassigned"} className="treemap-domain-chip">
+              <i style={{ background: domainColors.get(id) ?? domainColor(id || null, theme) }} />
+              {id || "unassigned"}
+            </span>
+          ))}
+        </span>
+      )}
+      <span className="treemap-legend-meta tabular">
+        面积 {TREEMAP_METRIC_LABELS[effectiveArea]} · 颜色 {TREEMAP_TINT_LABELS[tint]}
+        {tint === "metric" ? `（${TREEMAP_METRIC_LABELS[colorMetric]}）` : ""}
+      </span>
+    </>
+  );
 
   return (
-    <div className="treemap-view">
-      <div className="treemap-toolbar">
-        <div className="segmented-control" role="group" aria-label="Treemap 视角">
-          {(["physical", "logical"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              className={mode === value ? "active" : ""}
-              aria-pressed={mode === value}
-              onClick={() => onMode(value)}
-            >{value === "physical" ? "视角 A · 物理目录" : "视角 B · 逻辑域"}</button>
-          ))}
-        </div>
-        <strong title={MODE_LABELS[mode]}>度量树图</strong>
-        <span className="tabular">{query.data?.total_files ?? 0} 文件 · {query.data?.total_loc ?? 0} LOC</span>
-        <label>面积 <select value={areaMetric} onChange={(event) => setAreaMetric(event.target.value as TreemapMetric)}>
-          {areaOptions.map((value) => <option key={value} value={value}>{metricLabels[value]}</option>)}
-        </select></label>
-        <label>颜色 <select value={tint} onChange={(event) => setTint(event.target.value as TreemapTint)}>
-          {tintOptions.map((value) => <option key={value} value={value}>{TINT_LABELS[value]}</option>)}
-        </select></label>
-        {tint === "metric" && (
-          <label>度量 <select value={colorMetric} onChange={(event) => setColorMetric(event.target.value as TreemapMetric)}>
-            {Object.entries(metricLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></label>
-        )}
-        <span className="treemap-scale" title="顺序热力色阶：低 → 高">
-          低 {[0, 2, 4, 7, 10].map((v) => <i key={v} style={{ background: metricColor(v, 10, theme) }} />)} 高
-        </span>
-        {tint === "domain" && (
-          <span className="treemap-domains" aria-label="逻辑域色板">
-            {[...new Set(allFiles.map((file) => file.domain_id ?? ""))].slice(0, 8).map((id) => (
-              <span key={id || "unassigned"} className="treemap-domain-chip">
-                <i style={{ background: domainColors.get(id) ?? domainColor(id || null, theme) }} />
-                {id || "unassigned"}
-              </span>
-            ))}
-          </span>
-        )}
-        <select aria-label="键盘选择 Treemap 文件" value="" onChange={(event) => {
-          const file = allFiles.find((node) => node.id === event.target.value);
-          if (file) inspect(file);
-        }}>
-          <option value="">选择文件…</option>
-          {allFiles.map((file) => <option key={file.id} value={file.id}>{file.path}</option>)}
-        </select>
-      </div>
-      {!showMetadata && (
-        <p className="treemap-note muted">
-          当前快照没有逻辑域元数据（旧 physical 投影）：只能按依赖度量着色。升级 Bridge/WASM 后
-          会自动带上 `domain_id` / 置信度 / 归属熵。
-        </p>
-      )}
-      {ancestors.length > 0 && (
-        <div className="treemap-crumb-bar">
-          <button
-            type="button"
-            className="treemap-up"
-            title={parentDir ? `返回上一层 (${parentDir.path})` : "返回全仓视图"}
-            onClick={goUp}
-          >↑ 上一层</button>
-          <nav className="treemap-crumbs" aria-label="目录层级">
-            <button type="button" onClick={() => setZoomDir(null)}>全仓</button>
-            {ancestors.map((dir, index) => {
-              const isLast = index === ancestors.length - 1;
-              return (
-                <span key={dir.id} className="treemap-crumb-item">
-                  <span>›</span>
-                  {isLast ? (
-                    <strong title={dir.path}>{dir.label}</strong>
-                  ) : (
-                    <button type="button" title={dir.path} onClick={() => setZoomDir(dir.path)}>
-                      {dir.label}
-                    </button>
-                  )}
-                </span>
-              );
-            })}
-          </nav>
-        </div>
-      )}
+    <ViewShell
+      className="treemap-view"
+      ariaLabel="度量树图"
+      {...(contextItems.length > 0 ? { contextPath: <ViewContextPath items={contextItems} /> } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="treemap-canvas-wrap" ref={containerRef}>
         {query.loading && <div className="view-message"><span className="spinner" />正在计算文件指标…</div>}
         {query.error && <div className="view-message error">{query.error}</div>}
@@ -388,6 +366,9 @@ export function TreemapView({ client, theme, filters, mode, onMode, audit, impac
             }
           }}
         />
+        <CanvasLegend title="Treemap 图例" items={TREEMAP_LEGEND_ITEMS}>
+          {legendExtra}
+        </CanvasLegend>
         {hover && (
           <div className="treemap-tooltip" style={{ left: Math.min(pointer.x + 14, bounds.width - 250), top: Math.min(pointer.y + 14, bounds.height - 108) }}>
             <strong>{hover.node.path}</strong>
@@ -410,6 +391,6 @@ export function TreemapView({ client, theme, filters, mode, onMode, audit, impac
           </div>
         )}
       </div>
-    </div>
+    </ViewShell>
   );
 }

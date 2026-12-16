@@ -1,14 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { defaultRecipe } from "../state/recipe";
-import { LeftSidebar } from "./LeftSidebar";
+import { LeftSidebar, type SidebarPanel } from "./LeftSidebar";
 
 const noop = () => {};
 
 function markup(options: {
-  view: "contracts" | "data_model" | "architecture";
+  view: "contracts" | "data_model" | "architecture" | "dsm" | "path" | "flow" | "treemap";
   recipe?: Partial<ReturnType<typeof defaultRecipe>>;
   businessEmpty?: boolean;
+  activePanel?: SidebarPanel;
+  impactCount?: number;
+  impactPanel?: ReactNode;
+  healthPanel?: ReactNode;
+  stale?: { changed: number; removed: number; sample: string[] } | null;
 }): string {
   const recipe = { ...defaultRecipe(), view: options.view, ...options.recipe };
   return renderToStaticMarkup(
@@ -17,6 +23,11 @@ function markup(options: {
       recipe={recipe}
       filters={recipe.filters}
       businessEmpty={options.businessEmpty ?? false}
+      {...(options.activePanel ? { activePanel: options.activePanel } : {})}
+      {...(options.impactCount !== undefined ? { impactCount: options.impactCount } : {})}
+      {...(options.impactPanel !== undefined ? { impactPanel: options.impactPanel } : {})}
+      {...(options.healthPanel !== undefined ? { healthPanel: options.healthPanel } : {})}
+      {...(options.stale !== undefined ? { stale: options.stale } : {})}
       onRecipe={noop}
       reduce={recipe.reduce}
       expandCross={recipe.expandCross}
@@ -59,8 +70,12 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     expect(html).toContain("作用域");
     expect(html).toContain("只看多域共写");
     expect(html).toContain("表上限");
-    // 模式切换在画布工具栏，不在这里重复。
-    expect(html).not.toContain("局部聚合 ERD");
+    // 所有权 / 局部 ERD 模式切换是改变构图口径的投影，统一放左栏「投影与分组」。
+    expect(html).toMatch(/class="sidebar-section sidebar-projection"/);
+    expect(html).toContain("所有权");
+    expect(html).toContain("局部 ERD");
+    // 高级参数默认折叠在 details 里，不铺成一整屏。
+    expect(html).toContain('<details class="advanced-section"><summary>高级参数</summary>');
   });
 
   it("ERD 模式下左栏出现 1–2 跳选择", () => {
@@ -85,7 +100,50 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     // 默认停在任务筛选：目录树不再把业务控件挤到折叠线以下。
     expect(contracts).not.toContain('class="outline-tree"');
     expect(contracts.indexOf("接口契约筛选")).toBeGreaterThan(-1);
-    expect(contracts.indexOf("接口契约筛选")).toBeLessThan(contracts.indexOf("降噪与投影"));
+    expect(contracts.indexOf("接口契约筛选")).toBeLessThan(contracts.indexOf("降噪与高级"));
+    expect(contracts.indexOf("当前筛选")).toBeLessThan(contracts.indexOf("目录大纲"));
+    expect(contracts).toContain('data-section="filter"');
+    expect(contracts).toContain('data-section="advanced"');
+    expect(contracts).not.toContain("降噪与投影");
+  });
+
+  it("投影与分组按视图按需出现：DSM 有粒度/排序，路径追踪起点终点收进当前筛选", () => {
+    const dsm = markup({ view: "dsm" });
+    expect(dsm).toContain('data-section="projection"');
+    expect(dsm).toContain("粒度");
+    expect(dsm).toContain("排序");
+
+    const path = markup({ view: "path" });
+    expect(path).toContain("起点");
+    expect(path).toContain("终点");
+    expect(path).toContain('class="sidebar-endpoint-form"');
+    expect(path).not.toContain('class="path-form"');
+    expect(path).not.toContain("path-results-bar");
+  });
+
+  it("业务流程四形态与开关住在左栏投影区，节点上限折叠在高级参数", () => {
+    const html = markup({ view: "flow" });
+    expect(html).toContain('data-section="projection"');
+    for (const label of ["横泳道", "时序", "决策树", "副作用切片"]) expect(html).toContain(label);
+    expect(html).toContain("串联前端触发端");
+    expect(html).toContain("显示纯工具节点");
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("节点上限");
+    expect(html.indexOf("高级参数")).toBeLessThan(html.lastIndexOf("节点上限"));
+    expect(html).toContain('<details class="advanced-section"><summary>高级参数</summary>');
+  });
+
+  it("Treemap 视角/面积/颜色/度量统一在投影区，筛选表单走统一栅格", () => {
+    const html = markup({ view: "treemap" });
+    expect(html).toContain('data-section="projection"');
+    expect(html).toContain("视角 A · 物理目录");
+    expect(html).toContain("视角 B · 逻辑域");
+    expect(html).toContain("面积");
+    expect(html).toContain("颜色");
+    expect(html).toContain("度量");
+    expect(html).toContain('class="contract-field filter-field"');
+    expect(html).toContain('class="filter-label"');
+    expect(html).toContain('class="field-control"');
   });
 
   it("仓库没有该类资产时，左栏只留一句说明而不是整套无效筛选", () => {
@@ -98,5 +156,75 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     expect(data).toContain("没有扫描到数据库");
     expect(data).not.toContain("表上限");
     expect(data).not.toContain("只看多域共写");
+  });
+});
+
+describe("左栏 Activity Bar 与三面板互斥", () => {
+  it("固定 3 个图标按钮：大纲 / 筛选、影响面、图健康；面板头只有标题与收起按钮", () => {
+    const html = markup({ view: "contracts" });
+    expect(html).toContain('<nav class="activity-bar" aria-label="左栏面板">');
+    expect((html.match(/class="activity-item/g) ?? []).length).toBe(3);
+    expect(html).toContain('data-panel="explorer"');
+    expect(html).toContain('data-panel="impact"');
+    expect(html).toContain('data-panel="health"');
+    expect(html).toContain('aria-label="大纲 / 筛选"');
+    expect(html).toContain('aria-label="影响面"');
+    expect(html).toContain('aria-label="图健康"');
+    expect(html).toMatch(/class="activity-item active" data-panel="explorer"/);
+    expect(html).toContain('<strong class="sidebar-title">大纲 / 筛选</strong>');
+    expect(html).toContain('aria-label="收起左侧导览栏"');
+    // 默认 Explorer 面板：只有当前面板内容渲染。
+    expect(html).toContain('class="sidebar-panel-content"');
+    expect(html).toContain('data-section="filter"');
+    expect(html).not.toContain("graph-health-content");
+  });
+
+  it("影响面面板：显示数字角标与左栏内容槽，不再渲染 Explorer 表单", () => {
+    const html = markup({
+      view: "contracts",
+      activePanel: "impact",
+      impactCount: 3,
+      impactPanel: <div className="impact-panel">影响面左栏占位</div>,
+    });
+    expect(html).toMatch(/class="activity-item active" data-panel="impact"/);
+    expect(html).toContain('<span class="activity-badge tabular" aria-label="3 个震源">3</span>');
+    expect(html).toContain('<strong class="sidebar-title">影响面</strong>');
+    expect(html).toContain("影响面左栏占位");
+    expect(html).not.toContain('class="sidebar-tabs"');
+    expect(html).not.toContain('data-section="filter"');
+    const big = markup({
+      view: "contracts",
+      activePanel: "impact",
+      impactCount: 120,
+      impactPanel: <div className="impact-panel">占位</div>,
+    });
+    expect(big).toContain('aria-label="120 个震源">99+</span>');
+  });
+
+  it("图健康面板：过期或覆盖缺口亮圆点；stale 提醒直接进入面板内容", () => {
+    const warning = markup({
+      view: "architecture",
+      activePanel: "health",
+      stale: { changed: 2, removed: 1, sample: ["crates/a.rs"] },
+    });
+    expect(warning).toMatch(/class="activity-item active" data-panel="health"/);
+    expect(warning).toContain('<strong class="sidebar-title">图健康</strong>');
+    expect(warning).toContain('class="activity-dot tone-risk"');
+    expect(warning).toContain('class="health-stale-bar"');
+    expect(warning).toContain("3 文件已变动");
+    expect(warning).toContain(">详情 ▾</button>");
+    expect(warning).not.toContain('data-section="filter"');
+
+    const healthy = markup({ view: "architecture", activePanel: "health", healthPanel: <div>健康检查占位</div> });
+    expect(healthy).toContain("健康检查占位");
+    expect(healthy).not.toContain("activity-dot");
+  });
+
+  it("健康面板允许由宿主注入内容；省略时由自身按需渲染 GraphHealthPanel", () => {
+    const custom = markup({ view: "path", activePanel: "health", healthPanel: <div className="custom-health">自定义健康</div> });
+    expect(custom).toContain("自定义健康");
+    expect(custom).not.toContain("graph-health-content");
+    const fallback = markup({ view: "path", activePanel: "health" });
+    expect(fallback).toContain('class="graph-health-content"');
   });
 });

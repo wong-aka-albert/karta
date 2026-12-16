@@ -28,6 +28,7 @@ import type {
   ViewFilters,
 } from "../api/types";
 import type { DomainAssignment } from "../state/archSpec";
+import { Button } from "./Button";
 import type { InspectorNode } from "./ui";
 import {
   AUDIT_PRIORITY_LABELS,
@@ -240,15 +241,14 @@ function DiffDrawer({
         <div className="draft-dialog-actions">
           <button type="button" className="summary-pill" onClick={onCopy}>复制完整 TOML</button>
           <button type="button" className="summary-pill" onClick={onDownload}>下载 karta.arch.toml</button>
-          <button
-            type="button"
-            className="primary-button"
+          <Button
+            variant="primary"
             disabled={!writable || busy || preview.diff.trim() === ""}
             title={writable
               ? "带 If-Match 写回工作区根的 karta.arch.toml（原子替换，保留注释）"
               : "当前 Bridge 未开启 --allow-write：只能复制或下载，不会静默覆盖任何文件"}
             onClick={onApply}
-          >{busy ? "写入中…" : "写入 karta.arch.toml"}</button>
+          >{busy ? "写入中…" : "写入 karta.arch.toml"}</Button>
           {!writable && (
             <span className="warning">
               只读：以 <code>karta viz --allow-write</code> 启动 Bridge 才能直写；离线 WASM 模式请下载后自行提交。
@@ -399,13 +399,12 @@ export function DomainAuditQueue({
             清空暂存（{pendingCount(staged)}）
           </button>
         )}
-        <button
-          type="button"
-          className="primary-button"
+        <Button
+          variant="primary"
           disabled={busy || staged.length === 0}
           title={staged.length === 0 ? "先确认/改派至少一个文件" : "生成 Unified Diff 预览"}
           onClick={() => void runPreview()}
-        >预览并应用…</button>
+        >预览并应用…</Button>
       </header>
       {specError && <p className="error">读取 karta.arch.toml 失败：{specError}</p>}
       {spec && (

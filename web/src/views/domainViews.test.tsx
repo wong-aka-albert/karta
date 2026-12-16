@@ -103,7 +103,7 @@ function fakeClient(overrides: Partial<DataClient> = {}): DataClient {
 }
 
 describe("形态 1：四角色边界图渲染", () => {
-  it("加载中只给进度提示，工具栏与四态开关已在位", () => {
+  it("加载中仍在唯一 ViewShell 壳内：不提前渲染画布与旧工具栏", () => {
     const html = renderToStaticMarkup(
       <DomainGovernanceView
         client={fakeClient()}
@@ -116,18 +116,21 @@ describe("形态 1：四角色边界图渲染", () => {
         onBusinessEmpty={noop}
       />,
     );
-    expect(html).toContain("domain-governance-view");
-    expect(html).toContain("四角色域边界");
-    expect(html).toContain("四态叠加");
-    expect(html).toContain("共享 Dock");
+    expect(html.startsWith('<section class="view-shell domain-governance-view"')).toBe(true);
+    expect(html).toContain('aria-label="四角色业务域边界"');
+    expect(html).toContain('class="view-header"');
     expect(html).toContain("正在投影文件级业务域");
+    // 四态叠加 / 共享 Dock 是左栏投影开关，加载期不在画布头里重复。
+    expect(html).not.toContain("四态叠加");
+    expect(html).not.toContain("business-toolbar");
+    expect(html).not.toContain("DOMAIN GOVERNANCE");
     // 布局与 ELK 都在 Worker 里：加载期不可能有 ReactFlow 画布。
     expect(html).not.toContain("react-flow");
   });
 });
 
 describe("形态 3：物理-逻辑对齐渲染", () => {
-  it("加载中给出对齐进度，工具栏常驻指标口径", () => {
+  it("加载中只给 ViewShell 头与壳内进度，指标口径收进摘要浮层", () => {
     const html = renderToStaticMarkup(
       <DomainAlignmentView
         client={fakeClient()}
@@ -136,15 +139,18 @@ describe("形态 3：物理-逻辑对齐渲染", () => {
         onBusinessEmpty={noop}
       />,
     );
-    expect(html).toContain("domain-alignment-view");
-    expect(html).toContain("物理-逻辑对齐");
-    expect(html).toContain("只看错放");
+    expect(html.startsWith('<section class="view-shell domain-alignment-view"')).toBe(true);
+    expect(html).toContain('aria-label="物理-逻辑对齐"');
+    expect(html).toContain('class="view-shell-body"');
     expect(html).toContain("正在计算物理-逻辑对齐");
+    expect(html).not.toContain("只看错放");
+    expect(html).not.toContain("business-toolbar");
+    expect(html).not.toContain("ALLUVIAL");
   });
 });
 
-describe("形态 2：双视角 Treemap 工具栏", () => {
-  it("两个视角按钮都在位，默认高亮物理视角", () => {
+describe("形态 2：双视角 Treemap", () => {
+  it("视角切换归左栏；视图本身只保留 ViewShell 头与画布内图例入口", () => {
     const html = renderToStaticMarkup(
       <TreemapView
         client={fakeClient()}
@@ -158,10 +164,13 @@ describe("形态 2：双视角 Treemap 工具栏", () => {
         onDrill={noop}
       />,
     );
-    expect(html).toContain("视角 A · 物理目录");
-    expect(html).toContain("视角 B · 逻辑域");
-    expect(html).toContain('aria-pressed="true"');
+    expect(html.startsWith('<section class="view-shell treemap-view"')).toBe(true);
+    expect(html).toContain('aria-label="度量树图"');
     expect(html).toContain("正在计算文件指标");
+    expect(html).toContain("? 图例");
+    expect(html).not.toContain("treemap-toolbar");
+    expect(html).not.toContain("视角 A · 物理目录");
+    expect(html).not.toContain("视角 B · 逻辑域");
   });
 });
 

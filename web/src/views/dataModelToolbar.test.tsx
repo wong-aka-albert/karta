@@ -75,63 +75,37 @@ function markup({ table: selected = null, view, recipe, canResetLayout = false }
   );
 }
 
-describe("数据模型工具栏（不是全局第二行）", () => {
-  it("只留模式切换、汇总、Blast 与重置：筛选全部收归左栏", () => {
+describe("数据模型兼容摘要条：只组合共享 ViewHeader", () => {
+  it("只留摘要胶囊与主动作槽，模式和筛选归左栏、重置布局归控制岛", () => {
     const html = markup();
-    expect((html.match(/business-toolbar/g) ?? []).length).toBe(1);
-    expect(html.startsWith('<div class="business-toolbar data-model-toolbar">')).toBe(true);
-    expect(html).toContain("DATA MODEL");
-    expect(html).toContain("表读写所有权");
-    expect(html).toContain("所有权");
-    expect(html).toContain("局部 ERD");
-    expect(html).toContain("共 7");
-    expect(html).toContain("⚠ 2 共写");
-    expect(html).toContain("隐式 1");
-    expect(html).toContain("单域 3");
-    expect(html).toContain("只读 2");
-    expect(html).toContain("FK 5");
-    expect(html).toContain("重置筛选");
-    expect(html).toContain("重置布局");
-    // 这些筛选控件的新家在左栏，工具栏不再重复渲染。
+    expect(html.startsWith('<header class="view-header">')).toBe(true);
+    expect(html).not.toContain("business-toolbar");
+    expect(html).not.toContain("DATA MODEL");
+    expect(html).not.toContain("表读写所有权");
+    expect(html).not.toContain("所有权");
+    expect(html).not.toContain("局部 ERD");
+    expect(html).toContain("1/7 表 · 0 关系");
+    expect(html).toContain('class="metrics-pill"');
     expect(html).not.toContain('class="contract-field"');
     expect(html).not.toContain('class="data-hops"');
     expect(html).not.toContain("仅多域共写");
+    expect(html).not.toContain("重置筛选");
+    expect(html).not.toContain("重置布局");
   });
 
-  it("未选中表时不渲染 Blast Radius；选中表时给出真实 impact 动作", () => {
-    expect(markup()).not.toContain("Blast Radius");
+  it("未选中表时不渲染影响面；选中表时给出真实影响面动作（不再叫 Blast Radius）", () => {
+    expect(markup()).not.toContain("影响面");
     const selected = markup({ table: table() });
     expect(selected).toContain("view-action");
-    expect(selected).toContain("Blast Radius · orders");
-    expect(selected).toContain("以 table:orders 为目标运行真实 impact 查询");
+    expect(selected).toContain(">影响面</button>");
+    expect(selected).toContain("以 table:orders 为震源运行真实影响面查询");
+    expect(selected).not.toContain("Blast Radius");
   });
 
-  it("ERD 模式下标题与焦点表跟随投影，不再渲染跳数按钮", () => {
-    const erd = markup({
-      view: { mode: "erd", erd_hops: 2, focus_table: "table:orders" },
-      recipe: { dataMode: "erd", dataErdHops: 2, dataFocusTable: "table:orders" },
-    });
-    expect(erd).toContain("局部聚合 ERD");
-    expect(erd).toContain("table:orders");
-    expect(erd).not.toContain("ERD 外键跳数");
-  });
-
-  it("焦点表 chip 自带一键清除：左栏折叠时也能退出单表视图", () => {
-    const html = markup({
-      view: { focus_table: "table:orders" },
-      recipe: { dataMode: "ownership", dataFocusTable: "table:orders" },
-    });
-    expect(html).toContain('class="focus-chip"');
-    expect(html).toContain('aria-label="清除焦点表"');
-    expect(html).toContain("清除焦点表，回到自动选择");
-    // 没有焦点表时不该出现清除按钮。
-    expect(markup()).not.toContain('aria-label="清除焦点表"');
-  });
-
-  it("截断时保留预算提示，与汇总同属一行工具栏", () => {
+  it("截断口径收进摘要浮层，标签写明表数（未展开面板时由摘要呈现）", () => {
     const html = markup({ view: { truncated: true, total_count: 40 }, table: table() });
-    expect(html).toContain("显示 1/40 表");
-    expect(html).toContain("Blast Radius · orders");
-    expect((html.match(/business-toolbar/g) ?? []).length).toBe(1);
+    expect(html).toContain("1/40 表 · 0 关系");
+    expect(html).toContain("影响面");
+    expect(html).not.toContain("business-toolbar");
   });
 });

@@ -888,7 +888,7 @@ impl Bridge {
                     impact_overlay(&snapshot.graph, &targets, depth, limit),
                 ))
             }
-            ("GET", "/api/git-diff") => Ok(ApiResponse::json(200, self.git_diff())),
+            ("GET", "/api/git-diff") => Ok(ApiResponse::json(200, self.git_diff(&query)?)),
             ("GET", "/api/arch/draft") => {
                 // 草案只读生成:不写磁盘,由用户复制或 `karta arch init` 落盘。
                 let defaults = ClusterOptions::default();
@@ -1262,17 +1262,40 @@ impl Bridge {
         ))
     }
 
-    fn git_diff(&self) -> Value {
-        let output = Command::new("git")
+    fn git_diff(&self, query: &Query) -> Result<Value, ApiError> {
+        let baseline = query.get("baseline").map_or("unstaged", str::trim);
+        let range = match baseline {
+            "" | "unstaged" => None,
+            "head" => Some("HEAD".to_string()),
+            "range" => {
+                let base = query.required("base")?;
+                let head = query.required("head")?;
+                if !safe_git_revision(base) || !safe_git_revision(head) {
+                    return Err(ApiError::new(400, "base/head 不是合法的 git 修订版本"));
+                }
+                Some(format!("{base}..{head}"))
+            }
+            _ => {
+                return Err(ApiError::new(
+                    400,
+                    "baseline 必须是 unstaged / head / range",
+                ));
+            }
+        };
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(display_path(&self.root))
-            .args(["diff", "--name-only", "-z"])
-            .output();
+            .args(["diff", "--name-only", "-z"]);
+        if let Some(spec) = range.as_deref() {
+            command.arg(spec);
+        }
+        let output = command.output();
         let Ok(output) = output else {
-            return json!({"files": [], "available": false});
+            return Ok(json!({"files": [], "available": false}));
         };
         if !output.status.success() {
-            return json!({"files": [], "available": false});
+            return Ok(json!({"files": [], "available": false}));
         }
         let text = String::from_utf8_lossy(&output.stdout);
         let mut files: Vec<String> = text
@@ -1282,7 +1305,7 @@ impl Bridge {
             .collect();
         files.sort();
         files.dedup();
-        json!({"files": files, "available": true})
+        Ok(json!({"files": files, "available": true}))
     }
 
     fn static_resource(&self, target: &str) -> Result<ApiResponse, ApiError> {
@@ -1315,6 +1338,22 @@ impl Bridge {
             .map_err(|error| ApiError::new(500, format!("静态资源读取失败: {error}")))?;
         Ok(ApiResponse::bytes(200, mime(&canonical).to_string(), body))
     }
+}
+
+/// git 修订版本白名单（作为独立 argv 传入 `git diff`，绝不经过 shell）：
+/// 允许分支/标签/SHA/`HEAD~3`/`@{...}`，拒绝选项注入、空格与范围拼接符 `..`。
+fn safe_git_revision(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with('-')
+        && !value.contains("..")
+        && value.chars().all(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '/' | '_' | '-' | '.' | '~' | '^' | '@' | '{' | '}' | '+'
+                )
+        })
 }
 
 /// `brokers=kafka,bus` → 协议家族过滤;缺省为空(全部),未知值直接 400。
@@ -1599,6 +1638,35 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn git_diff_revision_whitelist_rejects_options_and_ranges() {
+        for valid in [
+            "HEAD",
+            "main",
+            "origin/main",
+            "v1.2.3",
+            "HEAD~2",
+            "HEAD^",
+            "abc123",
+            "feature/x@{1}",
+        ] {
+            assert!(safe_git_revision(valid), "{valid} 应合法");
+        }
+        for invalid in [
+            "",
+            "-c",
+            "--output=/tmp/x",
+            "a..b",
+            "HEAD..main",
+            "a b",
+            "a;rm",
+            "a\nb",
+            "a:b",
+        ] {
+            assert!(!safe_git_revision(invalid), "{invalid} 应被拒绝");
+        }
+    }
 
     #[test]
     fn provenance_filter_is_parsed_and_validated() {

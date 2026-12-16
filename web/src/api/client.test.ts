@@ -668,3 +668,22 @@ describe("HttpBridgeClient.flow：统一业务流程口径", () => {
     }));
   });
 });
+
+describe("HttpBridgeClient.gitDiff 基线", () => {
+  it("未暂存沿用无参端点；相对 HEAD 与 commit 区间显式写 baseline/base/head", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({ files: ["a.rs"], available: true }), { status: 200 });
+    });
+    const client = new HttpBridgeClient();
+    await client.gitDiff();
+    await client.gitDiff({ baseline: "head" });
+    await client.gitDiff({ baseline: "range", base: "HEAD~2", head: "HEAD" });
+    expect(urls).toEqual([
+      "/api/git-diff",
+      "/api/git-diff?baseline=head",
+      "/api/git-diff?baseline=range&base=HEAD%7E2&head=HEAD",
+    ]);
+  });
+});

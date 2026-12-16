@@ -103,8 +103,9 @@
   border-radius: 18px; border: 1px solid var(--border-hi); border-left-width: 3px;
   background: var(--bg-container); pointer-events: none;
 }
-.arch-card.is-container .container-header,
-.arch-card.is-container .expand-button { pointer-events: auto; cursor: grab; }
+.arch-card.is-container .container-header { pointer-events: auto; cursor: grab; }
+/* 收起/展开按钮是明确的可点击操作，不能继承容器的 grab 拖拽光标。 */
+.arch-card.is-container .expand-button { pointer-events: auto; cursor: pointer; }
 .arch-card.is-container.has-cycle { border-color: var(--sem-risk); }
 
 .expand-button {

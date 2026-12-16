@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
-  Controls,
   Handle,
   MiniMap,
   Position,
@@ -17,21 +16,33 @@ import type {
   ArchNode,
   ArchitectureView,
   AuditOverlay,
-  HierarchyTreeMode,
   ImpactOverlay,
 } from "../api/types";
 import { archEdgeVisual, archLayoutOptions, architectureLayoutGraph } from "../layout/archGraph";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
+import { buildDependencyTooltip } from "../components/dependencyInsight";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { auditCount, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "./overlayStyle";
 import { useElkLayout } from "../layout/useElkLayout";
-import { kindIcon, nodeKindLabel, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
+import { formatCompactCount, kindIcon, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { ARCH_LEGEND_ITEMS } from "../components/legendItems";
-import { ArchBreadcrumb, ArchGuardrailBanner, ARCH_ACTIVE_NODE_BUDGET, overActiveNodeBudget, type PendingExpansion } from "./archChrome";
+import {
+  ArchGuardrailBanner,
+  ARCH_ACTIVE_NODE_BUDGET,
+  overActiveNodeBudget,
+  scopeSegments,
+  type PendingExpansion,
+} from "./archChrome";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
 import type { ViewRecipe } from "../state/recipe";
-import { normalizeRecipe } from "../state/recipe";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+  type ContextPathItem,
+} from "../components/ViewShell";
 
 
 type LodLevel = "macro" | "mid" | "micro";
@@ -56,7 +67,7 @@ interface Props {
   data: ArchitectureView | null;
   loading: boolean;
   error: string | null;
-  /** 配方承载 `tree_mode` / `inline_samples`，工具栏直接改它。 */
+  /** 配方承载 `inline_samples` 与物理架构过滤，工具栏直接改它。 */
   recipe: ViewRecipe;
   onRecipe(next: ViewRecipe): void;
   scope: string | null;
@@ -72,11 +83,6 @@ interface Props {
   /** 聚合边点击：带上无损证据 ID，由上层按需拉 contributing 证据树。 */
   onEdge(edge: ArchEdge): void;
 }
-
-const TREE_MODE_LABELS: Record<HierarchyTreeMode, string> = {
-  physical: "物理包含树",
-  logical_domain: "业务域包含树",
-};
 
 const UNIT_KIND_LABELS: Record<string, string> = {
   workspace: "工作区",
@@ -99,6 +105,24 @@ type CardNode = Node<{
   onToggle(): void;
   onEnterScope(): void;
 } & Record<string, unknown>, "archCard">;
+
+/** 线稿图标：卡片底部指标统一「图标 + 数字」，不折行、不带单位长文案。 */
+function CardFileIcon() {
+  return (
+    <svg className="arch-metric-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2.75 1.5h4.1l2.4 2.4v6.6h-6.5z" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M6.85 1.5v2.4h2.4" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function CardLinesIcon() {
+  return (
+    <svg className="arch-metric-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M2 2.75h1.6M5.2 2.75H10M2 6h1.6M5.2 6H10M2 9.25h1.6M5.2 9.25H10" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function ArchCard({ data, selected }: NodeProps<CardNode>) {
   const node = data.arch;
@@ -125,7 +149,10 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
       <Handle type="target" position={targetPos} />
       <div className="container-header">
         <div className="card-kicker">
-          <span>{kindIcon(node.kind)} {nodeKindLabel(node.kind)}</span>
+          {/* 只保留更具体的物理单元标签（包/目录/文件），不再同时写「▦ 分组」与「包」。 */}
+          <span className="arch-unit-kind" title={`物理单元：${unitKindLabel(node.unit_kind)}`}>
+            {node.unit_kind === "file" ? kindIcon("file") : kindIcon("group")} {unitKindLabel(node.unit_kind)}
+          </span>
           <span className="tabular">L{node.topo_layer}</span>
         </div>
         <div className="arch-card-title">
@@ -138,12 +165,20 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
       {node.path && node.path !== node.label && shortPath(node.path, 30) !== node.label && (
         <div className="card-path" title={node.path}>{shortPath(node.path, 30)}</div>
       )}
-      <div className="card-metrics tabular">
-        <span>{node.file_count} 文件</span>
-        <span>{node.symbol_count} 符号</span>
-        <span>{node.loc} LOC</span>
-        <span title="Martin 不稳定性 I = Ce / (Ca + Ce)">I {node.instability.toFixed(2)}</span>
-        <span className="unit-kind">{unitKindLabel(node.unit_kind)}</span>
+      <div className="card-metrics tabular" title={`入度 ${node.in_degree} · 出度 ${node.out_degree} · 精确 LOC ${node.loc}`}>
+        <span className="metric-item" title={`${node.file_count} 个文件（含子目录内文件）`}>
+          <CardFileIcon />
+          {node.file_count}
+        </span>
+        <span className="metric-separator" aria-hidden="true">·</span>
+        <span className="metric-item" title={`代码行数（精确）：${node.loc} 行；符号数 ${node.symbol_count}（详见右栏检视器）`}>
+          <CardLinesIcon />
+          {formatCompactCount(node.loc)}
+        </span>
+        <span
+          className="metric-instability"
+          title={`Martin 不稳定性 I = 出度 / (入度 + 出度) = ${node.out_degree} / (${node.in_degree} + ${node.out_degree}) = ${node.instability.toFixed(2)}`}
+        >I {node.instability.toFixed(2)}</span>
       </div>
       {drillable && (
         <div className="arch-card-actions">
@@ -182,6 +217,9 @@ export function inspectorFromArch(node: ArchNode): InspectorNode {
     end_line: node.loc,
     in_degree: node.in_degree,
     out_degree: node.out_degree,
+    file_count: node.file_count,
+    symbol_count: node.symbol_count,
+    loc: node.loc,
   };
 }
 
@@ -189,8 +227,6 @@ export function ArchView({
   data,
   loading,
   error,
-  recipe,
-  onRecipe,
   scope,
   pendingExpansion,
   audit,
@@ -283,7 +319,12 @@ export function ArchView({
         type: "elk",
         source: edge.src,
         target: edge.dst,
-        data: { ...edge, ...(route ? { route } : {}), labelClass: visual.labelClass },
+        data: {
+          ...edge,
+          ...(route ? { route } : {}),
+          labelClass: visual.labelClass,
+          tooltip: buildDependencyTooltip(edge),
+        },
         label: visual.label,
         className: visual.className,
         style: {
@@ -319,52 +360,46 @@ export function ArchView({
     setLod((current) => nextLod(current, viewport.zoom));
   };
 
-  if (error) return <div className="view-message error">架构投影失败：{error}</div>;
-  if (!data || loading || layout.loading) return <div className="view-message"><span className="spinner" />正在计算分层架构…</div>;
-  if (layout.error) return <div className="view-message error">ELK 布局失败：{layout.error}</div>;
-  const activeNodes = data.nodes.length;
-  const overBudget = overActiveNodeBudget(activeNodes);
-  const hasDirectories = data.nodes.some((node) => node.kind === "directory");
-  return (
-    <div className="flow-view" ref={wrapRef} data-lod={lod}>
-      <div className="view-status">
-        <span className="tabular">{activeNodes} 活跃节点</span>
-        <span className="tabular">{data.edges.length} 聚合边</span>
-        <span className="arch-metrics tabular" title="Lakos 耦合指标：CCD 累计组件依赖 / ACD 平均组件依赖 / NCCD 归一化">
-          CCD {data.metrics.ccd} · ACD {data.metrics.acd.toFixed(2)} · NCCD {data.metrics.nccd.toFixed(3)}
-        </span>
-        <span className="tabular" title="容器级 SCC 归因与 MFAS 拆环建议">
-          {data.scc_attributions.length} 环 · {data.mfas_edges.length} 拆环建议
-        </span>
-        <label className="arch-tree-mode" title="包含树口径：物理包/目录树，或逻辑业务域树">
-          包含树
-          <select
-            value={recipe.archTreeMode}
-            onChange={(event) => {
-              const treeMode: HierarchyTreeMode = event.target.value === "logical_domain"
-                ? "logical_domain"
-                : "physical";
-              // 换树后旧的展开路径不存在：清空 expanded，避免展开到空白容器。
-              onRecipe(normalizeRecipe({ ...recipe, archTreeMode: treeMode, expanded: [] }));
-            }}
-          >
-            <option value="physical">{TREE_MODE_LABELS.physical}</option>
-            <option value="logical_domain">{TREE_MODE_LABELS.logical_domain}</option>
-          </select>
-        </label>
-        <button
-          className={`inline-samples-toggle${recipe.archInlineSamples ? " active" : ""}`}
-          title="是否内联最多 10 条证据样本；关掉后点边按 evidence_ids 按需取证据树"
-          aria-pressed={recipe.archInlineSamples}
-          onClick={() => onRecipe(normalizeRecipe({ ...recipe, archInlineSamples: !recipe.archInlineSamples }))}
-        >{recipe.archInlineSamples ? "样本: 内联" : "样本: 按需"}</button>
-        <button
-          className="direction-toggle"
-          title="切换架构分层流向"
-          onClick={() => setDirection((prev) => (prev === "DOWN" ? "RIGHT" : "DOWN"))}
-        >{direction === "DOWN" ? "方向: TB ↓" : "方向: LR →"}</button>
-        <button className="layout-reset" disabled={!interaction.canReset} onClick={interaction.resetLayout}>重置布局</button>
-      </div>
+  const activeNodes = data?.nodes.length ?? 0;
+  const overBudget = data !== null && overActiveNodeBudget(activeNodes);
+  const hasDirectories = Boolean(data?.nodes.some((node) => node.kind === "directory"));
+  const contextItems: ContextPathItem[] = scope
+    ? [
+      { label: "全局", title: "回到全局视图", onClick: () => onEnterScope(null) },
+      ...scopeSegments(scope).map((segment, index, segments) => {
+        const current = index === segments.length - 1;
+        const prefix = scopeSegments(scope).slice(0, index + 1).join("/");
+        return current
+          ? { label: segment, current: true, title: scope }
+          : { label: segment, title: `进入 ${prefix}`, onClick: () => onEnterScope(prefix) };
+      }),
+    ]
+    : [];
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="分层架构指标"
+      summary={`${activeNodes} 节点 · ${data.edges.length} 边 · ${data.scc_attributions.length} 环`}
+      metrics={[
+        { label: "活跃节点", value: activeNodes, hint: `软上限 ${ARCH_ACTIVE_NODE_BUDGET}` },
+        { label: "聚合边", value: data.edges.length, hint: "展开/收敛后的容器级连线" },
+        { label: "CCD 累计组件依赖", value: data.metrics.ccd, hint: "Lakos 累计组件依赖" },
+        { label: "ACD 平均组件依赖", value: data.metrics.acd.toFixed(2), hint: "Average Component Dependency" },
+        { label: "NCCD 归一化耦合", value: data.metrics.nccd.toFixed(3), hint: "Normalized CCD" },
+        { label: "容器级 SCC 归因", value: data.scc_attributions.length, hint: "强连通分量", tone: data.scc_attributions.length > 0 ? "warn" : "default" },
+        { label: "MFAS 拆环建议", value: data.mfas_edges.length, hint: "反馈边集合建议", tone: data.mfas_edges.length > 0 ? "warn" : "default" },
+      ]}
+    />
+  ) : undefined;
+  const primaryAction = scope ? (
+    <button
+      type="button"
+      className="view-action"
+      title={`在依赖结构矩阵里查看 ${scope} 的耦合密度`}
+      onClick={() => onOpenInDsm(scope, hasDirectories)}
+    >在 DSM 查看此目录</button>
+  ) : undefined;
+  const banner = (overBudget || pendingExpansion) ? (
+    <>
       {overBudget && (
         <div className="arch-budget-banner" role="status">
           <strong>活跃节点 {activeNodes} 超过 {ARCH_ACTIVE_NODE_BUDGET}</strong>
@@ -372,7 +407,6 @@ export function ArchView({
           <button type="button" onClick={() => onOpenInDsm(scope, hasDirectories)}>一键切换到 DSM</button>
         </div>
       )}
-      <ArchBreadcrumb scope={scope} onEnterScope={onEnterScope} onOpenInDsm={onOpenInDsm} />
       {pendingExpansion && (
         <ArchGuardrailBanner
           pending={pendingExpansion}
@@ -382,6 +416,18 @@ export function ArchView({
           onDismiss={onDismissExpansion}
         />
       )}
+    </>
+  ) : undefined;
+
+  let body;
+  if (error) {
+    body = <div className="view-message error">架构投影失败：{error}</div>;
+  } else if (!data || loading || layout.loading) {
+    body = <div className="view-message"><span className="spinner" />正在计算分层架构…</div>;
+  } else if (layout.error) {
+    body = <div className="view-message error">ELK 布局失败：{layout.error}</div>;
+  } else {
+    body = (
       <ReactFlow
         className={spacePan ? SPACE_PAN_CLASS : undefined}
         nodes={interaction.nodes}
@@ -420,7 +466,13 @@ export function ArchView({
       >
         <Background gap={24} size={1} color="var(--grid-dot)" />
         <CanvasLegend title="架构图例" items={ARCH_LEGEND_ITEMS} />
-        <Controls showInteractive={false} />
+        <FlowCanvasControlIsland
+          direction={direction}
+          onToggleDirection={() => setDirection((prev) => (prev === "DOWN" ? "RIGHT" : "DOWN"))}
+          onReset={interaction.resetLayout}
+          canReset={interaction.canReset}
+          fitPadding={0.12}
+        />
         {showMiniMap && (
           <MiniMap
             pannable
@@ -436,6 +488,22 @@ export function ArchView({
           />
         )}
       </ReactFlow>
-    </div>
+    );
+  }
+
+  return (
+    <ViewShell
+      className="flow-view"
+      ariaLabel="分层架构"
+      dataLod={lod}
+      {...(contextItems.length > 0 ? { contextPath: <ViewContextPath items={contextItems} /> } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
+      {...(banner ? { banner } : {})}
+    >
+      <div className="arch-canvas-wrap" ref={wrapRef}>
+        {body}
+      </div>
+    </ViewShell>
   );
 }

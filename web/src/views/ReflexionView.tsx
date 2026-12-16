@@ -19,7 +19,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -36,6 +35,7 @@ import type {
   ReflexionModule,
   ReflexionResponse,
 } from "../api/types";
+import { Button } from "../components/Button";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { CLUSTER_LEGEND_ITEMS, REFLEX_LEGEND_ITEMS } from "../components/legendItems";
@@ -43,6 +43,11 @@ import { shortPath, type InspectorNode } from "../components/ui";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
 import { LayoutFitController } from "./dataModelFit";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewShell,
+} from "../components/ViewShell";
 import {
   CLUSTER_FILE_ROWS,
   REFLEXION_LAYOUT_OPTIONS,
@@ -57,10 +62,10 @@ import {
 import { useElkLayout } from "../layout/useElkLayout";
 import { parseArchSpec } from "../state/archSpec";
 import type { ViewRecipe } from "../state/recipe";
-import { ReflexionToolbar } from "./ReflexionToolbar";
 import {
   UNMAPPED_NODE_ID,
   clusterBudgetError,
+  clusterSummaryLine,
   clusterEdgeTitle,
   cohesionPercent,
   divergentClass,
@@ -278,7 +283,7 @@ interface Props {
   onBusinessEmpty(empty: boolean): void;
 }
 
-export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusinessEmpty }: Props) {
+export function ReflexionView({ client, recipe, onNode, onEdge, onBusinessEmpty }: Props) {
   const spacePan = useSpacePan();
   const mode = recipe.reflexionMode;
   const clusterQueryParams = useMemo(() => clusterParams(recipe), [recipe]);
@@ -415,14 +420,10 @@ export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusi
 
   const interaction = useInteractiveGraph(baseNodes, baseEdges);
 
-  const resetFilters = () => onRecipe({
-    ...recipe,
-    reflexionScope: null,
-    reflexionViolationsOnly: false,
-    clusterResolution: 1,
-    clusterHideIsolated: true,
-    clusterMinSize: 2,
-  });
+  const resetLayout = () => {
+    interaction.resetLayout();
+    setFitRequest((previous) => previous + 1);
+  };
 
   const loadDraft = () => {
     if (mode !== "cluster") return;
@@ -489,7 +490,11 @@ export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusi
         nodeCount={baseNodes.length}
         request={fitRequest}
       />
-      <Controls showInteractive={false} />
+      <FlowCanvasControlIsland
+        onReset={resetLayout}
+        canReset={interaction.canReset}
+        fitPadding={0.08}
+      />
     </ReactFlow>
   );
 
@@ -540,9 +545,8 @@ export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusi
                 setSpecError(null);
               }}
             />
-            <button
-              type="button"
-              className="primary-button"
+            <Button
+              variant="primary"
               disabled={specDraft.trim() === ""}
               onClick={() => {
                 try {
@@ -552,7 +556,7 @@ export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusi
                   setSpecError(error instanceof Error ? error.message : String(error));
                 }
               }}
-            >用这份规则反射</button>
+            >用这份规则反射</Button>
             {specError && <span className="error">{specError}</span>}
             <span className="muted">
               也可以让宿主先跑 `karta arch spec --out archspec.json`，再用 `?archspec=archspec.json` 打开。
@@ -573,36 +577,95 @@ export function ReflexionView({ client, recipe, onRecipe, onNode, onEdge, onBusi
     stage = flow;
   }
 
-  return (
-    <div className="reflexion-view">
-      <ReflexionToolbar
-        recipe={recipe}
-        cluster={cluster}
-        reflexion={reflexion}
-        draftBusy={draftBusy}
-        onRecipe={onRecipe}
-        onDraft={loadDraft}
-        onResetFilters={resetFilters}
-        onResetLayout={() => {
-          interaction.resetLayout();
-          setFitRequest((previous) => previous + 1);
-        }}
-        canResetLayout={interaction.canReset}
-        active={{ nodes: interaction.nodes.length, edges: links.length }}
-      />
-      {draftError && <div className="view-message error">草案生成失败：{draftError}</div>}
-      <div className="contracts-canvas reflexion-canvas">{stage}</div>
-      {projection && (projection.warnings.length > 0 || projection.summary.unmapped_files > 0) && (
-        <div className="reflexion-notes">
-          {projection.summary.unmapped_files > 0 && (
-            <span>⚠ {projection.summary.unmapped_files} 个文件未归档到任何模块</span>
-          )}
-          {projection.warnings.slice(0, 3).map((warning) => (
-            <span key={warning} className="muted">{warning}</span>
-          ))}
+  const active = { nodes: interaction.nodes.length, edges: links.length };
+  const summaryPill = mode === "cluster" && cluster ? (
+    <MetricsPopover
+      title="业务域聚类摘要"
+      summary={`${cluster.summary.cluster_count} 域 · ${cluster.summary.file_count} 文件`}
+      metrics={[
+        { label: "核心口径", value: clusterSummaryLine(cluster.summary), hint: "core 确定性聚类" },
+        { label: "模块度", value: cluster.summary.modularity.toFixed(3), hint: "Modularity" },
+        { label: "分辨率 γ", value: cluster.summary.resolution.toFixed(2), hint: "γ 越大越倾向细粒度子域" },
+        { label: "迭代次数", value: cluster.summary.iterations, hint: "聚类收敛轮数" },
+        { label: "聚类边数", value: cluster.summary.edge_count, hint: "跨域依赖边" },
+        { label: "孤立文件", value: cluster.summary.isolated_count, hint: "没有任何依赖连边", tone: cluster.summary.isolated_count > 0 ? "warn" : "default" },
+        { label: "未展示", value: `${cluster.summary.omitted_cluster_count} 域 / ${cluster.summary.omitted_file_count} 文件`, hint: "小于最小域文件数或超出上限", tone: cluster.summary.omitted_cluster_count > 0 || cluster.summary.omitted_file_count > 0 ? "warn" : "default" },
+        { label: "活跃节点 / 边", value: `${active.nodes} / ${active.edges}`, hint: "画布上真实渲染规模" },
+      ]}
+    >
+      {cluster.hints.length > 0 && <div className="metrics-note">{cluster.hints.join(" · ")}</div>}
+    </MetricsPopover>
+  ) : mode === "reflect" && projection ? (
+    <MetricsPopover
+      title="逻辑反射摘要"
+      summary={`✓ ${projection.summary.convergent_count} · ⚠ ${projection.summary.divergent_count} · ○ ${projection.summary.absent_count}`}
+      metrics={[
+        { label: "模块 / 文件", value: `${projection.summary.module_count} / ${projection.summary.file_count}`, hint: "规则文件声明的模块与文件" },
+        { label: "已归档 / 未归档文件", value: `${projection.summary.mapped_files} / ${projection.summary.unmapped_files}`, hint: "不在 [[modules]] include 范围即未归档", tone: projection.summary.unmapped_files > 0 ? "warn" : "default" },
+        { label: "✓ 一致 convergent", value: projection.summary.convergent_count, tone: "good", hint: "规则允许的依赖" },
+        { label: "⚠ 违规 divergent", value: projection.summary.divergent_count, tone: projection.summary.divergent_count > 0 ? "risk" : "good", hint: "命中 forbid 或 allowlist 未声明" },
+        { label: "forbid 命中", value: projection.summary.forbidden_count, hint: "显式 forbid 规则" },
+        { label: "○ 缺失 absent", value: projection.summary.absent_count, hint: "规则要求但代码里没有的依赖" },
+        { label: "allow / forbid 规则", value: `${projection.summary.allow_rules} / ${projection.summary.forbid_rules}`, hint: "karta.arch.toml 声明" },
+        { label: "活跃节点 / 边", value: `${active.nodes} / ${active.edges}`, hint: "画布上真实渲染规模" },
+        { label: "边截断", value: projection.truncated ? "已截断" : "未截断", tone: projection.truncated ? "warn" : "default", hint: "跨模块边按 src/dst 稳定排序" },
+      ]}
+    >
+      {projection.truncated && (
+        <div className="metrics-note">
+          跨模块边按 src/dst 稳定排序后截断：显示 {projection.edges.length} 条边（过滤后、截断前口径见上方计数）。
         </div>
       )}
-      {draft && <DraftDialog draft={draft} onClose={() => setDraft(null)} />}
+      {projection.summary.unmapped_files > 0 && (
+        <div className="metrics-note">⚠ {projection.summary.unmapped_files} 个文件未归档到任何模块。</div>
+      )}
+      {projection.warnings.slice(0, 3).map((warning) => (
+        <div className="metrics-note" key={warning}>{warning}</div>
+      ))}
+    </MetricsPopover>
+  ) : undefined;
+  const primaryAction = (
+    <button
+      type="button"
+      className="view-action"
+      title="用 core 的确定性聚类生成一份可提交的 karta.arch.toml 草案（只读，不写磁盘）"
+      disabled={mode !== "cluster" || draftBusy}
+      onClick={loadDraft}
+    >{draftBusy ? "生成中…" : "生成 arch 草案"}</button>
+  );
+  const hasNotes = Boolean(
+    draftError
+    || (projection && (
+      projection.warnings.length > 0
+      || projection.summary.unmapped_files > 0
+      || projection.truncated
+    )),
+  );
+  const banner = hasNotes ? (
+    <div className="view-banner warning" role="status">
+      {draftError && <strong>草案生成失败：{draftError}</strong>}
+      {projection?.truncated && (
+        <span>跨模块边按 src/dst 稳定排序后截断：显示 {projection.edges.length} 条边。</span>
+      )}
+      {projection && projection.summary.unmapped_files > 0 && (
+        <span>⚠ {projection.summary.unmapped_files} 个文件未归档到任何模块。</span>
+      )}
+      {projection?.warnings.slice(0, 3).map((warning) => (
+        <span key={warning}>{warning}</span>
+      ))}
     </div>
+  ) : undefined;
+
+  return (
+    <ViewShell
+      className="reflexion-view"
+      ariaLabel="业务域聚类与逻辑反射"
+      {...(summaryPill ? { summaryPill } : {})}
+      primaryAction={primaryAction}
+      {...(banner ? { banner } : {})}
+    >
+      <div className="contracts-canvas reflexion-canvas">{stage}</div>
+      {draft && <DraftDialog draft={draft} onClose={() => setDraft(null)} />}
+    </ViewShell>
   );
 }

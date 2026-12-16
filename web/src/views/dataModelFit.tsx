@@ -11,9 +11,9 @@
  * 口径:
  * - 只有「布局身份」（模式 + 焦点表 + 跳数 + ELK 坐标签名）+ 全部节点完成测量
  *   + 画布容器量出非零尺寸 + 受控 `nodes` 已追上布局时才 fit 一次;
- * - hover / 选中 / Inspector / Audit·Blast overlay / 拖拽 / 仅面板尺寸变化都不改
+ * - hover / 选中 / Inspector / 图健康与影响面高亮 / 拖拽 / 仅面板尺寸变化都不改
  *   布局身份，因此不会重置用户的缩放与平移;
- * - 手动 Fit View（`<Controls />`）不受影响；「重置布局」用 `request` 序号显式
+ * - 手动 Fit View（共享 CanvasControlIsland 控制岛）不受影响；「重置布局」用 `request` 序号显式
  *   请求一次全图适配（reset 的既有语义是回到布局坐标，回到全图是它的明确延伸）。
  */
 

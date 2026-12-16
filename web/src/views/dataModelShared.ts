@@ -373,6 +373,17 @@ type DataFilterInput = Pick<
   "dataFocusTable" | "dataScope" | "dataSharedWritesOnly"
 >;
 
+/** 数据模型「重置筛选」的基准值；与 recipe 默认值保持一致，左栏与空态共用。 */
+export const DATA_DEFAULTS = {
+  dataMode: "ownership",
+  dataFocusTable: null,
+  dataScope: null,
+  dataSharedWritesOnly: false,
+  dataErdHops: 1,
+  dataLimit: 80,
+  dataHideTests: true,
+} as const;
+
 /** 是否设置了任何数据模型筛选（用于区分「没有数据源」与「筛掉了」两种空态）。 */
 export function hasDataFilters(recipe: DataFilterInput): boolean {
   return (recipe.dataFocusTable ?? "").trim().length > 0

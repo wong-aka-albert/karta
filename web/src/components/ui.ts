@@ -1,4 +1,4 @@
-import type { Confidence, ContributingView, EdgeScope, PathEdge, Provenance, Relation } from "../api/types";
+import type { Confidence, ContributingView, EdgeScope, PathEdge, Provenance, Relation, ArchEdge } from "../api/types";
 
 /** 检视器里一条可点明细（目前用于业务域卡片的错位文件）。 */
 export interface InspectorDetailItem {
@@ -55,6 +55,10 @@ export interface InspectorNode {
   parent_scope?: string;
   in_degree?: number;
   out_degree?: number;
+  /** 架构聚合卡片移入检视器的规模事实（文件数、符号数、精确 LOC）。 */
+  file_count?: number;
+  symbol_count?: number;
+  loc?: number;
   /** 结构化明细：卡片上的徽标（如「⚠ 2 错位」）必须能在这里落到实处。 */
   details?: InspectorDetailSection[];
   /** 业务流程节点事实（仅 `flow` 视图填充）。 */
@@ -65,11 +69,18 @@ export type InspectorValue =
   | { type: "node"; node: InspectorNode }
   | { type: "edge"; title: string; links: PathEdge[] }
   /** v1 证据树：Package → FilePair → file:line（DSM 单元格 / 架构聚合边共用）。 */
-  | { type: "evidence"; title: string; view: ContributingView };
+  | { type: "evidence"; title: string; view: ContributingView; /** 聚合边元数据（若有），仅用于精确的定性提示计数。 */ edge?: ArchEdge };
 
 export interface SourceRequest {
   file: string;
   line: number;
+}
+
+/** 列表紧凑展示：去掉 `file:` 前缀与目录，只留短文件名；完整路径留给 title。 */
+export function fileName(path: string): string {
+  const clean = path.replace(/^file:/, "").replace(/\\/g, "/");
+  const parts = clean.split("/").filter((part) => part !== "");
+  return parts[parts.length - 1] ?? clean;
 }
 
 export function shortPath(path: string, maxLen = 28): string {
@@ -276,6 +287,31 @@ export function relationShortLabel(relation: Relation): string {
   }
 }
 
+/** 关系类型的基础概念解释（§5.2）：悬停类型胶囊 / 构成行时直接说人话，不堆术语。 */
+export const RELATION_HINTS: Record<Relation, string> = {
+  calls: "A 的函数或方法里调用了 B 的函数或方法",
+  imports: "A 在文件里用 import / use / require 引入了 B",
+  references: "A 的代码里提到了 B 的类型、常量或符号（不一定直接调用）",
+  has_field: "A 的结构体/类里包含一个来自 B 的字段（A 拥有一个 B）",
+  implements: "A 的结构体/类实现了 B 定义的接口 / trait",
+  inherits: "A 的类/接口继承了 B 的类/接口",
+  uses: "A 的函数参数或返回值里用到了 B 的类型",
+  manifest_dep: "A 的配置文件（如 Cargo.toml、package.json）声明依赖了 B",
+  contains: "A 包含 B",
+  defines: "A 定义了 B",
+  calls_endpoint: "A 的客户端/前端发请求调用了 B 的后端接口",
+  handled_by: "这个后端接口由 B 的处理函数负责响应",
+  reads_table: "A 的代码读取了数据库表 B",
+  writes_table: "A 的代码修改了数据库表 B",
+  foreign_key: "数据表 A 的字段外键关联指向父表 B",
+  publishes_event: "A 发出 B 通道的异步事件",
+  subscribes_event: "A 消费 B 通道的异步事件",
+};
+
+export function relationHint(relation: Relation): string {
+  return RELATION_HINTS[relation];
+}
+
 /** 置信度不裸露 `EXTRACTED`/`INFERRED`。 */
 export function confidenceLabel(confidence: Confidence): string {
   return confidence === "EXTRACTED" ? "源码直连" : "跨文件解析";
@@ -291,6 +327,21 @@ export function truncateReasonLabel(reason: string | null): string {
     case "limit": return "数量上限";
     default: return "预算上限";
   }
+}
+
+/** 紧凑数量：用于卡片单行指标（如 40600 → 40.6k），不改变精确值所在的 title / 右栏。 */
+export function formatCompactCount(value: number): string {
+  const absolute = Math.abs(value);
+  if (absolute < 1_000) return String(value);
+  const units: Array<[number, string]> = [[1_000_000_000, "b"], [1_000_000, "m"], [1_000, "k"]];
+  for (const [factor, suffix] of units) {
+    if (absolute >= factor) {
+      const scaled = value / factor;
+      const digits = Math.abs(scaled) >= 100 ? 0 : 1;
+      return `${scaled.toFixed(digits).replace(/\.0$/, "")}${suffix}`;
+    }
+  }
+  return String(value);
 }
 
 export function kindIcon(kind: string): string {

@@ -35,6 +35,7 @@ import type {
   FlowParams,
   FlowSnapshotBundle,
   GitDiff,
+  GitDiffQuery,
   HierarchyTreeMode,
   ImpactOverlay,
   IndexStatus,
@@ -595,8 +596,13 @@ export class HttpBridgeClient implements DataClient {
     });
   }
 
-  gitDiff(): Promise<GitDiff> {
-    return this.request(`/api/git-diff`);
+  gitDiff(options: GitDiffQuery = {}): Promise<GitDiff> {
+    const baseline = options.baseline ?? "unstaged";
+    if (baseline === "unstaged") return this.request(`/api/git-diff`);
+    const query = queryString(baseline === "range"
+      ? { baseline, base: options.base, head: options.head }
+      : { baseline });
+    return this.request(`/api/git-diff?${query}`);
   }
 
   async source(file: string, start: number, end: number): Promise<SourceResponse> {
@@ -962,7 +968,7 @@ export class WasmClient implements DataClient {
     return this.project({ method: "impact", targets: JSON.stringify(targets), depth, limit });
   }
 
-  gitDiff(): Promise<GitDiff> {
+  gitDiff(_options?: GitDiffQuery): Promise<GitDiff> {
     return Promise.resolve({ files: [], available: false });
   }
 

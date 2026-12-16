@@ -75,18 +75,25 @@
 .domain-file-foot { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 9.5px; flex: none; }
 .domain-leak { color: var(--sem-risk); font-weight: 600; }
 
-/* 域容器：头部 + 角色条 + 四列标题（列标题只是阅读锚点，不参与命中）。 */
+/* 域容器：头部 + 角色条 + 活跃列标题（列标题只是阅读锚点，不参与命中）。 */
 .domain-frame {
-  width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px;
+  width: 100%; height: 100%; display: flex; flex-direction: column; gap: 6px; padding-top: 8px;
   border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg-canvas);
 }
-.domain-frame-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px 0; }
-.domain-frame-kicker { color: var(--text-muted); font-size: 9px; letter-spacing: .08em; }
-.domain-frame-head strong { color: var(--text-primary); font-size: 12px; }
-.domain-frame > .domain-role-bar { margin: 0 10px; }
+.domain-frame-head {
+  display: flex; align-items: baseline; gap: 6px; padding: 0 12px;
+  flex-wrap: nowrap; white-space: nowrap; min-width: 0; overflow: hidden;
+}
+.domain-frame-kicker { flex: none; color: var(--text-muted); font-size: 9px; letter-spacing: .08em; }
+.domain-frame-head strong {
+  color: var(--text-primary); font-size: 12px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.domain-frame-head .muted { flex: none; font-size: 10.5px; white-space: nowrap; }
+.domain-frame > .domain-role-bar { margin: 0 12px; flex: none; }
 .domain-frame-columns {
-  display: flex; justify-content: space-around; padding: 0 6px;
-  color: var(--text-muted); font-size: 9px; letter-spacing: .04em;
+  display: flex; justify-content: space-around; padding: 0 12px; flex: none;
+  color: var(--text-muted); font-size: 9.5px; letter-spacing: .04em; white-space: nowrap;
 }
 .domain-frame-columns > span { color: var(--role-color); }
 
@@ -104,7 +111,7 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .domain-card-title:hover { color: var(--accent); }
-.domain-card-metrics { display: flex; gap: 8px; color: var(--text-secondary); font-size: 10px; }
+.domain-card-metrics { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--text-secondary); font-size: 10px; }
 .domain-card-smells { color: var(--text-muted); font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 共享底座停靠卡：虚线边框表明“不是业务域”。 */
@@ -125,6 +132,7 @@
 .domain-edge-absent { color: var(--sem-external); }
 .domain-edge-unmapped { color: var(--text-muted); }
 .domain-edge-plain { color: var(--text-muted); }
+.domain-edge-cycle { color: var(--mfas-break); font-weight: 600; }
 
 /* ---------- 形态 3：物理-逻辑 Alluvial ---------- */
 .alluvial-stage { display: flex; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
@@ -248,3 +256,4 @@
 /* 域卡片上的四态角标：只在「四态叠加」开启时出现。 */
 .domain-divergent { color: var(--sem-risk); font-weight: 600; }
 .domain-absent { color: var(--sem-external); }
+.domain-cycle { color: var(--mfas-break); font-weight: 600; white-space: nowrap; }

@@ -21,6 +21,8 @@ import type {
   ViewFilters,
 } from "../api/types";
 import { shortPath, type InspectorNode } from "../components/ui";
+import { MetricsPopover, ViewShell } from "../components/ViewShell";
+import { normalizeRecipe, type ViewRecipe } from "../state/recipe";
 import { useData } from "../hooks/useData";
 import {
   layoutAlluvial,
@@ -38,6 +40,9 @@ import {
 interface Props {
   client: DataClient;
   filters: ViewFilters;
+  /** 投影口径（面积 / 只看错放 / 选中流带）由 App 注入同一份 ViewRecipe；省略时退化为旧默认。 */
+  recipe?: ViewRecipe;
+  onRecipe?(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onBusinessEmpty(empty: boolean): void;
   refreshToken?: number;
@@ -320,15 +325,25 @@ function MisplacedPanel({
 export function DomainAlignmentView({
   client,
   filters,
+  recipe,
+  onRecipe,
   onNode,
   onBusinessEmpty,
   refreshToken = 0,
 }: Props) {
   const query = useData(() => client.alignment(filters), [client, filters, refreshToken]);
   const view = query.data;
-  const [weight, setWeight] = useState<AlluvialWeight>("file_count");
-  const [onlyMisplaced, setOnlyMisplaced] = useState(false);
-  const [selectedRibbon, setSelectedRibbon] = useState<string | null>(null);
+  const weight: AlluvialWeight = recipe?.alignmentWeight ?? "file_count";
+  const onlyMisplaced = recipe?.alignmentOnlyMisplaced ?? false;
+  const [localSelected, setLocalSelected] = useState<string | null>(null);
+  const selectedRibbon = recipe ? recipe.alignmentSelected : localSelected;
+  const chooseRibbon = (next: string | null) => {
+    if (recipe && onRecipe) {
+      onRecipe(normalizeRecipe({ ...recipe, alignmentSelected: next }));
+    } else {
+      setLocalSelected(next);
+    }
+  };
   const [bounds, setBounds] = useState<Size>({ width: 900, height: 560 });
   const [canvasEl, setCanvasEl] = useState<HTMLDivElement | null>(null);
 
@@ -377,6 +392,25 @@ export function DomainAlignmentView({
     })
     : [];
   const empty = view !== null && view.left_nodes.length === 0 && view.right_nodes.length === 0;
+  const misplacedPercent = layout ? (layout.misplacedRatio * 100).toFixed(0) : "0";
+  const summaryPill = view ? (
+    <MetricsPopover
+      title="物理-逻辑对齐质量"
+      summary={`物理 ${view.left_nodes.length} → 逻辑 ${view.right_nodes.length} · 错放 ${misplacedPercent}%`}
+      metrics={[
+        { label: "物理目录节点", value: view.left_nodes.length, hint: "左列物理 Package / TopDir" },
+        { label: "逻辑域节点", value: view.right_nodes.length, hint: "右列逻辑域 + 共享底座" },
+        { label: "流带数", value: view.ribbons.length, hint: "物理 → 逻辑文件流" },
+        { label: "错放权重占比", value: `${misplacedPercent}%`, hint: "is_misplaced 流带按当前面积口径加权", tone: layout && layout.misplacedRatio > 0 ? "warn" : "good" },
+        ...metrics.map((row) => ({ label: row.label, value: row.value, hint: row.hint })),
+      ]}
+    />
+  ) : undefined;
+  const banner = view && view.ribbons.length === 0 && !empty ? (
+    <div className="view-banner warning" role="status">
+      左右两列之间没有任何文件流：物理与逻辑完全无关，或投影被截断。
+    </div>
+  ) : undefined;
 
   let stage: React.ReactNode;
   if (query.error) {
@@ -404,7 +438,7 @@ export function DomainAlignmentView({
             layout={layout}
             weight={weight}
             selectedRibbon={selectedRibbon}
-            onSelectRibbon={(ribbon) => setSelectedRibbon(ribbon ? ribbon.id : null)}
+            onSelectRibbon={(ribbon) => chooseRibbon(ribbon ? ribbon.id : null)}
             onNode={onNode}
             onlyMisplaced={onlyMisplaced}
           />
@@ -413,7 +447,7 @@ export function DomainAlignmentView({
           view={view}
           layout={layout}
           onPick={(ribbon) => {
-            setSelectedRibbon(ribbon.id);
+            chooseRibbon(ribbon.id);
             onNode(inspectorFromAlignmentRibbon(
               {
                 left_id: ribbon.leftId,
@@ -435,58 +469,13 @@ export function DomainAlignmentView({
   }
 
   return (
-    <div className="domain-alignment-view">
-      <div className="business-toolbar domain-alignment-toolbar">
-        <div className="business-focus">
-          <span>ALLUVIAL</span>
-          <strong>物理-逻辑对齐</strong>
-        </div>
-        {view && (
-          <span className="contract-summary tabular" title="流带规模与错放占比">
-            <span>{view.left_nodes.length} 物理 → {view.right_nodes.length} 逻辑</span>
-            <span>{view.ribbons.length} 流带</span>
-            {layout && layout.misplacedRatio > 0 && (
-              <span className="domain-leak" title="错放流带的权重占比">
-                错放 {(layout.misplacedRatio * 100).toFixed(0)}%
-              </span>
-            )}
-          </span>
-        )}
-        <label className="alluvial-weight" title="流带高度口径">
-          面积
-          <select value={weight} onChange={(event) => setWeight(event.target.value as AlluvialWeight)}>
-            <option value="file_count">文件数</option>
-            <option value="loc">LOC</option>
-          </select>
-        </label>
-        <button
-          type="button"
-          className={onlyMisplaced ? "summary-pill active" : "summary-pill"}
-          aria-pressed={onlyMisplaced}
-          title="淡化非错放流带，只突出物理 ≠ 逻辑的支流"
-          onClick={() => setOnlyMisplaced((value) => !value)}
-        >只看错放</button>
-        <button
-          type="button"
-          className="summary-pill"
-          disabled={selectedRibbon === null}
-          onClick={() => setSelectedRibbon(null)}
-        >清除选中</button>
-      </div>
-      {metrics.length > 0 && (
-        <div className="domain-metrics" role="note" aria-label="对齐质量指标">
-          {metrics.map((row) => (
-            <span key={row.key} title={row.hint}>
-              <span className="domain-metric-label">{row.label}</span>
-              <strong className="tabular">{row.value}</strong>
-            </span>
-          ))}
-        </div>
-      )}
+    <ViewShell
+      className="domain-alignment-view"
+      ariaLabel="物理-逻辑对齐"
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="contracts-canvas domain-alignment-canvas">{stage}</div>
-      {view && view.ribbons.length === 0 && !empty && (
-        <div className="reflexion-notes"><span className="muted">左右两列之间没有任何文件流：物理与逻辑完全无关，或投影被截断。</span></div>
-      )}
-    </div>
+    </ViewShell>
   );
 }

@@ -12,6 +12,23 @@ const CONTRACT_PROTOCOLS: readonly ContractProtocol[] = ["http", "rpc", "mcp"];
 const CONTRACT_HEALTH: readonly ContractHealth[] = ["connected", "dangling_client", "orphan_server"];
 const EVENT_BROKERS: readonly EventBroker[] = ["kafka", "amqp", "nats", "redis", "bus"];
 const EVENT_HEALTH: readonly EventChannelHealth[] = ["connected", "unconsumed", "orphan_consumer"];
+const TREEMAP_METRICS: readonly ViewRecipe["treemapArea"][] = [
+  "loc",
+  "symbol_count",
+  "cross_coupling",
+  "unresolved_count",
+  "isolated_symbol_count",
+  "revision_count",
+];
+const TREEMAP_TINTS: readonly ViewRecipe["treemapTint"][] = [
+  "auto",
+  "domain",
+  "confidence",
+  "entropy",
+  "churn",
+  "leak",
+  "metric",
+];
 
 function listValue<T extends string>(raw: string | null, allowed: readonly T[]): T[] {
   if (raw === null) return [];
@@ -51,7 +68,7 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("depth", String(normalized.pathDepth));
   params.set("expanded", [...normalized.expanded].sort().join(","));
   if (normalized.archScope) params.set("arch_scope", normalized.archScope);
-  params.set("arch_tree_mode", normalized.archTreeMode);
+  // 分层架构只绑定物理工程结构，不再序列化包含树参数。
   params.set("inline_samples", normalized.archInlineSamples ? "1" : "0");
   params.set("dsm_granularity", normalized.dsmGranularity);
   params.set("dsm_sequencing", normalized.dsmSequencing);
@@ -104,6 +121,15 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   if (normalized.eventsTopicPrefix) params.set("event_topic_prefix", normalized.eventsTopicPrefix);
   params.set("event_limit", String(normalized.eventsLimit));
   params.set("event_hide_tests", normalized.eventsHideTests ? "1" : "0");
+  params.set("domain_show_rules", normalized.domainShowRules ? "1" : "0");
+  params.set("domain_show_dock", normalized.domainShowDock ? "1" : "0");
+  params.set("alignment_weight", normalized.alignmentWeight);
+  params.set("alignment_only_misplaced", normalized.alignmentOnlyMisplaced ? "1" : "0");
+  if (normalized.alignmentSelected) params.set("alignment_selected", normalized.alignmentSelected);
+  params.set("treemap_area", normalized.treemapArea);
+  params.set("treemap_tint", normalized.treemapTint);
+  params.set("treemap_color_metric", normalized.treemapColorMetric);
+  params.set("path_calls_only", normalized.pathCallsOnly ? "1" : "0");
   return params.toString();
 }
 
@@ -123,7 +149,6 @@ export function parseRecipe(hash: string): ViewRecipe {
     to: params.get("to") || null,
     expanded: (params.get("expanded") ?? "").split(",").filter(Boolean),
     archScope: params.get("arch_scope") || null,
-    archTreeMode: params.get("arch_tree_mode") === "logical_domain" ? "logical_domain" : "physical",
     archInlineSamples: boolValue(params.get("inline_samples"), defaults.archInlineSamples),
     dsmGranularity:
       params.get("dsm_granularity") === "package"
@@ -202,5 +227,15 @@ export function parseRecipe(hash: string): ViewRecipe {
     eventsTopicPrefix: params.get("event_topic_prefix") || null,
     eventsLimit: numberValue(params.get("event_limit"), defaults.eventsLimit),
     eventsHideTests: boolValue(params.get("event_hide_tests"), defaults.eventsHideTests),
+    domainShowRules: boolValue(params.get("domain_show_rules"), defaults.domainShowRules),
+    domainShowDock: boolValue(params.get("domain_show_dock"), defaults.domainShowDock),
+    alignmentWeight: params.get("alignment_weight") === "loc" ? "loc" : "file_count",
+    alignmentOnlyMisplaced: boolValue(params.get("alignment_only_misplaced"), defaults.alignmentOnlyMisplaced),
+    alignmentSelected: params.get("alignment_selected") || null,
+    treemapArea: listValue(params.get("treemap_area"), TREEMAP_METRICS)[0] ?? defaults.treemapArea,
+    treemapTint: listValue(params.get("treemap_tint"), TREEMAP_TINTS)[0] ?? defaults.treemapTint,
+    treemapColorMetric: listValue(params.get("treemap_color_metric"), TREEMAP_METRICS)[0]
+      ?? defaults.treemapColorMetric,
+    pathCallsOnly: boolValue(params.get("path_calls_only"), defaults.pathCallsOnly),
   });
 }

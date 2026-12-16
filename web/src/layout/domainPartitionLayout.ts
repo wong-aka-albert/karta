@@ -86,7 +86,7 @@ export const DOMAIN_PARTITION_LAYOUT_OPTIONS: Record<string, string> = {
   "elk.spacing.edgeNode": "22",
   "elk.spacing.edgeEdge": "12",
   "elk.layered.mergeEdges": "false",
-  "elk.padding": "[top=34,left=18,bottom=18,right=18]",
+  "elk.padding": "[top=80,left=18,bottom=18,right=18]",
 };
 
 /** 全景布局：域卡片 + Dock 卡片，不做分区（分区只用于域内部）。 */
@@ -205,7 +205,7 @@ export function domainPartitionGraph(input: DomainPartitionInput): ElkNode {
           "elk.direction": "RIGHT",
           "elk.partitioning.activate": "true",
           "elk.separateConnectedComponents": "false",
-          "elk.padding": "[top=34,left=18,bottom=18,right=18]",
+          "elk.padding": "[top=80,left=18,bottom=18,right=18]",
         },
         children: files.map((file) => ({
           id: fileNodeId(file.file),

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -22,6 +21,14 @@ import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogo
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../layout/routes";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { BUTTERFLY_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+} from "../components/ViewShell";
 
 interface Props {
   client: DataClient;
@@ -207,10 +214,23 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
   const interaction = useInteractiveGraph(baseNodes, baseEdges, spotlight);
 
   if (!recipe.focus) {
+    const hubSummary = (
+      <MetricsPopover
+        title="枢纽候选"
+        summary={`${recommendations.length || 10} 枢纽候选`}
+        metrics={[
+          { label: "候选范围", value: "code_map Top 10", hint: "不渲染全量符号" },
+          { label: "当前镜头", value: recipe.typeOnly ? "Type / Trait" : "全部符号", hint: "在左栏「投影与分组」切换" },
+          { label: "当前过滤", value: `${recipe.hopsIn} 入跳 / ${recipe.hopsOut} 出跳`, hint: "选中枢纽后展开双向上下文" },
+        ]}
+      />
+    );
     return (
-      <div className="hub-picker">
-        <div className="hub-intro"><span className="eyebrow">FOCUS BUTTERFLY</span><h2>选择一个枢纽符号</h2><p>仅显示 code_map Top 10，不渲染全量符号。</p>
-          <button className={`type-lens-toggle ${recipe.typeOnly ? "active" : ""}`} onClick={() => onRecipe({ ...recipe, typeOnly: !recipe.typeOnly })}>Type / Trait 镜头 {recipe.typeOnly ? "已启用" : ""}</button>
+      <ViewShell className="hub-picker" ariaLabel="蝴蝶流枢纽选择" summaryPill={hubSummary}>
+        <div className="hub-intro">
+          <span className="eyebrow">选择枢纽符号</span>
+          <h2>选择一个枢纽符号</h2>
+          <p>仅显示 code_map Top 10，不渲染全量符号。</p>
         </div>
         {query.loading && <div className="view-message"><span className="spinner" />正在挑选枢纽…</div>}
         {query.error && <div className="view-message error">{query.error}</div>}
@@ -224,69 +244,124 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
             </button>
           ))}
         </div>
-      </div>
+      </ViewShell>
     );
   }
-  if (query.error) return <div className="view-message error">蝴蝶流查询失败：{query.error}</div>;
-  if (!data || query.loading || layout.loading) return <div className="view-message"><span className="spinner" />正在展开双向上下文…</div>;
-  if (layout.error) return <div className="view-message error">{layout.error}</div>;
-  return (
-    <div className="flow-view" data-lod={lod}>
-      <div className="view-status">
-        <button
-          className="butterfly-back"
-          title={canBack ? "返回上一个焦点或视图" : "没有浏览历史，返回 Top 10 枢纽列表"}
-          onClick={onBack}
-        >← {canBack ? "返回" : "枢纽列表"}</button>
-        <button
-          className="butterfly-home"
-          title="清除当前焦点，返回 Top 10 枢纽列表"
-          onClick={() => onRecipe({ ...recipe, view: "butterfly", focus: null })}
-        >枢纽</button>
-        <span>← callers</span><strong>{recipe.focus}</strong><span>callees →</span>
-        <label className="tabular">入 <input type="range" min="1" max="3" value={recipe.hopsIn} onChange={(event) => onRecipe({ ...recipe, hopsIn: Number(event.target.value) })} />{recipe.hopsIn}</label>
-        <label className="tabular">出 <input type="range" min="1" max="3" value={recipe.hopsOut} onChange={(event) => onRecipe({ ...recipe, hopsOut: Number(event.target.value) })} />{recipe.hopsOut}</label>
-        <button className={`type-lens-toggle ${recipe.typeOnly ? "active" : ""}`} onClick={() => onRecipe({ ...recipe, typeOnly: !recipe.typeOnly })}>Type / Trait {recipe.typeOnly ? "✓" : ""}</button>
-        <button className="layout-reset" disabled={!interaction.canReset} onClick={interaction.resetLayout}>重置布局</button>
-        <span className="direction-colors">实线=calls · 虚线=impl · 点线=ref</span>
-        {pinned && <span className="pin-indicator">已锁定</span>}
-        {data.truncated && <span className="warning">预算截断</span>}
-      </div>
-      <ReactFlow
-        className={spacePan ? SPACE_PAN_CLASS : undefined}
-        nodes={interaction.nodes}
-        edges={interaction.edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={interaction.onNodesChange}
-        onMove={(_: unknown, viewport: Viewport) => {
-          setLod(viewport.zoom < 0.52 ? "macro" : viewport.zoom >= 1.32 ? "micro" : "mid");
-        }}
-        elevateEdgesOnSelect
-        fitView
-        fitViewOptions={{ padding: 0.1, minZoom: 0.15, maxZoom: 1 }}
-        minZoom={0.15}
-        maxZoom={1.8}
-        nodesDraggable={!spacePan}
-        nodesConnectable={false}
-        onPaneClick={interaction.clearSelection}
-        onNodeClick={(_, node) => {
-          interaction.selectNode(node.id);
-          onNode(inspectorFromContext(node.data.context));
-        }}
-        onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-        onNodeMouseLeave={() => interaction.hoverNode(null)}
-        onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-        onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-        onEdgeClick={(_, edge) => {
-          interaction.selectEdge(edge.id);
-          const link = edge.data as PathEdge | undefined;
-          if (link) onEdge(`${link.src} → ${link.dst}`, [link]);
-        }}
-      >
-        <Background gap={24} size={1} color="var(--grid-dot)" />
-        <Controls showInteractive={false} />
-      </ReactFlow>
+
+  const inboundCount = data?.nodes.filter((node) => node.side === "inbound").length ?? 0;
+  const outboundCount = data?.nodes.filter((node) => node.side === "outbound").length ?? 0;
+  const contextPath = (
+    <ViewContextPath
+      items={[
+        {
+          label: "← 返回",
+          title: canBack ? "返回上一个焦点或视图" : "没有浏览历史，返回 Top 10 枢纽列表",
+          onClick: onBack,
+        },
+        { label: recipe.focus, current: true, title: recipe.focus },
+      ]}
+    />
+  );
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="蝴蝶流上下文"
+      summary={`← ${inboundCount} 上游 · ${outboundCount} 下游`}
+      metrics={[
+        { label: "焦点", value: recipe.focus, hint: "当前枢纽符号" },
+        { label: "上游调用方", value: inboundCount, hint: `${recipe.hopsIn} 跳以内` },
+        { label: "下游被调方", value: outboundCount, hint: `${recipe.hopsOut} 跳以内` },
+        { label: "节点 / 边", value: `${data.nodes.length} / ${data.edges.length}`, hint: "当前入图的上下文规模" },
+        { label: "镜头", value: recipe.typeOnly ? "Type / Trait" : "全部符号", hint: "Type / Trait 镜头在左栏切换" },
+        { label: "预算截断", value: data.truncated ? "已截断" : "未截断", tone: data.truncated ? "warn" : "default", hint: "双向深度与枢纽预算" },
+        { label: "Pin 状态", value: pinned ? "已 Pin（后续点数不自动切换焦点）" : "未 Pin", hint: "卡片内 Pin 按钮勾选" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          当前结果已按预算截断：可缩小入/出深度或减少上游/下游范围；焦点与上下游仍来自真实符号索引。
+        </div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const banner = data?.truncated ? (
+    <div className="view-banner warning" role="status">
+      <strong>蝴蝶流预算已截断</strong>
+      <span>当前只展示预算内的上游/下游节点；可在左栏调整入向/出向深度。</span>
     </div>
+  ) : undefined;
+
+  if (query.error) {
+    return (
+      <ViewShell className="flow-view" ariaLabel="蝴蝶流" contextPath={contextPath}>
+        <div className="view-message error">蝴蝶流查询失败：{query.error}</div>
+      </ViewShell>
+    );
+  }
+  if (!data || query.loading || layout.loading) {
+    return (
+      <ViewShell className="flow-view" ariaLabel="蝴蝶流" contextPath={contextPath} dataLod={lod}>
+        <div className="view-message"><span className="spinner" />正在展开双向上下文…</div>
+      </ViewShell>
+    );
+  }
+  if (layout.error) {
+    return (
+      <ViewShell className="flow-view" ariaLabel="蝴蝶流" contextPath={contextPath}>
+        <div className="view-message error">{layout.error}</div>
+      </ViewShell>
+    );
+  }
+  return (
+    <ViewShell
+      className="flow-view"
+      ariaLabel="蝴蝶流"
+      dataLod={lod}
+      contextPath={contextPath}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(banner ? { banner } : {})}
+    >
+      <div className="view-canvas-wrap">
+        <ReactFlow
+          className={spacePan ? SPACE_PAN_CLASS : undefined}
+          nodes={interaction.nodes}
+          edges={interaction.edges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodesChange={interaction.onNodesChange}
+          onMove={(_: unknown, viewport: Viewport) => {
+            setLod(viewport.zoom < 0.52 ? "macro" : viewport.zoom >= 1.32 ? "micro" : "mid");
+          }}
+          elevateEdgesOnSelect
+          fitView
+          fitViewOptions={{ padding: 0.1, minZoom: 0.15, maxZoom: 1 }}
+          minZoom={0.15}
+          maxZoom={1.8}
+          nodesDraggable={!spacePan}
+          nodesConnectable={false}
+          onPaneClick={interaction.clearSelection}
+          onNodeClick={(_, node) => {
+            interaction.selectNode(node.id);
+            onNode(inspectorFromContext(node.data.context));
+          }}
+          onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
+          onNodeMouseLeave={() => interaction.hoverNode(null)}
+          onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
+          onEdgeMouseLeave={() => interaction.hoverEdge(null)}
+          onEdgeClick={(_, edge) => {
+            interaction.selectEdge(edge.id);
+            const link = edge.data as PathEdge | undefined;
+            if (link) onEdge(`${link.src} → ${link.dst}`, [link]);
+          }}
+        >
+          <Background gap={24} size={1} color="var(--grid-dot)" />
+          <CanvasLegend title="蝴蝶流图例" items={BUTTERFLY_LEGEND_ITEMS} />
+          <FlowCanvasControlIsland
+            onReset={interaction.resetLayout}
+            canReset={interaction.canReset}
+            fitPadding={0.1}
+          />
+        </ReactFlow>
+      </div>
+    </ViewShell>
   );
 }

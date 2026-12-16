@@ -22,7 +22,6 @@ import type {
   DataClient,
   DsmCell,
   DsmItem,
-  DsmSequencing,
   ImpactOverlay,
 } from "../api/types";
 import { dsmParams } from "../api/params";
@@ -50,20 +49,21 @@ import {
 import { CanvasLegend } from "../components/CanvasLegend";
 import { DSM_LEGEND_ITEMS } from "../components/legendItems";
 import {
-  DSM_LIMITS,
   cycleLabel,
   autoCellForCount,
   canDrillItem,
   drillRecipe,
-  dsmLimitLabel,
   scopeTrail,
-  withDsmGranularity,
-  withDsmIndirect,
-  withDsmLimit,
   withDsmScope,
-  withDsmSequencing,
 } from "./dsmDrill";
 import { DsmLocalGraph } from "./DsmLocalGraph";
+import {
+  CanvasControlIsland,
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+  type ContextPathItem,
+} from "../components/ViewShell";
 
 interface Props {
   client: DataClient;
@@ -476,7 +476,7 @@ export function DsmView({
     const { cell: found, endpoints, source, target } = edge;
     // 间接可达格没有直接证据：点它只选中，不发请求。
     if (!found || found.uses_direction === "indirect_reachable") return null;
-    const key = `${endpoints.src}:${endpoints.dst}:${params.granularity}|${params.scope ?? ""}|${recipe.archTreeMode}`;
+    const key = `${endpoints.src}:${endpoints.dst}:${params.granularity}|${params.scope ?? ""}|physical`;
     if (evidence?.key === key) {
       // 同一格重复点击：不重新请求，但要把右栏切回这格的证据（用户可能刚点了节点）。
       onEvidence(evidence.title, evidence.view);
@@ -485,7 +485,8 @@ export function DsmView({
     const options: ContributingOptions = {
       limit: 300,
       scope: params.scope,
-      tree_mode: recipe.archTreeMode,
+      // §1.6：证据树只按物理工程结构展开，与分层架构同口径。
+      tree_mode: "physical",
       edge_ids: found.evidence_ids ?? [],
       filters: params,
     };
@@ -514,7 +515,6 @@ export function DsmView({
     evidence,
     onEvidence,
     params,
-    recipe.archTreeMode,
   ]);
 
   const selectCell = useCallback((hit: { row: number; col: number } | null) => {
@@ -657,89 +657,52 @@ export function DsmView({
   const selectedRow = selectedEdge?.source;
   const selectedCol = selectedEdge?.target;
 
-  return (
-    <div className="dsm-view">
-      <div className="dsm-toolbar">
-        <strong>依赖矩阵</strong>
-        <span className="tabular">{count} × {count} · {data?.cells.length ?? 0} 非空</span>
-        {data?.truncated && (
-          <span
-            className="dsm-truncated"
-            title={`按耦合强度（出入引用数）选出前 ${count} 项，同分按路径排序；未显示的项不参与矩阵`}
-          >
-            已显示 {count}/{data.total_items} · 截断
-          </span>
-        )}
-        <label>粒度 <select value={granularity} onChange={(event) => {
-          onRecipe(withDsmGranularity(recipe, event.target.value));
-        }}>
-          <option value="package">包</option>
-          <option value="group">分组</option>
-          <option value="directory">目录</option>
-          <option value="file">文件</option>
-        </select></label>
-        <label>排序 <select value={recipe.dsmSequencing} onChange={(event) => {
-          onRecipe(withDsmSequencing(recipe, event.target.value as DsmSequencing));
-        }}>
-          <option value="component_partition">Lattix 分区</option>
-          <option value="aeap_banding">AEAP 底座沉底</option>
-          <option value="alap_banding">ALAP 底座靠前</option>
-        </select></label>
-        <button
-          type="button"
-          className={`dsm-indirect-toggle${recipe.dsmIndirect ? " active" : ""}`}
-          aria-pressed={recipe.dsmIndirect}
-          title="Direct 只画直接引用；Indirect 追加传递闭包可达格（黑色，非直接耦合）"
-          onClick={() => onRecipe(withDsmIndirect(recipe, !recipe.dsmIndirect))}
-        >{recipe.dsmIndirect ? "Indirect 闭包" : "Direct 直接"}</button>
-        <label>上限 <select value={limit} onChange={(event) => {
-          onRecipe(withDsmLimit(recipe, event.target.value));
-        }}>
-          {DSM_LIMITS.map((value) => <option key={value} value={value}>{dsmLimitLabel(value)}</option>)}
-        </select></label>
-        {recipe.dsmScope && (
-          <nav className="dsm-scope-bar" aria-label="DSM 作用域">
-            {scopeTrail(recipe.dsmScope).map((step) => (
-              <button
-                key={step.path ?? "__root__"}
-                type="button"
-                className={step.path === recipe.dsmScope ? "is-current" : ""}
-                aria-current={step.path === recipe.dsmScope ? "page" : undefined}
-                onClick={() => onRecipe(withDsmScope(recipe, step.path))}
-              >{step.label}</button>
-            ))}
-          </nav>
-        )}
-        {drillItem && canDrillItem(drillItem, recipe.dsmScope) && (
-          <button
-            className="dsm-drill-row"
-            onClick={() => onRecipe(drillRecipe(recipe, drillItem))}
-          >下钻 {drillItem.label} ↘</button>
-        )}
-        <div className="dsm-zoom" role="group" aria-label="矩阵缩放">
-          <button
-            type="button"
-            title="缩小（Ctrl/⌘ + 滚轮）"
-            aria-label="缩小矩阵"
-            disabled={cell <= DSM_MIN_CELL}
-            onClick={() => setCell((current) => Math.max(DSM_MIN_CELL, Math.round(current / 1.25)))}
-          >−</button>
-          <span className="tabular" title="每格边长">{cell}px</span>
-          <button
-            type="button"
-            title="放大（Ctrl/⌘ + 滚轮）"
-            aria-label="放大矩阵"
-            disabled={cell >= DSM_MAX_CELL}
-            onClick={() => setCell((current) => Math.min(DSM_MAX_CELL, Math.round(current * 1.25)))}
-          >+</button>
-          <button type="button" title="缩放到刚好铺满视口" onClick={fit}>适应</button>
+  const scopeItems: ContextPathItem[] = recipe.dsmScope
+    ? scopeTrail(recipe.dsmScope).map((step) => {
+      if (step.path === recipe.dsmScope) {
+        return { label: step.label, current: true, title: step.path ?? step.label };
+      }
+      return {
+        label: step.label,
+        title: step.path ? `回到 ${step.path}` : "回到全仓",
+        onClick: () => onRecipe(withDsmScope(recipe, step.path)),
+      };
+    })
+    : [];
+  const summaryPill = (
+    <MetricsPopover
+      title="依赖矩阵诊断"
+      summary={`${count} × ${count} · ${data?.cells.length ?? 0} 非空`}
+      metrics={[
+        { label: "矩阵规模", value: `${count} × ${count}`, hint: `粒度 ${granularity}${recipe.dsmIndirect ? " · Indirect 闭包" : " · Direct 直接"}` },
+        { label: "非空单元格", value: data?.cells.length ?? 0, hint: "含蓝色镜像格之前的 direct 格数" },
+        { label: "投影总项数", value: data?.total_items ?? 0, hint: data?.truncated ? "当前已截断" : "未被截断", tone: data?.truncated ? "warn" : "default" },
+        { label: "SCC 环块", value: data?.cycle_blocks.length ?? 0, hint: "按排序后的连续区块", tone: (data?.cycle_blocks.length ?? 0) > 0 ? "warn" : "default" },
+        { label: "MFAS 拆环建议", value: data?.mfas_edges.length ?? 0, hint: "建议打断的反馈边" },
+      ]}
+    >
+      {data?.truncated && (
+        <div className="metrics-note">
+          已显示 {count}/{data.total_items} · 截断口径：按耦合强度（出入引用数）选出前 {count} 项，同分按路径排序；未显示的项不参与矩阵。
         </div>
-        <button className="next-cycle" disabled={!data?.cycle_blocks.length} onClick={jumpNextCycle}>
+      )}
+      {selectedRow && selectedCol && (
+        <div className="dsm-selected tabular">
+          #{selectedEdge?.endpoints.src !== undefined ? selectedEdge.endpoints.src + 1 : "?"} → #{selectedEdge?.endpoints.dst !== undefined ? selectedEdge.endpoints.dst + 1 : "?"} · {selectedCell ? `${selectedCell.count} 条` : "空"}
+          {selectedCell && selectedCell.uses_direction === "indirect_reachable" ? " · 间接" : ""}
+          {selectedCell?.mfas_recommended ? " · ✂ 建议拆环" : ""}
+        </div>
+      )}
+      {evidenceLoading && <div className="dsm-evidence-loading"><span className="spinner" />取证据…</div>}
+      {evidenceError && <div className="dsm-evidence-error" title={evidenceError}>证据读取失败：{evidenceError}</div>}
+      <div className="metrics-action-row">
+        <button type="button" className="next-cycle" disabled={!data?.cycle_blocks.length} onClick={jumpNextCycle}>
           下一循环 <kbd>F2</kbd>{" "}
           {cycleLabel(focusCycle, data?.cycle_blocks.length ?? 0)}
         </button>
         {selectedRow && selectedCol && (
           <button
+            type="button"
             className="dsm-local-topology"
             onClick={() => {
               if (!selected) return;
@@ -753,23 +716,31 @@ export function DsmView({
         )}
         {selectedRow && selectedCol && (
           <button
+            type="button"
             className="dsm-drill"
             onClick={() => onOpenInArch([selectedRow.path, selectedCol.path])}
           >在分层图中展开此耦合 ↗</button>
         )}
-        {selectedRow && selectedCol && selectedEdge && (
-          <span className="dsm-selected tabular">
-            #{selectedEdge.endpoints.src + 1} → #{selectedEdge.endpoints.dst + 1} · {selectedCell ? `${selectedCell.count} 条` : "空"}
-            {selectedCell && selectedCell.uses_direction === "indirect_reachable" ? " · 间接" : ""}
-            {selectedCell?.mfas_recommended ? " · ✂ 建议拆环" : ""}
-          </span>
-        )}
-        {evidenceLoading && <span className="dsm-evidence-loading"><span className="spinner" />取证据…</span>}
-        {evidenceError && <span className="dsm-evidence-error" title={evidenceError}>证据读取失败：{evidenceError}</span>}
-        <span className="dsm-legend tabular">
-          <span ref={renderLabelRef}>—</span>
-        </span>
       </div>
+    </MetricsPopover>
+  );
+  const drillable = drillItem && canDrillItem(drillItem, recipe.dsmScope) ? drillItem : null;
+  const primaryAction = drillable ? (
+    <button
+      type="button"
+      className="view-action dsm-drill-row"
+      onClick={() => onRecipe(drillRecipe(recipe, drillable))}
+    >下钻 {drillable.label} ↘</button>
+  ) : undefined;
+
+  return (
+    <ViewShell
+      className="dsm-view"
+      ariaLabel="依赖结构矩阵"
+      {...(scopeItems.length > 0 ? { contextPath: <ViewContextPath items={scopeItems} /> } : {})}
+      summaryPill={summaryPill}
+      {...(primaryAction ? { primaryAction } : {})}
+    >
       {query.error && <div className="view-message error">{query.error}</div>}
       {query.loading && !data && <div className="view-message"><span className="spinner" />正在计算 SCC 块与稀疏矩阵…</div>}
       {data && count === 0 && (
@@ -781,26 +752,38 @@ export function DsmView({
       )}
       {data && count > 0 && (
         <div className="dsm-canvas-wrap">
-        <CanvasLegend title="矩阵图例" items={DSM_LEGEND_ITEMS} />
-        <div
-          className="dsm-scroll"
-          ref={attachScroller}
-          onScroll={onScroll}
-          tabIndex={0}
-          role="application"
-          aria-label={`依赖矩阵 ${count} 乘 ${count}，${data.cells.length} 个非空单元格`}
-        >
-          <div className="dsm-space" style={{ width: extent.width, height: extent.height }}>
-            <canvas
-              ref={canvasRef}
-              className="dsm-canvas"
-              onPointerMove={onPointerMove}
-              onPointerLeave={onPointerLeave}
-              onPointerUp={onPointerUp}
-              onDoubleClick={onDoubleClick}
-            />
+          <CanvasLegend title="矩阵图例" items={DSM_LEGEND_ITEMS} />
+          <div
+            className="dsm-scroll"
+            ref={attachScroller}
+            onScroll={onScroll}
+            tabIndex={0}
+            role="application"
+            aria-label={`依赖矩阵 ${count} 乘 ${count}，${data.cells.length} 个非空单元格`}
+          >
+            <div className="dsm-space" style={{ width: extent.width, height: extent.height }}>
+              <canvas
+                ref={canvasRef}
+                className="dsm-canvas"
+                onPointerMove={onPointerMove}
+                onPointerLeave={onPointerLeave}
+                onPointerUp={onPointerUp}
+                onDoubleClick={onDoubleClick}
+              />
+            </div>
           </div>
-        </div>
+          <CanvasControlIsland
+            zoomLabel={`${cell}px`}
+            {...(cell > DSM_MIN_CELL
+              ? { onZoomOut: () => setCell((current) => Math.max(DSM_MIN_CELL, Math.round(current / 1.25))) }
+              : {})}
+            {...(cell < DSM_MAX_CELL
+              ? { onZoomIn: () => setCell((current) => Math.min(DSM_MAX_CELL, Math.round(current * 1.25))) }
+              : {})}
+            onFit={fit}
+            fitLabel="适应"
+            fitTitle="缩放到刚好铺满视口"
+          />
         </div>
       )}
       <div className="dsm-tooltip" ref={tooltipRef} role="tooltip" />
@@ -812,6 +795,6 @@ export function DsmView({
           onClose={() => setLocalTopology(null)}
         />
       )}
-    </div>
+    </ViewShell>
   );
 }

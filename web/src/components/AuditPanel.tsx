@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AuditOverlay, AuditSymbol } from "../api/types";
+import { IconButton } from "./Button";
 import { kindIcon, shortPath, type InspectorNode } from "./ui";
 
 interface Props {
@@ -71,7 +72,7 @@ export function AuditPanel({ data, loading, error, onClose, onNode, onSource }: 
           </>
         )}
         <button className="bar-expand" onClick={() => setDrawerOpen((v) => !v)}>{drawerOpen ? "收起明细" : "展开明细"}</button>
-        <button className="bar-close" title="关闭 Audit Lens" onClick={onClose}>×</button>
+        <IconButton className="bar-close" label="关闭 Audit Lens" onClick={onClose} />
       </div>
       {drawerOpen && data && (
         <section className="diagnostic-panel audit-panel">

@@ -22,7 +22,6 @@
 import { useMemo } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -32,6 +31,7 @@ import {
 } from "@xyflow/react";
 import type { BusinessFlowEdge, BusinessFlowNode, BusinessFlowView, FlowLane, PathEdge } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
+import { FlowCanvasControlIsland } from "../components/ViewShell";
 import type { InspectorNode } from "../components/ui";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import {
@@ -472,11 +472,6 @@ export function FlowSwimlane({ view, showPure, highlight, onNode, onEdge }: Prop
 
   return (
     <div className="flow-swimlane">
-      <div className="view-status">
-        <span>{slice.nodes.length} 节点 · {slice.edges.length} 边 · {SWIMLANES.length} 泳道</span>
-        {slice.hidden > 0 && <span>已折叠 {slice.hidden} 个纯工具节点</span>}
-        <button className="layout-reset" disabled={!interaction.canReset} onClick={interaction.resetLayout}>重置布局</button>
-      </div>
       <ReactFlow
         className={spacePan ? SPACE_PAN_CLASS : undefined}
         nodes={nodes}
@@ -518,15 +513,19 @@ export function FlowSwimlane({ view, showPure, highlight, onNode, onEdge }: Prop
         }}
       >
         <Background gap={24} size={1} color="var(--grid-dot)" />
-        <Controls showInteractive={false} />
+        <FlowCanvasControlIsland
+          onReset={interaction.resetLayout}
+          canReset={interaction.canReset}
+          fitPadding={0.1}
+        />
       </ReactFlow>
-      {/* 底部只放「空间」图例（四条泳道的颜色）：语义图例（边型/风险/读写）在右上角
+      {/* 底部只放「空间」图例（四条泳道的颜色）：语义图例（边型/风险/读写）在右下角
           的 CanvasLegend 折叠角标里，两处不再重复同一批条目。 */}
       <div className="flow-swimlane-legend">
         {SWIMLANES.map((lane) => (
           <span key={lane} className={`lane-chip lane-${lane}`}>{laneLabel(lane)}</span>
         ))}
-        <span className="flow-swimlane-legend-hint">右上角「? 图例」= 边型与副作用语义</span>
+        <span className="flow-swimlane-legend-hint">右下角「? 图例」= 边型与副作用语义</span>
       </div>
     </div>
   );

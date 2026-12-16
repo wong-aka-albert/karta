@@ -38,7 +38,7 @@ describe("DataClient 参数投影", () => {
   it("DSM 参数透传粒度、作用域、排序与「全部不截断」的 limit=0", () => {
     const recipe = defaultRecipe();
     expect(dsmParams(recipe)).toEqual({
-      hide_tests: false,
+      hide_tests: true,
       extracted_only: false,
       relations: recipe.filters.relations,
       granularity: "group",

@@ -1,13 +1,6 @@
 /**
- * 接口契约视图的工具栏：只放「视图身份 + 状态摘要 + 上下文主 CTA + 全局重置」。
- *
- * 本文件包含:
- * - [`ContractsToolbar`] —健康汇总计数、选中服务端 Handler 时的「展开执行流 →」、
- *   重置筛选/重置布局与预算截断提示。
- *
- * 职责边界:筛选（健康态/协议/scope/path 前缀/端点上限）全部在 `LeftSidebar`，
- * 这里不再重复摆放。工具栏自身允许换行——右侧检视器把画布压到 ~820px 时，
- * 换行比"把按钮推出视口、连滚动条都不给"更诚实。
+ * 兼容旧导入的契约摘要条：只组合共享 `ViewHeader`，不保留独立工具栏外壳。
+ * 主视图已直接渲染 `ViewShell`。
  */
 
 import type {
@@ -15,7 +8,8 @@ import type {
   ContractsView as ContractsViewModel,
 } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
-import { hasContractFilters } from "./contractsShared";
+import { flowFromHandler } from "../state/viewShortcuts";
+import { MetricsPopover, ViewHeader } from "../components/ViewShell";
 import { ContractToFlowAction } from "./viewActions";
 
 export interface ContractsToolbarProps {
@@ -28,47 +22,32 @@ export interface ContractsToolbarProps {
   canResetLayout: boolean;
 }
 
-export function ContractsToolbar({
-  recipe,
-  data,
-  handler,
-  onRecipe,
-  onResetLayout,
-  canResetLayout,
-}: ContractsToolbarProps) {
-  const filterActive = hasContractFilters(recipe);
+export function ContractsToolbar({ recipe, data, handler, onRecipe }: ContractsToolbarProps) {
+  const canExpandFlow = flowFromHandler(recipe, handler) !== null;
   return (
-    <div className="business-toolbar contracts-toolbar">
-      <div className="business-focus">
-        <span>CONTRACTS</span>
-        <strong>接口契约与跨端通信</strong>
-      </div>
-      <ContractToFlowAction recipe={recipe} handler={handler} onRecipe={onRecipe} />
-      <div className="contract-summary tabular" title="过滤后、预算截断前口径">
-        <span className="connected">✓ {data.summary.connected_count}</span>
-        <span className="dangling_client">⚠ {data.summary.dangling_client_count}</span>
-        <span className="orphan_server">○ {data.summary.orphan_server_count}</span>
-        <span className="muted">共 {data.summary.total_endpoints}</span>
-      </div>
-      <button
-        type="button"
-        className="summary-pill"
-        disabled={!filterActive && recipe.contractLimit === 100}
-        onClick={() => onRecipe({
-          ...recipe,
-          contractProtocols: [],
-          contractHealth: [],
-          contractScope: null,
-          contractPathPrefix: null,
-          contractLimit: 100,
-        })}
-      >重置筛选</button>
-      <button className="layout-reset" disabled={!canResetLayout} onClick={onResetLayout}>重置布局</button>
-      {data.truncated && (
-        <span className="warning" title="端点按协议/路径稳定排序后截断">
-          显示 {data.endpoints.length}/{data.total_count} 端点
-        </span>
+    <ViewHeader
+      summaryPill={(
+        <MetricsPopover
+          title="接口契约健康摘要"
+          summary={`✓ ${data.summary.connected_count} · ⚠ ${data.summary.dangling_client_count} · ○ ${data.summary.orphan_server_count}`}
+          metrics={[
+            { label: "端点总数", value: data.summary.total_endpoints },
+            { label: "✓ 已连通", value: data.summary.connected_count, tone: "good" },
+            { label: "⚠ 悬空客户端", value: data.summary.dangling_client_count, tone: "warn" },
+            { label: "○ 孤立服务端", value: data.summary.orphan_server_count, tone: "warn" },
+          ]}
+        />
       )}
-    </div>
+      {...(canExpandFlow ? {
+        primaryAction: <ContractToFlowAction recipe={recipe} handler={handler} onRecipe={onRecipe} />,
+      } : {})}
+      {...(data.truncated ? {
+        banner: (
+          <div className="view-banner warning" role="status">
+            显示 {data.endpoints.length}/{data.total_count} 端点
+          </div>
+        ),
+      } : {})}
+    />
   );
 }

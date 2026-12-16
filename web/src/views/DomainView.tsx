@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import { Background, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
 import { domainParams } from "../api/params";
 import type {
   DataClient,
@@ -16,6 +16,12 @@ import type { InspectorNode } from "../components/ui";
 import { kindIcon, nodeKindLabel, shortPath } from "../components/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { DOMAIN_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+} from "../components/ViewShell";
 import { LayoutFitController } from "./dataModelFit";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
@@ -233,26 +239,71 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
     [baseNodes, recipe.domainScope],
   );
 
-  if (query.error) return <div className="view-message error">领域模型查询失败：{query.error}</div>;
-  if (!data || query.loading) return <div className="view-message"><span className="spinner" />正在聚合领域类型与结构关系…</div>;
+  const contextPath = (
+    <ViewContextPath items={[{ label: data?.scope ?? "全仓核心", current: true, title: data?.scope ?? "全仓核心" }]} />
+  );
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="领域模型摘要"
+      summary={`${data.nodes.length}/${data.total_type_count} 类型 · ${data.edges.length} 关系`}
+      metrics={[
+        { label: "当前类型 / 总类型", value: `${data.nodes.length}/${data.total_type_count}`, hint: data.truncated ? "按核心度截断" : "未截断", tone: data.truncated ? "warn" : "default" },
+        { label: "结构关系", value: data.edges.length, hint: "字段组合 / 实现 / 继承 / 签名引用" },
+        { label: "模块容器", value: data.containers.length, hint: "模块或外部聚合容器" },
+        { label: "孤立类型", value: data.isolated_types.length, hint: "当前被隐藏或未入图", tone: data.isolated_types.length > 0 ? "warn" : "default" },
+        { label: "类型上限", value: recipe.domainLimit, hint: "可在左栏高级参数调整" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          已按核心度截取前 {recipe.domainLimit} 项（显示 {data.nodes.length}/{data.total_type_count} 类型）；可提高类型上限或缩小作用域查看其余类型。
+        </div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const banner = data && (data.fallback_from_references || data.truncated) ? (
+    <>
+      {data.fallback_from_references && (
+        <div className="view-banner warning domain-fallback" role="status">
+          当前索引未包含字段组合关系，正在以类型间引用降级展示。请重新索引以区分字段组合与签名引用。
+        </div>
+      )}
+      {data.truncated && (
+        <div className="view-banner warning" role="status">
+          类型已按核心度截取：显示 {data.nodes.length}/{data.total_type_count}（上限 {recipe.domainLimit}）。可调整左栏「高级参数 › 类型上限」或缩小作用域。
+        </div>
+      )}
+    </>
+  ) : undefined;
+
+  if (query.error) {
+    return (
+      <ViewShell className="domain-view" ariaLabel="领域模型" {...(contextPath ? { contextPath } : {})}>
+        <div className="view-message error">领域模型查询失败：{query.error}</div>
+      </ViewShell>
+    );
+  }
+  if (!data || query.loading) {
+    return (
+      <ViewShell className="domain-view" ariaLabel="领域模型">
+        <div className="view-message"><span className="spinner" />正在聚合领域类型与结构关系…</div>
+      </ViewShell>
+    );
+  }
+
+  const resetLayout = () => {
+    interaction.resetLayout();
+    setFitRequest((previous) => previous + 1);
+  };
 
   return (
-    <div className="domain-view">
-      <div className="business-toolbar domain-toolbar">
-        <div className="business-focus"><span>DOMAIN MODEL</span><strong>{data.scope ?? "全仓核心"}</strong></div>
-        <span className="tabular">{data.nodes.length}/{data.total_type_count} 类型 · {data.edges.length} 关系{data.truncated ? `（按核心度截取前 ${recipe.domainLimit} 项）` : ""}</span>
-        <button
-          className="layout-reset"
-          disabled={!interaction.canReset}
-          onClick={() => {
-            interaction.resetLayout();
-            setFitRequest((previous) => previous + 1);
-          }}
-        >重置</button>
-      </div>
-      {data.fallback_from_references && (
-        <div className="domain-fallback" role="status">当前索引未包含字段组合关系，正在以类型间引用降级展示。请重新索引以区分字段组合与签名引用。</div>
-      )}
+    <ViewShell
+      className="domain-view"
+      ariaLabel="领域模型"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="domain-canvas">
         <CanvasLegend
           title="领域关系"
@@ -299,10 +350,14 @@ export function DomainView({ client, recipe, onNode, onEdge }: Props) {
           >
             <Background gap={24} size={1} color="var(--grid-dot)" />
             <LayoutFitController identity={fitIdentity} nodeCount={baseNodes.length} request={fitRequest} />
-            <Controls showInteractive={false} />
+            <FlowCanvasControlIsland
+              onReset={resetLayout}
+              canReset={interaction.canReset}
+              fitPadding={0.08}
+            />
           </ReactFlow>
         )}
       </div>
-    </div>
+    </ViewShell>
   );
 }

@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { ArchNode } from "../api/types";
 import {
@@ -46,6 +47,11 @@ function buttonsOf(node: ReactNode, found: ButtonElement[] = []): ButtonElement[
   }
   if (node === null || typeof node !== "object" || !("props" in node)) return found;
   const element = node as ButtonElement;
+  if (typeof element.type === "function") {
+    const render = element.type as (props: Record<string, unknown>) => ReactNode;
+    buttonsOf(render(element.props as Record<string, unknown>), found);
+    return found;
+  }
   if (element.type === "button") found.push(element);
   buttonsOf(element.props.children, found);
   return found;
@@ -125,14 +131,17 @@ describe("架构作用域面包屑", () => {
     const onOpenInDsm = vi.fn();
     const tree = ArchBreadcrumb({ scope: "src/api", onEnterScope, onOpenInDsm });
     const buttons = buttonsOf(tree);
-    expect(labelsOf(buttons)).toEqual(["全部", "src", "api", "在 DSM 查看此目录"]);
+    // 当前段「api」是纯上下文（不可点），祖先段可点回上层；主动作拆成独立按钮。
+    expect(labelsOf(buttons)).toEqual(["全局", "src", "在 DSM 查看此目录"]);
+    const rendered = renderToStaticMarkup(tree);
+    expect(rendered).toContain(">api<");
+    expect(rendered).toContain("is-current");
+    expect(rendered).not.toContain("arch-breadcrumb");
     buttons[0]!.props.onClick!();
     expect(onEnterScope).toHaveBeenLastCalledWith(null);
     buttons[1]!.props.onClick!();
     expect(onEnterScope).toHaveBeenLastCalledWith("src");
     buttons[2]!.props.onClick!();
-    expect(onEnterScope).toHaveBeenLastCalledWith("src/api");
-    buttons[3]!.props.onClick!();
     expect(onOpenInDsm).toHaveBeenCalledWith("src/api", true);
   });
 

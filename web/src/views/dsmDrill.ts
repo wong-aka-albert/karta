@@ -75,14 +75,14 @@ export function withDsmIndirect(recipe: ViewRecipe, indirect: boolean): ViewReci
   return normalizeRecipe({ ...recipe, dsmIndirect: indirect });
 }
 
-/** 面包屑跳转到某一级作用域（`null` 即「全部」）。 */
+/** 面包屑跳转到某一级作用域（`null` 即「全局」）。 */
 export function withDsmScope(recipe: ViewRecipe, path: string | null): ViewRecipe {
   return normalizeRecipe({ ...recipe, dsmScope: path });
 }
 
-/** 作用域面包屑：`全部 / src / api`。 */
+/** 作用域面包屑：`全局 / src / api`。 */
 export function scopeTrail(scope: string | null): Array<{ label: string; path: string | null }> {
-  const trail: Array<{ label: string; path: string | null }> = [{ label: "全部", path: null }];
+  const trail: Array<{ label: string; path: string | null }> = [{ label: "全局", path: null }];
   if (!scope) return trail;
   const parts = scope.split("/").filter(Boolean);
   for (let index = 0; index < parts.length; index += 1) {

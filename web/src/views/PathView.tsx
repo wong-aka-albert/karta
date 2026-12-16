@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import { Background, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
 import type { ElkNode } from "elkjs/lib/elk-api";
-import type { AuditOverlay, DataClient, GraphNode, ImpactOverlay, PathEdge, Relation, SymbolHit } from "../api/types";
+import type { AuditOverlay, DataClient, GraphNode, ImpactOverlay, PathEdge, Relation } from "../api/types";
 import { auditFlag, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "./overlayStyle";
 import type { ViewRecipe } from "../state/recipe";
 import { useData } from "../hooks/useData";
@@ -11,6 +11,13 @@ import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogo
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../layout/routes";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { PATH_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewShell,
+} from "../components/ViewShell";
 
 interface Props {
   client: DataClient;
@@ -57,87 +64,20 @@ function PathCard({ data, selected }: NodeProps<PathNode>) {
 
 const nodeTypes = { pathCard: PathCard };
 
-function EndpointInput({
-  label,
-  value,
-  client,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  client: DataClient;
-  onChange(id: string): void;
-}) {
-  const [text, setText] = useState(value);
-  const [focused, setFocused] = useState(false);
-  const [hits, setHits] = useState<SymbolHit[]>([]);
-  useEffect(() => setText(value), [value]);
-  useEffect(() => {
-    if (!focused || !text.trim()) {
-      setHits([]);
-      return;
-    }
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void client.search(text.trim(), undefined, 10).then((result) => {
-        if (active) setHits(result.hits);
-      }).catch(() => {
-        if (active) setHits([]);
-      });
-    }, 100);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [client, text, focused]);
-  const choose = (hit: SymbolHit) => {
-    setText(hit.id);
-    onChange(hit.id);
-    setHits([]);
-  };
-  return (
-    <label className="path-endpoint">
-      <span>{label}</span>
-      <input
-        value={text}
-        onFocus={() => setFocused(true)}
-        onBlur={() => window.setTimeout(() => setFocused(false), 120)}
-        onChange={(event) => {
-          setText(event.target.value);
-          onChange(event.target.value);
-        }}
-        placeholder="符号名或完整节点 ID"
-      />
-      {focused && hits.length > 0 && (
-        <div className="endpoint-candidates">
-          {hits.map((hit) => (
-            <button key={hit.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => choose(hit)}>
-              <strong>{hit.label}</strong><span className="kind-badge">{hit.kind}</span><small>{hit.file}:{hit.line}</small>
-            </button>
-          ))}
-        </div>
-      )}
-    </label>
-  );
-}
-
 const edgeTypes = { elk: ElkOrthogonalEdge };
 type PathFlowEdge = Edge<RoutedEdgeData>;
 const ALL_PATH_RELATIONS: Relation[] = ["calls", "references", "imports", "implements", "inherits"];
 
-export function PathView({ client, recipe, audit, impact, onRecipe, onNode, onEdge }: Props) {
+export function PathView({ client, recipe, audit, impact, onNode, onEdge }: Props) {
   const spacePan = useSpacePan();
-  const [from, setFrom] = useState(recipe.from ?? "");
-  const [to, setTo] = useState(recipe.to ?? "");
   const [selectedPath, setSelectedPath] = useState(0);
-  const [callsOnly, setCallsOnly] = useState(true);
   const params = useMemo(() => recipe.from && recipe.to ? {
     from: recipe.from,
     to: recipe.to,
     depth: recipe.pathDepth,
     limit: 50,
-    relations: callsOnly ? (["calls"] as Relation[]) : ALL_PATH_RELATIONS,
-  } : null, [recipe.from, recipe.to, recipe.pathDepth, callsOnly]);
+    relations: recipe.pathCallsOnly ? (["calls"] as Relation[]) : ALL_PATH_RELATIONS,
+  } : null, [recipe.from, recipe.to, recipe.pathDepth, recipe.pathCallsOnly]);
   const query = useData(
     () => params ? client.path(params) : Promise.resolve(null),
     [client, params],
@@ -240,88 +180,126 @@ export function PathView({ client, recipe, audit, impact, onRecipe, onNode, onEd
     ...(node.signature ? { signature: node.signature } : {}),
   });
 
-  const swapEndpoints = () => {
-    const nextFrom = to.trim();
-    const nextTo = from.trim();
-    setFrom(nextFrom);
-    setTo(nextTo);
-    if (nextFrom && nextTo) {
-      onRecipe({ ...recipe, view: "path", from: nextFrom, to: nextTo });
-    }
-  };
+  const contextPath = recipe.from && recipe.to ? (
+    <span className="path-context" title={`${recipe.from} → ${recipe.to}`}>
+      <code>{recipe.from}</code>
+      <span className="view-context-sep" aria-hidden="true">→</span>
+      <code>{recipe.to}</code>
+    </span>
+  ) : undefined;
+  const activeHops = Math.max(0, activePath.length - 1);
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="路径追踪结果"
+      summary={`${data.paths.length} 条路径 · ${activeHops} 跳`}
+      metrics={[
+        { label: "找到路径数", value: data.paths.length, hint: "最短优先，最多 50 条", tone: data.paths.length === 0 && !data.reachable ? "warn" : "default" },
+        { label: "当前选中路径跳数", value: activeHops, hint: `深度预算 ${recipe.pathDepth} 跳` },
+        { label: "子图节点 / 边", value: `${data.nodes.length} / ${data.edges.length}`, hint: "当前可达子图" },
+        { label: "关系范围", value: recipe.pathCallsOnly ? "仅 calls" : "calls + references/imports/implements/inherits", hint: "在左栏「投影与分组」切换" },
+        { label: "是否可达", value: data.reachable ? "可达" : "不可达", tone: data.reachable ? "good" : "warn", hint: data.reachable ? "存在简单路径" : "不是查询错误" },
+        { label: "预算截断", value: data.truncated ? "已截断" : "未截断", tone: data.truncated ? "warn" : "default", hint: "深度/条数预算" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          路径结果已按 {recipe.pathDepth} 跳深度与条数预算截断；可缩短深度或切到仅 calls。
+        </div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const banner = data?.truncated ? (
+    <div className="view-banner warning" role="status">
+      <strong>路径结果已按预算截断</strong>
+      <span>当前只显示深度 {recipe.pathDepth} 跳内的前 50 条简单路径；可调整左栏深度或关系范围。</span>
+    </div>
+  ) : undefined;
 
   return (
-    <div className="path-view">
-      <form className="path-form" onSubmit={(event) => {
-        event.preventDefault();
-        if (from.trim() && to.trim()) onRecipe({ ...recipe, view: "path", from: from.trim(), to: to.trim() });
-      }}>
-        <EndpointInput label="起点 A" value={from} client={client} onChange={setFrom} />
-        <button type="button" className="path-swap" title="对调起点与终点" onClick={swapEndpoints}>⇄</button>
-        <EndpointInput label="终点 B" value={to} client={client} onChange={setTo} />
-        <label className="path-depth tabular">深度 {recipe.pathDepth}<input type="range" min="1" max="4" value={recipe.pathDepth} onChange={(event) => onRecipe({ ...recipe, pathDepth: Number(event.target.value) })} /></label>
-        <button type="button" className={`type-lens-toggle ${!callsOnly ? "active" : ""}`} onClick={() => setCallsOnly((v) => !v)}>
-          {callsOnly ? "仅 calls" : "全部关系"}
-        </button>
-        <button className="primary-button" disabled={!from.trim() || !to.trim()}>追踪路径</button>
-      </form>
-      {query.error && <div className="path-error">{query.error}。请从对应输入框的候选中选择完整节点 ID。</div>}
-      {!params && <div className="view-message">选择起点与终点；候选列表会区分同名符号的文件和行号。</div>}
-      {params && query.loading && <div className="view-message"><span className="spinner" />正在执行有界 BFS…</div>}
-      {data && !data.reachable && <div className="unreachable"><strong>终点不可达</strong><span>当前关系与 {recipe.pathDepth} 跳预算内没有 A → B 的简单路径；这不是查询错误。</span></div>}
-      {data?.reachable && (
-        <>
-          <div className="path-results-bar">
-            <span className="tabular">{data.paths.length} 条路径 · 最短优先</span>
-            <span className="direction-colors">出=橙 · 入=青</span>
-            <button className="layout-reset" disabled={!interaction.canReset} onClick={interaction.resetLayout}>重置布局</button>
-            <div className="path-selector">
-              {data.paths.map((path, index) => (
-                <button key={`${index}-${path.join(">")}`} className={index === selectedPath ? "selected" : ""} onClick={() => setSelectedPath(index)}>
-                  {index + 1}. {path.map((id) => id.split("::").pop()).join(" → ")} <small className="tabular">{path.length - 1} 跳</small>
-                </button>
-              ))}
-            </div>
-            {data.truncated && <span className="warning">预算已截断</span>}
-          </div>
-          <div className="path-canvas-wrap">
-            {layout.loading ? <div className="view-message"><span className="spinner" />正在布局路径…</div> : layout.error ? <div className="view-message error">{layout.error}</div> : (
-              <ReactFlow
-                className={spacePan ? SPACE_PAN_CLASS : undefined}
-                nodes={interaction.nodes}
-                edges={interaction.edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                onNodesChange={interaction.onNodesChange}
-                elevateEdgesOnSelect
-                fitView
-                fitViewOptions={{ padding: 0.14, minZoom: 0.15, maxZoom: 1 }}
-                minZoom={0.1}
-                maxZoom={1.8}
-                nodesDraggable={!spacePan}
-                nodesConnectable={false}
-                onPaneClick={interaction.clearSelection}
-                onNodeClick={(_, node) => {
-                  interaction.selectNode(node.id);
-                  inspectNode(node.data.graphNode);
-                }}
-                onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-                onNodeMouseLeave={() => interaction.hoverNode(null)}
-                onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-                onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-                onEdgeClick={(_, edge) => {
-                  interaction.selectEdge(edge.id);
-                  const link = edge.data as PathEdge | undefined;
-                  if (link) onEdge(`路径边 · ${link.src} → ${link.dst}`, [link]);
-                }}
-              >
-                <Background gap={24} size={1} color="var(--grid-dot)" />
-                <Controls showInteractive={false} />
-              </ReactFlow>
-            )}
-          </div>
-        </>
+    <ViewShell
+      className="path-view"
+      ariaLabel="路径追踪"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(banner ? { banner } : {})}
+    >
+      {query.error && (
+        <div className="path-error">{query.error}。请在左栏从对应输入框的候选中选择完整节点 ID。</div>
       )}
-    </div>
+      {!params && (
+        <div className="view-message">在左栏「当前筛选」选择起点与终点；候选列表会区分同名符号的文件和行号。</div>
+      )}
+      {params && query.loading && (
+        <div className="view-message"><span className="spinner" />正在执行有界 BFS…</div>
+      )}
+      {data && !data.reachable && (
+        <div className="unreachable">
+          <strong>终点不可达</strong>
+          <span>当前关系与 {recipe.pathDepth} 跳预算内没有 A → B 的简单路径；这不是查询错误。</span>
+        </div>
+      )}
+      {data?.reachable && (
+        <div className="path-canvas-wrap">
+          <div className="path-selector path-selector-overlay" role="group" aria-label="路径选择">
+            {data.paths.map((path, index) => (
+              <button
+                key={`${index}-${path.join(">")}`}
+                type="button"
+                className={index === selectedPath ? "selected" : ""}
+                aria-pressed={index === selectedPath}
+                onClick={() => setSelectedPath(index)}
+              >
+                {index + 1}. {path.map((id) => id.split("::").pop()).join(" → ")}
+                <small className="tabular">{path.length - 1} 跳</small>
+              </button>
+            ))}
+          </div>
+          {layout.loading ? (
+            <div className="view-message"><span className="spinner" />正在布局路径…</div>
+          ) : layout.error ? (
+            <div className="view-message error">{layout.error}</div>
+          ) : (
+            <ReactFlow
+              className={spacePan ? SPACE_PAN_CLASS : undefined}
+              nodes={interaction.nodes}
+              edges={interaction.edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              onNodesChange={interaction.onNodesChange}
+              elevateEdgesOnSelect
+              fitView
+              fitViewOptions={{ padding: 0.14, minZoom: 0.15, maxZoom: 1 }}
+              minZoom={0.1}
+              maxZoom={1.8}
+              nodesDraggable={!spacePan}
+              nodesConnectable={false}
+              onPaneClick={interaction.clearSelection}
+              onNodeClick={(_, node) => {
+                interaction.selectNode(node.id);
+                inspectNode(node.data.graphNode);
+              }}
+              onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
+              onNodeMouseLeave={() => interaction.hoverNode(null)}
+              onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
+              onEdgeMouseLeave={() => interaction.hoverEdge(null)}
+              onEdgeClick={(_, edge) => {
+                interaction.selectEdge(edge.id);
+                const link = edge.data as PathEdge | undefined;
+                if (link) onEdge(`路径边 · ${link.src} → ${link.dst}`, [link]);
+              }}
+            >
+              <Background gap={24} size={1} color="var(--grid-dot)" />
+              <CanvasLegend title="路径图例" items={PATH_LEGEND_ITEMS} />
+              <FlowCanvasControlIsland
+                showZoom={false}
+                fitLabel="⊡"
+                fitTitle="适配视图 (Fit)"
+                fitPadding={0.14}
+              />
+            </ReactFlow>
+          )}
+        </div>
+      )}
+    </ViewShell>
   );
 }

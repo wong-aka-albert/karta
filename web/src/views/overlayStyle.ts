@@ -87,7 +87,9 @@ export function buildOverlaySpotlight(
         highlighted.add(item.nodeId);
       }
     }
-    return { mode: "impact", highlightedNodeIds: highlighted };
+    // 当前画布没有任何命中（例如切到与 diff 无关的目录）时不做降噪，
+    // 否则整张图会被统一压到 0.18 变成一片灰。
+    return highlighted.size > 0 ? { mode: "impact", highlightedNodeIds: highlighted } : null;
   }
   if (audit) {
     const highlighted = new Set<string>();
@@ -96,7 +98,7 @@ export function buildOverlaySpotlight(
         highlighted.add(item.nodeId);
       }
     }
-    return { mode: "audit", highlightedNodeIds: highlighted };
+    return highlighted.size > 0 ? { mode: "audit", highlightedNodeIds: highlighted } : null;
   }
   return null;
 }

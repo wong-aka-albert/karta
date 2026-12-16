@@ -9,7 +9,6 @@
 import { useMemo } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -26,7 +25,9 @@ import {
   type LocalTopologyNode,
 } from "../layout/dsmLocalGraph";
 import { useElkLayout } from "../layout/useElkLayout";
+import { IconButton } from "../components/Button";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
+import { FlowCanvasControlIsland } from "../components/ViewShell";
 import { shortPath } from "../components/ui";
 
 interface Props {
@@ -54,13 +55,13 @@ function LocalFileCard({ data }: NodeProps<LocalNode>) {
         type="button"
         className="local-file-open"
         disabled={!evidence}
-        title={evidence ? `跳到 ${evidence.file}:${evidence.line}` : "该文件没有可定位的调用点"}
+        title={evidence ? `跳到 ${evidence.file}:${evidence.line}` : "该文件没有可定位的引用"}
         onClick={() => {
           if (evidence) data.onSource(evidence.file, evidence.line);
         }}
       >
         <span className="local-file-label">{shortPath(node.label, 32)}</span>
-        <span className="local-file-meta tabular">{node.callsites} 调用点</span>
+        <span className="local-file-meta tabular">{node.callsites} 处引用</span>
       </button>
       <Handle type="source" position={Position.Right} />
     </div>
@@ -124,10 +125,10 @@ export function DsmLocalGraph({ title, view, onSource, onClose }: Props) {
         </div>
         <div className="dsm-local-meta tabular">
           <span>{topology.nodes.length} 文件</span>
-          <span>{topology.edges.length} 文件对</span>
-          <span>{view.total} 调用点</span>
+          <span>涉及 {topology.edges.length} 组文件</span>
+          <span>共 {view.total} 处引用</span>
           {(topology.truncated || view.truncated) && <span className="dsm-truncated">已截断</span>}
-          <button type="button" className="panel-close" aria-label="关闭局部拓扑" onClick={onClose}>×</button>
+          <IconButton className="panel-close" label="关闭局部拓扑" onClick={onClose} />
         </div>
       </header>
       {topology.nodes.length === 0 ? (
@@ -154,7 +155,7 @@ export function DsmLocalGraph({ title, view, onSource, onClose }: Props) {
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} size={1} color="var(--grid-dot)" />
-          <Controls showInteractive={false} />
+          <FlowCanvasControlIsland fitPadding={0.16} />
         </ReactFlow>
       )}
     </section>

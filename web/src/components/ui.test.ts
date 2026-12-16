@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   confidenceLabel,
   endpointPresentation,
+  formatCompactCount,
   highlightCodeLine,
   initialSourceWindow,
   nodeKindLabel,
@@ -12,6 +13,17 @@ import {
   truncateReasonLabel,
   visibilityOf,
 } from "./ui";
+
+describe("架构卡片紧凑指标", () => {
+  it("大数字用 k/m 紧凑显示，小数字保持原样", () => {
+    expect(formatCompactCount(0)).toBe("0");
+    expect(formatCompactCount(172)).toBe("172");
+    expect(formatCompactCount(999)).toBe("999");
+    expect(formatCompactCount(1_000)).toBe("1k");
+    expect(formatCompactCount(40_600)).toBe("40.6k");
+    expect(formatCompactCount(1_250_000)).toBe("1.3m");
+  });
+});
 
 describe("关系端点展示", () => {
   it("符号端点保留限定名与完整文件路径", () => {

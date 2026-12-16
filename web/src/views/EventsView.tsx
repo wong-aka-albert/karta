@@ -17,7 +17,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -39,6 +38,16 @@ import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
 import { LayoutFitController } from "./dataModelFit";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { EVENTS_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextChip,
+  ViewShell,
+} from "../components/ViewShell";
+import { flowFromEventConsumer } from "../state/viewShortcuts";
+import { EventToFlowAction } from "./viewActions";
 import {
   EVENTS_LAYOUT_OPTIONS,
   EVENT_BUS_ID,
@@ -48,7 +57,6 @@ import {
 } from "../layout/eventsLayout";
 import { useElkLayout } from "../layout/useElkLayout";
 import type { ViewRecipe } from "../state/recipe";
-import { EventsToolbar } from "./EventsToolbar";
 import {
   BROKER_LABELS,
   HEALTH_LABELS,
@@ -69,10 +77,7 @@ type ContainerData = {
   side: EventPartyNode["side"] | "bus";
 } & Record<string, unknown>;
 type PartyData = { party: EventPartyNode } & Record<string, unknown>;
-type ChannelData = {
-  channel: EventChannelCard;
-  onBlast(id: string): void;
-} & Record<string, unknown>;
+type ChannelData = { channel: EventChannelCard } & Record<string, unknown>;
 
 function ContainerCard({ data }: NodeProps<Node<ContainerData, "eventContainer">>) {
   const side = data.side === "publisher" ? "发布方" : data.side === "consumer" ? "消费方" : "BUS";
@@ -122,15 +127,6 @@ function ChannelCard({ data, selected }: NodeProps<Node<ChannelData, "eventChann
           <span className="muted" title="AsyncAPI 声明的方向">{channel.signature}</span>
         )}
       </div>
-      <button
-        type="button"
-        className="nodrag data-expand"
-        title="把事件通道作为真实 impact 起点,穿透到所有消费函数与下游链路"
-        onClick={(event) => {
-          event.stopPropagation();
-          data.onBlast(channel.id);
-        }}
-      >Blast Radius ↗</button>
     </div>
   );
 }
@@ -158,8 +154,8 @@ interface Props {
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
-  /** 通道一键 Blast Radius:设置真实 impact target。 */
-  onImpact(targetId: string): void;
+  /** 兼容旧调用方；通道卡上的 Blast 按钮已移除，影响面统一从右栏或 ⋯ 更多触发。 */
+  onImpact?(targetId: string): void;
   /** 上报「这个仓库根本没有事件资产」,供左栏收起无效筛选。 */
   onBusinessEmpty(empty: boolean): void;
 }
@@ -170,7 +166,6 @@ export function EventsView({
   onRecipe,
   onNode,
   onEdge,
-  onImpact,
   onBusinessEmpty,
 }: Props) {
   const spacePan = useSpacePan();
@@ -256,7 +251,7 @@ export function EventsView({
         parentId: EVENT_BUS_ID,
         extent: "parent",
         zIndex: 1,
-        data: { channel, onBlast: onImpact },
+        data: { channel },
       });
     }
     for (const party of data.parties) {
@@ -278,7 +273,7 @@ export function EventsView({
       });
     }
     return result;
-  }, [budgetError, data, layout.positions, onImpact]);
+  }, [budgetError, data, layout.positions]);
 
   const baseEdges = useMemo<Edge<RoutedEdgeData>[]>(() => {
     return links.map((link) => {
@@ -304,34 +299,89 @@ export function EventsView({
     [baseNodes],
   );
 
+  const resetLayout = () => {
+    interaction.resetLayout();
+    setFitRequest((previous) => previous + 1);
+  };
+  const contextPath = (recipe.eventsTopicPrefix || recipe.eventsScope) ? (
+    <>
+      {recipe.eventsTopicPrefix && (
+        <ViewContextChip
+          label="topic"
+          value={recipe.eventsTopicPrefix}
+          clearLabel="清除主题前缀"
+          onClear={() => onRecipe({ ...recipe, eventsTopicPrefix: null })}
+        />
+      )}
+      {recipe.eventsScope && (
+        <ViewContextChip
+          label="scope"
+          value={recipe.eventsScope}
+          clearLabel="清除作用域"
+          onClear={() => onRecipe({ ...recipe, eventsScope: null })}
+        />
+      )}
+    </>
+  ) : undefined;
+  const summaryPill = data ? (
+    <MetricsPopover
+      title="事件流健康摘要"
+      summary={`✓ ${data.summary.connected_count} · ⚠ ${data.summary.unconsumed_count} · ○ ${data.summary.orphan_consumer_count} 通道`}
+      metrics={[
+        { label: "通道总数（过滤后、截断前）", value: data.summary.total_channels, hint: "括号汇总口径" },
+        { label: "✓ 已连通通道", value: data.summary.connected_count, tone: "good", hint: "既有发布也有消费" },
+        { label: "⚠ 无人消费通道", value: data.summary.unconsumed_count, tone: data.summary.unconsumed_count > 0 ? "warn" : "default", hint: "只有发布方" },
+        { label: "○ 孤立消费通道", value: data.summary.orphan_consumer_count, tone: data.summary.orphan_consumer_count > 0 ? "warn" : "default", hint: "未识别到发布方" },
+        { label: "发布方参与数", value: data.summary.publisher_count, hint: "发布函数/方法" },
+        { label: "消费方参与数", value: data.summary.consumer_count, hint: "订阅函数/方法" },
+        { label: "当前渲染通道", value: data.channels.length, hint: data.truncated ? `已截断（上限 ${recipe.eventsLimit}）` : "未截断", tone: data.truncated ? "warn" : "default" },
+        { label: "当前活跃节点 / 边", value: `${interaction.nodes.length} / ${links.length}`, hint: "三段流实际入图规模" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          显示 {data.channels.length}/{data.total_count} 通道：通道按协议/topic 稳定排序后截断。
+        </div>
+      )}
+      {data.hints.length > 0 && (
+        <div className="metrics-note">{data.hints.join(" · ")}</div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const primaryAction = consumer && flowFromEventConsumer(recipe, consumer) ? (
+    <EventToFlowAction recipe={recipe} consumer={consumer} onRecipe={onRecipe} />
+  ) : undefined;
+  const banner = data?.truncated ? (
+    <div className="view-banner warning" role="status">
+      <strong>事件通道已按预算截断</strong>
+      <span>显示 {data.channels.length}/{data.total_count} 通道（上限 {recipe.eventsLimit}）；按协议/topic 稳定排序后截断。</span>
+    </div>
+  ) : undefined;
+
   if (query.error) {
-    return <div className="events-view"><div className="view-message error">事件流查询失败：{query.error}</div></div>;
+    return (
+      <ViewShell className="events-view" ariaLabel="异步事件流" {...(contextPath ? { contextPath } : {})}>
+        <div className="view-message error">事件流查询失败：{query.error}</div>
+      </ViewShell>
+    );
   }
   if (!data || query.loading) {
-    return <div className="events-view"><div className="view-message"><span className="spinner" />正在投影异步事件流…</div></div>;
+    return (
+      <ViewShell className="events-view" ariaLabel="异步事件流" {...(contextPath ? { contextPath } : {})}>
+        <div className="view-message"><span className="spinner" />正在投影异步事件流…</div>
+      </ViewShell>
+    );
   }
 
   return (
-    <div className="events-view">
-      <EventsToolbar
-        recipe={recipe}
-        data={data}
-        consumer={consumer}
-        onRecipe={onRecipe}
-        onResetLayout={() => {
-          interaction.resetLayout();
-          setFitRequest((previous) => previous + 1);
-        }}
-        canResetLayout={interaction.canReset}
-      />
-      {data.total_count > 0 && (
-        <div className="contracts-legend events-legend">
-          <span className="publishes">→ 发布 · 生产者到通道</span>
-          <span className="subscribes">→ 订阅 · 通道到消费者</span>
-          <span>左=发布方模块 · 中=事件通道 · 右=消费方模块</span>
-          <span className="tabular">活跃 {interaction.nodes.length} 节点 / {links.length} 边</span>
-        </div>
-      )}
+    <ViewShell
+      className="events-view"
+      ariaLabel="异步事件流"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="contracts-canvas events-canvas">
         {budgetError ? (
           <div className="view-message error">{budgetError}</div>
@@ -339,7 +389,7 @@ export function EventsView({
           <div className="view-message events-empty">
             <strong>{hasFilters(recipe) ? "当前过滤下没有事件通道" : "当前索引未发现异步事件"}</strong>
             {data.hints.map((hint) => <span key={hint}>{hint}</span>)}
-            {hasFilters(recipe) && <span className="muted">可点工具栏「重置筛选」恢复全部通道。</span>}
+            {hasFilters(recipe) && <span className="muted">可点左栏「重置筛选」恢复全部通道。</span>}
           </div>
         ) : layout.loading ? (
           <div className="view-message"><span className="spinner" />正在布局三段事件流…</div>
@@ -408,11 +458,18 @@ export function EventsView({
               // Blast 开关会改变高亮集合而布局不变:显式换一个 request 序号再适配一次。
               request={fitRequest + (recipe.impact ? 1 : 0)}
             />
-            <Controls showInteractive={false} />
+            <FlowCanvasControlIsland
+              onReset={resetLayout}
+              canReset={interaction.canReset}
+              fitPadding={0.08}
+            />
           </ReactFlow>
         )}
+        {data.total_count > 0 && (
+          <CanvasLegend title="事件流图例" items={EVENTS_LEGEND_ITEMS} />
+        )}
       </div>
-    </div>
+    </ViewShell>
   );
 }
 

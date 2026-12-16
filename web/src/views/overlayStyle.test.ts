@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuditOverlay, ImpactOverlay } from "../api/types";
-import { auditFlag, impactClass, impactDepth, initialImpactTargets } from "./overlayStyle";
+import { auditFlag, buildOverlaySpotlight, impactClass, impactDepth, initialImpactTargets } from "./overlayStyle";
 
 const impact: ImpactOverlay = {
   targets: ["a"],
@@ -36,6 +36,30 @@ describe("跨视图叠加语义", () => {
     expect(auditFlag(audit, "group", null, "crates/core")).toBe(true);
     expect(auditFlag(audit, "group", null, "crates/cli")).toBe(true);
     expect(auditFlag(audit, "group", null, "plugins/p")).toBe(false);
+  });
+
+  it("当前画布没有任何命中时取消 spotlight，不把整张图压成灰色", () => {
+    // 影响面仍停留在别的目录（与 git diff 无关）：所有节点都不在命中集，必须退回正常透明度。
+    const unaffected = buildOverlaySpotlight(null, impact, [
+      { nodeId: "other", matchId: "file:crates/other/src/lib.rs", file: "crates/other/src/lib.rs", path: "crates/other/src/lib.rs" },
+      { nodeId: "other-src", matchId: "dir:crates/other/src", file: null, path: "crates/other/src" },
+    ]);
+    expect(unaffected).toBeNull();
+
+    const affected = buildOverlaySpotlight(null, impact, [
+      { nodeId: "core", matchId: "group:crates/core", file: null, path: "crates/core" },
+      { nodeId: "cli", matchId: "file:crates/cli/src/main.rs", file: "crates/cli/src/main.rs", path: "crates/cli/src/main.rs" },
+    ]);
+    expect(affected).toEqual({ mode: "impact", highlightedNodeIds: new Set(["core", "cli"]) });
+
+    const cleanAudit = buildOverlaySpotlight(audit, null, [
+      { nodeId: "other", matchId: "file:plugins/p/a.rs", file: "plugins/p/a.rs", path: "plugins/p/a.rs" },
+    ]);
+    expect(cleanAudit).toBeNull();
+    const flaggedAudit = buildOverlaySpotlight(audit, null, [
+      { nodeId: "core", matchId: "group:crates/core", file: null, path: "crates/core" },
+    ]);
+    expect(flaggedAudit).toEqual({ mode: "audit", highlightedNodeIds: new Set(["core"]) });
   });
 
   it("震源优先选中节点，其次 diff，最后焦点", () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CanvasLegend, type LegendItem } from "./CanvasLegend";
@@ -34,5 +36,15 @@ describe("画布只读图例", () => {
       <CanvasLegend items={items} title="调用图例" placement="below-header" />,
     );
     expect(html).toContain('class="canvas-legend below-header"');
+  });
+
+  it("图例固定在画布右上角，右下角让给缩略图导航，不再压叠", () => {
+    const graphCss = readFileSync(fileURLToPath(new URL("../styles/graph.css", import.meta.url)), "utf8");
+    const workbenchCss = readFileSync(fileURLToPath(new URL("../styles/workbench-layout.css", import.meta.url)), "utf8");
+    expect(graphCss).toMatch(/\.canvas-legend\s*\{[^}]*right:\s*12px[^}]*top:\s*12px/s);
+    expect(workbenchCss).toMatch(/\.canvas-legend\s*\{[^}]*right:\s*12px[^}]*top:\s*12px[^}]*bottom:\s*auto/s);
+    expect(workbenchCss).not.toMatch(/\.canvas-legend\s*\{[^}]*bottom:\s*12px/s);
+    // 缩略图不再为底部图例让位，按自身默认右下角停靠。
+    expect(workbenchCss).not.toContain(".react-flow__minimap { margin-bottom: 44px; }");
   });
 });

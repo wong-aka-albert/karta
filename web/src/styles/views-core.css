@@ -49,7 +49,6 @@
 .path-swap:hover { border-color: var(--border-hi); color: var(--text-primary); }
 .path-depth { display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary); font-size: 11px; }
 .path-depth input { width: 58px; accent-color: var(--accent); }
-.primary-button { border: 1px solid var(--accent); border-radius: 5px; background: var(--accent-bg); color: var(--accent); padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .endpoint-candidates { position: absolute; z-index: 30; top: 56px; left: 0; right: 0; max-height: 260px; overflow: auto; border: 1px solid var(--border-hi); border-radius: 6px; background: var(--bg-shell); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35); }
 .endpoint-candidates button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 3px; border: 0; border-bottom: 1px solid var(--border-subtle); background: none; padding: 7px 9px; text-align: left; cursor: pointer; }
 .endpoint-candidates button:hover { background: var(--bg-hover); }

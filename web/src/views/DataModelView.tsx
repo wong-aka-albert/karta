@@ -25,7 +25,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -44,8 +43,17 @@ import type {
   PathEdge,
   ViewKind,
 } from "../api/types";
+import { Button } from "../components/Button";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import { kindIcon, relationShortLabel, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
+import { CanvasLegend } from "../components/CanvasLegend";
+import { DATA_MODEL_LEGEND_ITEMS } from "../components/legendItems";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextChip,
+  ViewShell,
+} from "../components/ViewShell";
 import { useData } from "../hooks/useData";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import {
@@ -57,6 +65,7 @@ import {
 import { useElkLayout } from "../layout/useElkLayout";
 import type { ViewRecipe } from "../state/recipe";
 import {
+  DATA_DEFAULTS,
   DATA_TABLE_COLUMN_ID,
   dataActiveNodeCount,
   dataBudgetAssessment,
@@ -76,7 +85,6 @@ import {
   type DataEmptyState,
 } from "./dataModelShared";
 import { LayoutFitController, DATA_MODEL_FIT_OPTIONS, dataModelFitIdentity } from "./dataModelFit";
-import { DataModelToolbar, DATA_DEFAULTS } from "./DataModelToolbar";
 import { BudgetConfirm } from "./BudgetConfirm";
 import { budgetGate } from "./budgetShared";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
@@ -253,7 +261,7 @@ export function DataEmptyPanel({
   return (
     <div className="data-empty">
       <div className="data-empty-head">
-        <span className="eyebrow">DATA MODEL · {state.kind === "no_source" ? "NO SOURCE" : "EMPTY"}</span>
+        <span className="eyebrow">{state.kind === "no_source" ? "暂无数据源" : "筛选后为空"}</span>
         <h3>{state.title}</h3>
         <p>{state.detail}</p>
       </div>
@@ -279,7 +287,7 @@ export function DataEmptyPanel({
             onClick={() => onRecipe({ ...recipe, ...DATA_DEFAULTS })}
           >重置筛选</button>
         )}
-        <button type="button" className="primary-button" onClick={() => onView("contracts")}>查看接口契约</button>
+        <Button variant="primary" onClick={() => onView("contracts")}>查看接口契约</Button>
         <button type="button" className="type-lens-toggle" onClick={() => onView("domain")}>查看领域模型</button>
       </div>
     </div>
@@ -505,58 +513,77 @@ export function DataModelView({
     setFitRequest((previous) => previous + 1);
   }, [resetLayout]);
 
+  const erd = data?.mode === "erd";
+  const contextPath = data?.focus_table && !noSource ? (
+    <ViewContextChip
+      label="焦点表"
+      value={data.focus_table}
+      clearLabel="清除焦点表"
+      onClear={() => onRecipe({ ...recipe, dataFocusTable: null })}
+    />
+  ) : undefined;
+  const summaryPill = data && !noSource ? (
+    <MetricsPopover
+      title="数据模型摘要"
+      summary={`${data.tables.length}/${data.total_count} 表 · ${data.edges.length} 关系`}
+      metrics={[
+        { label: "表总数（过滤后、截断前）", value: data.summary.total_tables, hint: data.mode === "erd" ? "局部 ERD 切片口径" : "读写所有权口径" },
+        { label: "⚠ 多域共写", value: data.summary.shared_write_count, hint: "被 ≥2 个顶层分组写入的表", tone: data.summary.shared_write_count > 0 ? "warn" : "default" },
+        { label: "隐式表", value: data.summary.implicit_count, hint: "代码有读写但无 DDL/ORM 定义" },
+        { label: "单域表", value: data.summary.single_owner_count, hint: "只有一个写入分组" },
+        { label: "只读表", value: data.summary.read_only_count, hint: "只有读取方" },
+        { label: "外键关系", value: data.summary.foreign_key_count, hint: "foreign_key 子表 → 父表" },
+        { label: "当前渲染表 / 关系", value: `${data.tables.length} / ${data.edges.length}`, hint: data.truncated ? `表上限 ${recipe.dataLimit}` : "未截断", tone: data.truncated ? "warn" : "default" },
+        { label: "图活跃节点", value: dataActiveNodeCount(data), hint: "容器 + 读写方 + 表 + 列容器" },
+        { label: "当前焦点表", value: data.focus_table ?? "自动", hint: erd ? `${data.erd_hops} 跳局部 ERD` : "所有权模式可点表展开 ERD" },
+      ]}
+    >
+      {data.truncated && (
+        <div className="metrics-note">
+          显示 {data.tables.length}/{data.total_count} 表：表按风险/中心度稳定排序后截断。
+        </div>
+      )}
+    </MetricsPopover>
+  ) : undefined;
+  const primaryAction = selectedTable ? (
+    <button
+      type="button"
+      className="view-action"
+      title={`以 ${selectedTable.id} 为震源运行真实影响面查询`}
+      onClick={() => onImpact(selectedTable.id)}
+    >影响面</button>
+  ) : undefined;
+  const hints = data && !empty ? data.hints : [];
+  const banner = hints.length > 0 ? (
+    <div className="view-banner warning" role="status">
+      {hints.map((hint, index) => <span key={`${index}-${hint}`}>！{hint}</span>)}
+    </div>
+  ) : undefined;
+
   if (query.error) {
     return (
-      <div className="data-model-view">
+      <ViewShell className="data-model-view" ariaLabel="数据模型与表读写所有权">
         <div className="view-message error">数据模型查询失败：{query.error}</div>
-      </div>
+      </ViewShell>
     );
   }
   if (!data || query.loading) {
     return (
-      <div className="data-model-view">
+      <ViewShell className="data-model-view" ariaLabel="数据模型与表读写所有权">
         <div className="view-message"><span className="spinner" />正在投影数据表读写所有权…</div>
-      </div>
+      </ViewShell>
     );
   }
 
-  const erd = data.mode === "erd";
   return (
-    <div className="data-model-view">
-      {!noSource && (
-        <DataModelToolbar
-          recipe={recipe}
-          data={data}
-          table={selectedTable}
-          onRecipe={onRecipe}
-          onResetLayout={resetLayoutAndFit}
-          canResetLayout={interaction.canReset}
-          onImpact={onImpact}
-        />
-      )}
-      {!empty && data.hints.length > 0 && (
-        <div className="data-hints" role="status">
-          {data.hints.map((hint, index) => <span key={`${index}-${hint}`}>！{hint}</span>)}
-        </div>
-      )}
-      {!empty && (
-        <div className="data-model-legend">
-          {erd ? (
-            <>
-              <span className="fk">◇ {relationShortLabel("foreign_key")} · 子表 → 父表</span>
-              <span>焦点 {data.focus_table ?? "自动"} · {data.erd_hops} 跳局部切片</span>
-            </>
-          ) : (
-            <>
-              <span className="writes">━▶ {relationShortLabel("writes_table")} · 写入方 → 表</span>
-              <span className="reads">╌▶ {relationShortLabel("reads_table")} · 读取方 → 表</span>
-              <span className="fk">◇ {relationShortLabel("foreign_key")} · 子表 → 父表</span>
-              <span>左=业务模块读写方 · 右=数据表</span>
-            </>
-          )}
-          <span className="tabular">活跃 {dataActiveNodeCount(data)} 节点 · {data.edges.length} 边</span>
-        </div>
-      )}
+    <ViewShell
+      className="data-model-view"
+      ariaLabel="数据模型与表读写所有权"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
+      {...(banner ? { banner } : {})}
+    >
       <div className="data-model-canvas">
         {gate === "block" ? (
           <div className="view-message error">{assessment?.message}</div>
@@ -622,10 +649,17 @@ export function DataModelView({
               nodeCount={baseNodes.length}
               request={fitRequest}
             />
-            <Controls showInteractive={false} />
+            <FlowCanvasControlIsland
+              onReset={resetLayoutAndFit}
+              canReset={interaction.canReset}
+              fitPadding={0.08}
+            />
           </ReactFlow>
         )}
+        {!empty && data.tables.length > 0 && (
+          <CanvasLegend title="数据模型图例" items={DATA_MODEL_LEGEND_ITEMS} />
+        )}
       </div>
-    </div>
+    </ViewShell>
   );
 }

@@ -127,6 +127,12 @@ pub struct ArchEdge {
     pub channel_counts: ArchChannelCounts,
     /// 最高来源精度。
     pub max_provenance: Provenance,
+    /// 启发式推断（`Confidence::Inferred`）的原始引用边数，供定性提示使用。
+    #[serde(default)]
+    pub inferred_ref_count: usize,
+    /// 测试 / 构建开发作用域（`Test` / `BuildDev`）的原始引用边数，供定性提示使用。
+    #[serde(default)]
+    pub test_ref_count: usize,
     /// MFAS 推荐优先拆除的低成本环边。
     pub mfas_break_recommended: bool,
     /// 无损下钻使用的原始边 ID。
@@ -274,6 +280,8 @@ struct EdgeAccumulator {
     relation_counts: OrderedMap<String, usize>,
     channel_counts: ArchChannelCounts,
     max_provenance: Option<Provenance>,
+    inferred_ref_count: usize,
+    test_ref_count: usize,
     samples: Vec<PathEdge>,
 }
 
@@ -309,6 +317,12 @@ impl EdgeAccumulator {
                 Some(current) if current.cap_score() >= edge.provenance.cap_score() => current,
                 _ => edge.provenance,
             });
+            if edge.confidence == Confidence::Inferred {
+                self.inferred_ref_count += 1;
+            }
+            if matches!(edge.scope, EdgeScope::Test | EdgeScope::BuildDev) {
+                self.test_ref_count += 1;
+            }
         }
         self.samples.push(link.evidence.clone());
     }
@@ -643,6 +657,8 @@ pub fn architecture_view_with_spec(
             dst_file_ratio,
             channel_counts: accumulator.channel_counts,
             max_provenance: accumulator.max_provenance.unwrap_or_default(),
+            inferred_ref_count: accumulator.inferred_ref_count,
+            test_ref_count: accumulator.test_ref_count,
             mfas_break_recommended: false,
             evidence_ids: accumulator.seen.into_iter().collect(),
             relation_counts: accumulator.relation_counts.into_iter().collect(),
@@ -1533,6 +1549,8 @@ mod contributing_tests {
         assert_eq!(edge.unique_file_pairs, 1);
         assert_eq!(edge.channel_counts.manifest, 1);
         assert_eq!(edge.max_provenance, Provenance::ExactCompiler);
+        assert_eq!(edge.inferred_ref_count, 0);
+        assert_eq!(edge.test_ref_count, 0);
         let evidence = contributing_view(
             &graph,
             &edge.src,
@@ -1553,6 +1571,49 @@ mod contributing_tests {
         assert_eq!(call.scope, EdgeScope::Production);
         assert_eq!(call.provenance, Provenance::ExactCompiler);
         assert_eq!(call.relation, Relation::ManifestDep);
+    }
+
+    #[test]
+    fn arch_edge_counts_inferred_and_test_refs_for_qualitative_hints() {
+        let source = "crates/a/src/lib.rs";
+        let target = "crates/b/src/lib.rs";
+        let make = |confidence: Confidence, scope: EdgeScope, line: u32| Edge {
+            src: format!("file:{source}"),
+            dst: format!("file:{target}"),
+            relation: Relation::Calls,
+            confidence,
+            file: Some(source.into()),
+            line,
+            scope,
+            provenance: if confidence == Confidence::Inferred {
+                Provenance::HeuristicAst
+            } else {
+                Provenance::StaticNormalized
+            },
+        };
+        let graph = Graph::from_parts(
+            vec![Node::file(source), Node::file(target)],
+            vec![
+                make(Confidence::Extracted, EdgeScope::Production, 3),
+                make(Confidence::Inferred, EdgeScope::Test, 9),
+                make(Confidence::Inferred, EdgeScope::BuildDev, 12),
+            ],
+        );
+        let arch = architecture_view(
+            &graph,
+            &ArchOptions {
+                filters: FilterOptions {
+                    hide_tests: false,
+                    include_build_dev: true,
+                    ..FilterOptions::default()
+                },
+                ..ArchOptions::default()
+            },
+        );
+        let edge = arch.edges.first().expect("聚合边");
+        assert_eq!(edge.raw_ref_count, 3);
+        assert_eq!(edge.inferred_ref_count, 2);
+        assert_eq!(edge.test_ref_count, 2);
     }
 
     #[test]

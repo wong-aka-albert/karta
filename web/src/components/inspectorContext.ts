@@ -27,6 +27,27 @@ export function canQuerySymbolContext(node: InspectorNode): boolean {
   );
 }
 
+/**
+ * 影响面只接受真实图节点（符号/表/文件/契约端点/事件通道）：
+ * 分组、目录、域、模块、聚类与合成 ICFG 节点不是 impact 查询的合法起点。
+ * 分组节点在画布上仍可选中看说明，但右栏不再提供「影响面」，App 也不会把它送进 impact 查询。
+ */
+export function canImpactTargetId(id: string): boolean {
+  const target = id.trim();
+  if (target.length === 0) return false;
+  return !(
+    target.includes("#")
+    || /^(group|dir|cluster|module|pipeline|client|lane|domain|ribbon|alignment|dock):/.test(target)
+    || target === "unmapped"
+  );
+}
+
+const NON_IMPACT_KINDS = new Set(["group", "directory", "domain", "module", "cluster"]);
+
+export function canImpactNode(node: InspectorNode): boolean {
+  return canQuerySymbolContext(node) && canImpactTargetId(node.id) && !NON_IMPACT_KINDS.has(node.kind);
+}
+
 /** 只有函数/方法能被「追踪执行流」。 */
 export function isExecutableSymbol(kind: string): boolean {
   return kind === "function" || kind === "method";

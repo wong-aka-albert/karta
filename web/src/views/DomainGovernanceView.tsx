@@ -18,7 +18,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Background,
-  Controls,
   Handle,
   Position,
   ReactFlow,
@@ -38,6 +37,12 @@ import type {
   ViewKind,
 } from "../api/types";
 import { CanvasLegend } from "../components/CanvasLegend";
+import {
+  FlowCanvasControlIsland,
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+} from "../components/ViewShell";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { shortPath, type InspectorNode } from "../components/ui";
 import { useData } from "../hooks/useData";
@@ -61,6 +66,7 @@ import { useElkLayout } from "../layout/useElkLayout";
 import type { LayoutEdgeRoute } from "../layout/types";
 import type { ViewRecipe } from "../state/recipe";
 import { LayoutFitController } from "./dataModelFit";
+import { analyzeDomainCycles } from "./domainCycles";
 import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
 import {
   DOMAIN_ROLE_LABELS,
@@ -102,12 +108,20 @@ type DomainFileCardData = {
 type DomainFrameData = { domain: DomainGovernanceDomain } & Record<string, unknown>;
 type DomainCardData = {
   domain: DomainGovernanceDomain;
+  direction: "DOWN" | "RIGHT";
   onFocus(): void;
   /** 四态叠加开启时，该域上的越界/缺失边数（来自 core 的 `edges`）。 */
   divergent: number;
   absent: number;
+  /** 域间循环编号（1 起）；不在任何环内为 null。由 core 的域间边做 SCC，不猜边。 */
+  cycleIndex: number | null;
+  cycleLabels: string[];
 } & Record<string, unknown>;
-type DockCardData = { group: DomainDockGroup; files: DomainFile[] } & Record<string, unknown>;
+type DockCardData = {
+  group: DomainDockGroup;
+  files: DomainFile[];
+  direction: "DOWN" | "RIGHT";
+} & Record<string, unknown>;
 
 type FileCardNode = Node<DomainFileCardData, "domainFile">;
 type FrameNode = Node<DomainFrameData, "domainFrame">;
@@ -176,6 +190,10 @@ function DomainFileCard({ data, selected }: NodeProps<FileCardNode>) {
 }
 
 function DomainFrame({ data, width, height }: NodeProps<FrameNode>) {
+  const presentRoles = DOMAIN_ROLE_ORDER.filter((role) => (
+    data.domain.files.some((file) => file.boundary_role === role)
+  ));
+  const visibleRoles = presentRoles.length > 0 ? presentRoles : DOMAIN_ROLE_ORDER;
   return (
     <div className="domain-frame" style={{ width, height }}>
       <div className="domain-frame-head">
@@ -185,7 +203,7 @@ function DomainFrame({ data, width, height }: NodeProps<FrameNode>) {
       </div>
       <RoleBar files={data.domain.files} />
       <div className="domain-frame-columns" aria-hidden="true">
-        {DOMAIN_ROLE_ORDER.map((role) => (
+        {visibleRoles.map((role) => (
           <span key={role} className={`role-${role}`}>{DOMAIN_ROLE_LABELS[role]}</span>
         ))}
       </div>
@@ -195,9 +213,11 @@ function DomainFrame({ data, width, height }: NodeProps<FrameNode>) {
 
 function DomainCard({ data, selected }: NodeProps<CardNode>) {
   const domain = data.domain;
+  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
+  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   return (
     <div className={`domain-card${selected ? " selected" : ""}`}>
-      <Handle type="target" position={Position.Left} />
+      <Handle type="target" position={targetPos} />
       <div className="card-kicker">
         <span>DOMAIN</span>
         <span className="tabular">{domain.kind === "open" ? "开放底座" : "闭合域"}</span>
@@ -230,20 +250,27 @@ function DomainCard({ data, selected }: NodeProps<CardNode>) {
             ○ {data.absent}
           </span>
         )}
+        {data.cycleIndex !== null && (
+          <span
+            className="domain-cycle"
+            title={`域间循环 #${data.cycleIndex}：${data.cycleLabels.join(" → ")}`}
+          >↺ 环 #{data.cycleIndex}</span>
+        )}
       </div>
       {domain.smells.length > 0 && (
         <div className="domain-card-smells" title={domain.smells.join(" / ")}>{domain.smells[0]}</div>
       )}
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
 
 function DockCard({ data }: NodeProps<DockNode>) {
   const group = data.group;
+  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
   return (
     <div className={`dock-card dock-${group.id}`}>
-      <Handle type="target" position={Position.Left} />
+      <Handle type="target" position={targetPos} />
       <div className="card-kicker">
         <span>DOCK</span>
         <span className="tabular">{group.files.length} 文件</span>
@@ -304,9 +331,9 @@ export function DomainGovernanceView({
 }: Props) {
   const query = useData(() => client.domains(filters), [client, filters, refreshToken]);
   const view = query.data;
-  const [showRules, setShowRules] = useState(true);
-  const [showDock, setShowDock] = useState(true);
-  const [hover, setHover] = useState<string | null>(null);
+  // 四态叠加 / 共享 Dock 是构图投影，统一由 LeftSidebar 改同一个 ViewRecipe。
+  const showRules = recipe.domainShowRules;
+  const showDock = recipe.domainShowDock;
   const [fitRequest, setFitRequest] = useState(0);
 
   useEffect(() => {
@@ -322,6 +349,16 @@ export function DomainGovernanceView({
     () => (view && showDock ? view.dock.filter((group) => group.files.length > 0) : []),
     [showDock, view],
   );
+  /** §1.6 域间依赖查环：只对 core 给出的可见业务域与域间边做 SCC，缺端点边不猜。 */
+  const cycleAnalysis = useMemo(
+    () => (view ? analyzeDomainCycles(view.domains, view.edges) : null),
+    [view],
+  );
+  const domainLabels = useMemo(
+    () => new Map((view?.domains ?? []).map((domain) => [domain.id, domain.label] as const)),
+    [view],
+  );
+  const domainLabel = (id: string): string => domainLabels.get(id) ?? id;
 
   const partitionGraph = useMemo(() => (
     view && focused
@@ -334,8 +371,13 @@ export function DomainGovernanceView({
       : null
   ), [dock, focused, view]);
 
+  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
+  const overviewLayoutOptions = useMemo(() => ({
+    ...DOMAIN_OVERVIEW_LAYOUT_OPTIONS,
+    "elk.direction": direction,
+  }), [direction]);
   const partitionLayout = useElkLayout(partitionGraph, DOMAIN_PARTITION_LAYOUT_OPTIONS);
-  const overviewLayout = useElkLayout(overviewGraph, DOMAIN_OVERVIEW_LAYOUT_OPTIONS);
+  const overviewLayout = useElkLayout(overviewGraph, overviewLayoutOptions);
   const layout = focused ? partitionLayout : overviewLayout;
 
   const dockPlacement = useMemo(() => (
@@ -405,7 +447,7 @@ export function DomainGovernanceView({
           position: { x: card.x, y: card.y },
           width: card.width,
           height: card.height,
-          data: { group: card.group, files: card.files },
+          data: { group: card.group, files: card.files, direction },
         });
       }
       return result;
@@ -418,6 +460,8 @@ export function DomainGovernanceView({
       const touched = showRules
         ? view.edges.filter((edge) => edge.src === domain.id || edge.dst === domain.id)
         : [];
+      const cycleIndex = cycleAnalysis?.nodeCycle[domain.id] ?? null;
+      const cycle = cycleIndex === null ? null : cycleAnalysis?.cycles[cycleIndex - 1] ?? null;
       result.push({
         id: domainNodeId(domain.id),
         type: "domainCard",
@@ -426,9 +470,12 @@ export function DomainGovernanceView({
         height: position.height,
         data: {
           domain,
+          direction,
           onFocus: () => focusDomain(domain.id),
           divergent: touched.filter((edge) => edge.state === "divergent").length,
           absent: touched.filter((edge) => edge.state === "absent").length,
+          cycleIndex,
+          cycleLabels: cycle ? cycle.nodes.map((id) => domainLabels.get(id) ?? id) : [],
         },
       });
     }
@@ -441,11 +488,11 @@ export function DomainGovernanceView({
         position: { x: position.x, y: position.y },
         width: position.width,
         height: position.height,
-        data: { group, files: dockVisibleFiles(group) },
+        data: { group, files: dockVisibleFiles(group), direction },
       });
     }
     return result;
-  }, [dock, dockPlacement.cards, focused, onNode, onSelectFile, overviewLayout.positions, partitionLayout.positions, showRules, view]);
+  }, [cycleAnalysis, dock, dockPlacement.cards, domainLabels, focused, onNode, onSelectFile, overviewLayout.positions, partitionLayout.positions, showRules, view]);
 
   const edges = useMemo<FlowEdge[]>(() => {
     if (!view) return [];
@@ -473,23 +520,28 @@ export function DomainGovernanceView({
       if (!route) return [];
       const state = edge.state;
       const style = STATE_STYLE[state];
+      const cycleIndex = cycleAnalysis?.edgeCycle[index];
+      const isCycle = cycleIndex !== undefined;
+      const baseLabel = showRules ? `${stateLabel(state)} · ${edge.ref_count}` : String(edge.ref_count);
       return [{
         id,
         type: "elk",
         source: domainNodeId(edge.src),
         target: domainNodeId(edge.dst),
-        label: showRules ? `${stateLabel(state)} · ${edge.ref_count}` : String(edge.ref_count),
+        label: isCycle ? `↺ ${baseLabel}` : baseLabel,
         data: {
           route,
-          labelClass: showRules ? `domain-edge-${state}` : "domain-edge-plain",
+          labelClass: isCycle ? "domain-edge-cycle" : showRules ? `domain-edge-${state}` : "domain-edge-plain",
         },
-        style: {
-          stroke: showRules ? style.stroke : "var(--border-hi)",
-          ...(showRules && style.dash ? { strokeDasharray: style.dash } : {}),
-        },
+        style: isCycle
+          ? { stroke: "var(--mfas-break)", strokeDasharray: "7 4" }
+          : {
+            stroke: showRules ? style.stroke : "var(--border-hi)",
+            ...(showRules && style.dash ? { strokeDasharray: style.dash } : {}),
+          },
       }];
     });
-  }, [focused, overviewLayout.edges, partitionLayout.edges, showRules, view]);
+  }, [cycleAnalysis, focused, overviewLayout.edges, partitionLayout.edges, showRules, view]);
 
   const interaction = useInteractiveGraph(nodes, edges);
   const spacePan = useSpacePan();
@@ -523,11 +575,9 @@ export function DomainGovernanceView({
       }}
       onNodeMouseEnter={(_, node) => {
         interaction.hoverNode(node.id);
-        setHover(node.id);
       }}
       onNodeMouseLeave={() => {
         interaction.hoverNode(null);
-        setHover(null);
       }}
       onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
       onEdgeMouseLeave={() => interaction.hoverEdge(null)}
@@ -537,8 +587,10 @@ export function DomainGovernanceView({
         const source = view.edges[index];
         if (!source) return;
         interaction.selectEdge(edge.id);
+        const cycleIndex = cycleAnalysis?.edgeCycle[index];
         onEdge(
-          `${source.src} → ${source.dst} · ${source.state} · ${source.ref_count} 条引用`,
+          `${source.src} → ${source.dst} · ${source.state} · ${source.ref_count} 条引用`
+            + `${cycleIndex !== undefined ? ` · ↺ 域间循环 #${cycleIndex}` : ""}`,
           source.sample_callsites,
         );
       }}
@@ -546,7 +598,18 @@ export function DomainGovernanceView({
       <Background gap={24} size={1} color="var(--grid-dot)" />
       <CanvasLegend title="四角色边界图例" items={LEGEND} defaultOpen={false} />
       <LayoutFitController identity={fitIdentity} nodeCount={interaction.nodes.length} request={fitRequest} />
-      <Controls showInteractive={false} />
+      <FlowCanvasControlIsland
+        showFit={false}
+        {...(!focused ? {
+          direction,
+          onToggleDirection: () => {
+            setFitRequest((previous) => previous + 1);
+            setDirection((previous) => (previous === "RIGHT" ? "DOWN" : "RIGHT"));
+          },
+        } : {})}
+        onReset={() => setFitRequest((previous) => previous + 1)}
+        resetLabel="适配视图"
+      />
     </ReactFlow>
   );
 
@@ -584,77 +647,75 @@ export function DomainGovernanceView({
     stage = canvas;
   }
 
-  return (
-    <div className="domain-governance-view">
-      <div className="business-toolbar domain-governance-toolbar">
-        <div className="business-focus">
-          <span>DOMAIN GOVERNANCE</span>
-          <strong>{focused ? focused.label : "四角色域边界"}</strong>
-        </div>
-        {focused ? (
-          <button type="button" className="summary-pill" onClick={clearFocus}>← 全部域</button>
-        ) : (
-          // 指标数字只在下方指标栏出现一次（工具栏重复会让两处口径看起来像两个数）。
-          <span className="contract-summary tabular" title="当前规则下的域与文件规模">
-            <span>{view?.domains.length ?? 0} 域</span>
-            <span className="muted">
-              {view?.domains.reduce((sum, domain) => sum + domain.file_count, 0) ?? 0} 文件
-            </span>
-          </span>
-        )}
-        <button
-          type="button"
-          className={showRules ? "summary-pill active" : "summary-pill"}
-          aria-pressed={showRules}
-          title="在域间边上叠加 Convergent / Divergent / Absent 四态规则结论"
-          onClick={() => setShowRules((value) => !value)}
-        >四态叠加 {showRules ? "开" : "关"}</button>
-        <button
-          type="button"
-          className={showDock ? "summary-pill active" : "summary-pill"}
-          aria-pressed={showDock}
-          title="在业务域下方显示 SharedKernel / SharedContract / Infra 停靠区"
-          onClick={() => setShowDock((value) => !value)}
-        >共享 Dock {showDock ? "开" : "关"}</button>
-        {focused && (
-          <button
-            type="button"
-            className="summary-pill"
-            title="切到原「领域类型模型」，作用域收敛到该域文件的公共目录"
-            onClick={() => openTypeModel(focused)}
-          >域内类型模型 →</button>
-        )}
-        <button className="layout-reset" onClick={() => setFitRequest((previous) => previous + 1)}>适配视图</button>
-        {hover && <span className="muted tabular">选中 {shortPath(hover, 30)}</span>}
-      </div>
-      {view && metrics.length > 0 && (
-        <div className="domain-metrics" role="note" aria-label="域归属质量指标">
-          {metrics.map((row) => (
-            <span key={row.key} title={row.hint}>
-              <span className="domain-metric-label">{row.label}</span>
-              <strong className="tabular">{row.value}</strong>
-            </span>
-          ))}
-          {dropped > 0 && (
-            <span className="warning" title="端点不在当前域集合里的边不绘制">
-              {dropped} 条边因端点缺席未绘制
-            </span>
-          )}
+  const contextPath = focused ? (
+    <ViewContextPath
+      items={[
+        { label: "← 全部域", title: "回到全部业务域", onClick: clearFocus },
+        { label: focused.label, current: true, title: focused.label },
+      ]}
+    />
+  ) : undefined;
+  const summaryPill = view ? (
+    <MetricsPopover
+      title="业务域归属质量"
+      summary={`${view.domains.length} 域 · ${view.domains.reduce((sum, domain) => sum + domain.file_count, 0)} 文件`}
+      metrics={[
+        { label: "业务域数量", value: view.domains.length, hint: "当前规则下可展示的域" },
+        { label: "文件归属总数", value: view.domains.reduce((sum, domain) => sum + domain.file_count, 0), hint: "按域容器内文件数汇总" },
+        ...metrics.map((row) => ({ label: row.label, value: row.value, hint: row.hint })),
+        {
+          label: "域间循环（查环）",
+          value: `${cycleAnalysis?.cycles.length ?? 0} 组`,
+          tone: cycleAnalysis && cycleAnalysis.cycles.length > 0 ? "warn" as const : "default" as const,
+          hint: "对业务域与域间依赖做强连通分量（SCC）：>1 个域互相可达或域自环即为循环",
+        },
+        ...(dropped > 0
+          ? [{ label: "因端点缺席未绘制边", value: dropped, tone: "warn" as const, hint: "端点不在当前域集合里的边不绘制" }]
+          : []),
+      ]}
+    >
+      {cycleAnalysis && cycleAnalysis.cycles.length > 0 && (
+        <div className="metrics-note">
+          域间循环依赖（SCC 强连通分量）：
+          {cycleAnalysis.cycles.map((cycle) => `#${cycle.index} ${cycle.nodes.map(domainLabel).join(" ↔ ")}`).join("；")}
         </div>
       )}
-      <div className="contracts-canvas domain-governance-canvas">{stage}</div>
-      {view && (view.warnings.length > 0 || view.truncated || (focused && !view.file_edges)) && (
-        <div className="reflexion-notes">
-          {view.truncated && <span className="warning">投影已按预算截断</span>}
-          {focused && !view.file_edges && (
-            <span className="muted" title="后端尚未提供 file_edges">
-              域内文件级连线待后端提供 <code>file_edges</code>，当前只按四列排版
-            </span>
-          )}
-          {view.warnings.slice(0, 3).map((warning) => <span key={warning} className="muted">{warning}</span>)}
-        </div>
+      {dropped > 0 && (
+        <div className="metrics-note">有 {dropped} 条域间边因端点缺席未绘制；不猜测、不补边。</div>
       )}
+    </MetricsPopover>
+  ) : undefined;
+  const primaryAction = focused ? (
+    <button
+      type="button"
+      className="view-action"
+      title="切到领域类型模型，作用域收敛到该域文件的公共目录"
+      onClick={() => openTypeModel(focused)}
+    >域内类型模型 →</button>
+  ) : undefined;
+  const banner = view && (view.warnings.length > 0 || view.truncated || (focused && !view.file_edges)) ? (
+    <div className="view-banner warning" role="status">
+      {view.truncated && <strong>投影已按预算截断</strong>}
+      {focused && !view.file_edges && (
+        <span title="后端尚未提供 file_edges">
+          域内文件级连线待后端提供 <code>file_edges</code>，当前只按四列排版。
+        </span>
+      )}
+      {view.warnings.slice(0, 3).map((warning) => <span key={warning}>{warning}</span>)}
     </div>
+  ) : undefined;
+
+  return (
+    <ViewShell
+      className="domain-governance-view"
+      ariaLabel="四角色业务域边界"
+      {...(contextPath ? { contextPath } : {})}
+      {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
+      {...(banner ? { banner } : {})}
+    >
+      <div className="contracts-canvas domain-governance-canvas">{stage}</div>
+    </ViewShell>
   );
 }
 
@@ -666,5 +727,6 @@ const LEGEND = [
   { swatch: "solid" as const, color: "var(--sem-trait)", label: "青色边 = 一致（Convergent）" },
   { swatch: "solid" as const, color: "var(--sem-risk)", label: "红色边 = 违规越界（Divergent）" },
   { swatch: "dashed" as const, color: "var(--sem-external)", label: "灰虚线 = 规则允许但代码里没有（Absent）" },
+  { swatch: "dashed" as const, color: "var(--mfas-break)", label: "琥珀虚线 + ↺ = 域间循环依赖（SCC 查环）" },
   { swatch: "text" as const, symbol: "▭", label: "底部 Dock = SharedKernel / SharedContract / Infra 停靠区" },
 ];

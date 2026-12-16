@@ -20,17 +20,23 @@ import type { BusinessFlowView, DataClient, EntryCandidate, PathEdge } from "../
 import { CanvasLegend } from "../components/CanvasLegend";
 import { FLOW_LEGEND_ITEMS } from "../components/legendItems";
 import { OutcomeMatrixPanel } from "../components/OutcomeMatrixPanel";
+import {
+  MetricsPopover,
+  ViewContextPath,
+  ViewShell,
+} from "../components/ViewShell";
 import type { InspectorNode } from "../components/ui";
-import { shortPath } from "../components/ui";
+import { shortPath, truncateReasonLabel } from "../components/ui";
 import { useData } from "../hooks/useData";
 import type { FlowRenderMode, ViewRecipe } from "../state/recipe";
 import { FlowDecisionTree } from "./FlowDecisionTree";
 import { FlowSequence } from "./FlowSequence";
 import { FlowSideEffectSlice } from "./FlowSideEffectSlice";
-import { FlowSwimlane, type FlowHighlight } from "./FlowSwimlane";
-import { FlowToolbar } from "./FlowToolbar";
+import { FlowSwimlane, visibleFlowSlice, type FlowHighlight } from "./FlowSwimlane";
+import { FlowToPathAction } from "./viewActions";
 import {
   ENTRY_KIND_ORDER,
+  analysisModeLabel,
   decisionTreeCount,
   entryKindIcon,
   entryKindLabel,
@@ -51,11 +57,7 @@ interface Props {
 const ENTRY_PAGE_SIZE = 8;
 
 /**
- * 图例只出现在**画布形态**上。
- *
- * 时序是带粘性表头的 SVG 列表、决策树与副作用切片是纯文档列：右上角的浮动角标会压住
- * 它们的右侧列（状态码 / 副作用标签）。横泳道是唯一的真画布，且底部已有泳道图例，
- * 这里用 CSS 把角标压到状态条下方（`.flow-content .canvas-legend`），互不重叠。
+ * 图例只出现在横泳道真画布形态上；CanvasLegend 统一落在右上角，不再占用顶栏。
  */
 export function flowLegendPlacement(mode: FlowRenderMode): "top-right" | null {
   return mode === "swimlane" ? "top-right" : null;
@@ -74,10 +76,25 @@ export function FlowEntryPicker({
   recipe: ViewRecipe;
   onRecipe(recipe: ViewRecipe): void;
 }) {
+  const entrySummary = view ? (
+    <MetricsPopover
+      title="业务流程入口候选"
+      summary={`${view.candidates.length} 入口候选`}
+      metrics={[
+        { label: "候选总数", value: view.candidates.length, hint: "按 HTTP/RPC/MCP → 事件 → Handler → 主程序 → 公开 API 置顶" },
+        { label: "当前筛选", value: `${recipe.flowDepth} 跳 · ${recipe.flowNodes} 节点上限`, hint: "在左栏「当前筛选 / 高级参数」调整" },
+        { label: "当前形态", value: recipe.flowMode, hint: "在左栏「投影与分组」切换四种形态" },
+      ]}
+    />
+  ) : undefined;
   return (
-    <div className="hub-picker entry-picker flow-entry-picker">
+    <ViewShell
+      className="hub-picker entry-picker flow-entry-picker"
+      ariaLabel="业务流程入口候选"
+      {...(entrySummary ? { summaryPill: entrySummary } : {})}
+    >
       <div className="hub-intro">
-        <span className="eyebrow">BUSINESS FLOW · REQUEST LIFECYCLE</span>
+        <span className="eyebrow">从入口开始</span>
         <h2>从业务入口展开全生命周期</h2>
         <p>
           入口按 HTTP/RPC/MCP 端点 → 事件通道 → Handler → 主程序 → 公开 API 确定性置顶；
@@ -120,7 +137,7 @@ export function FlowEntryPicker({
       {view && view.candidates.length === 0 && (
         <div className="empty-state">没有发现业务入口；请用搜索指定任意函数，或先用 CLI 生成带 `flow_index` 的索引。</div>
       )}
-    </div>
+    </ViewShell>
   );
 }
 
@@ -196,12 +213,47 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge }: Props) {
       />
     );
   }
-  if (query.error) return <div className="view-message error">业务流程查询失败：{query.error}</div>;
+  const backToEntries = () => onRecipe({ ...recipe, view: "flow", focus: null });
+  const focusContext = (label: string) => (
+    <ViewContextPath
+      items={[
+        { label: "← 入口候选", title: "返回入口候选列表", onClick: backToEntries },
+        { label, current: true, title: recipe.focus ?? label },
+      ]}
+    />
+  );
+  if (query.error) {
+    return (
+      <ViewShell
+        className="business-flow-view"
+        ariaLabel="业务流程与状态"
+        contextPath={focusContext(recipe.focus ?? "入口")}
+      >
+        <div className="view-message error">业务流程查询失败：{query.error}</div>
+      </ViewShell>
+    );
+  }
   if (!view || query.loading) {
-    return <div className="view-message"><span className="spinner" />正在构建请求管道与 ICFG…</div>;
+    return (
+      <ViewShell
+        className="business-flow-view"
+        ariaLabel="业务流程与状态"
+        contextPath={focusContext(recipe.focus ?? "入口")}
+      >
+        <div className="view-message"><span className="spinner" />正在构建请求管道与 ICFG…</div>
+      </ViewShell>
+    );
   }
   if (!view.entry) {
-    return <div className="view-message error">入口不可解析：请重新选择，或用搜索指定具体函数/端点。</div>;
+    return (
+      <ViewShell
+        className="business-flow-view"
+        ariaLabel="业务流程与状态"
+        contextPath={focusContext(recipe.focus ?? "入口")}
+      >
+        <div className="view-message error">入口不可解析：请重新选择，或用搜索指定具体函数/端点。</div>
+      </ViewShell>
+    );
   }
 
   const entry: EntryCandidate = view.entry;
@@ -214,20 +266,44 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge }: Props) {
     setLockedOutcome(null);
     setHoveredOutcome(null);
   }
+  const foldedPureCount = view.icfg_nodes.filter((node) => node.folded_pure).length;
+  const visibleSlice = visibleFlowSlice(view.icfg_nodes, view.icfg_edges, recipe.flowShowPure);
+  const pipelineSteps = view.pipeline.stages.reduce((sum, stage) => sum + stage.steps.length, 0);
+  const summaryPill = (
+    <MetricsPopover
+      title="业务流程摘要"
+      summary={`${view.icfg_nodes.length} 节点 · ${view.icfg_edges.length} 边 · ${view.outcomes.length} 终态`}
+      metrics={[
+        { label: "分析口径", value: analysisModeLabel(view.analysis_mode), hint: view.analysis_mode === "degraded_summary_only" ? "降级摘要模式：请查看顶部横幅" : "完整 ICFG/管道分析口径" },
+        { label: "入口", value: `${entryKindLabel(entry.entry_kind)} · ${entry.label}`, hint: entry.id },
+        { label: "入口文件位置", value: `${shortPath(entry.file, 42)}:${entry.line}`, hint: `${entry.file}:${entry.line}` },
+        { label: "管道步骤", value: pipelineSteps, hint: `${view.pipeline.stages.length} 个阶段` },
+        { label: "异常映射", value: view.pipeline.exceptions.length, hint: "显式异常 → 终态映射" },
+        { label: "前端拦截器", value: view.pipeline.frontend_clients.length, hint: "串联的前端触发端（若包含）" },
+        { label: "决策节点", value: decisionTreeCount(view.decision_tree), hint: "决策树形态的折叠决策节点" },
+        { label: "时序事件", value: view.sequence_events.length, hint: "时序形态事件序列" },
+        { label: "折叠纯工具节点", value: foldedPureCount, hint: recipe.flowShowPure ? `当前显示纯工具节点（可见 ${visibleSlice.nodes.length} 节点）` : `当前折叠隐藏 ${visibleSlice.hidden} 个纯工具节点`, tone: !recipe.flowShowPure && foldedPureCount > 0 ? "warn" : "default" },
+        { label: "预算截断", value: view.truncated ? "已截断" : "未截断", tone: view.truncated ? "warn" : "default", hint: view.truncated ? `已按${truncateReasonLabel(view.truncate_reason)}截断` : "当前深度/节点预算内完整" },
+        { label: "当前形态", value: recipe.flowMode, hint: "左栏「投影与分组」切换四形态" },
+      ]}
+    >
+      {view.truncated && (
+        <div className="metrics-note">
+          已按{truncateReasonLabel(view.truncate_reason)}截断：当前裁剪后 {visibleSlice.nodes.length} 节点 / {visibleSlice.edges.length} 边；可在左栏降低深度或节点上限重试。
+        </div>
+      )}
+    </MetricsPopover>
+  );
+  const banners = flowBanners(view);
   return (
-    <div className="business-flow-view">
-      <FlowToolbar
-        entry={entry}
-        analysisMode={view.analysis_mode}
-        nodeCount={view.icfg_nodes.length}
-        edgeCount={view.icfg_edges.length}
-        outcomeCount={view.outcomes.length}
-        truncated={view.truncated}
-        truncateReason={view.truncate_reason}
-        recipe={recipe}
-        onRecipe={onRecipe}
-      />
-      <FlowBanners view={view} />
+    <ViewShell
+      className="business-flow-view"
+      ariaLabel="业务流程与状态"
+      contextPath={focusContext(entry.label)}
+      summaryPill={summaryPill}
+      primaryAction={<FlowToPathAction recipe={recipe} onRecipe={onRecipe} />}
+      {...(banners.length > 0 ? { banner: <FlowBanners view={view} /> } : {})}
+    >
       <div className={`flow-content mode-${mode}`}>
         {legendPlacement !== null && (
           <CanvasLegend title="业务流图例" items={FLOW_LEGEND_ITEMS} placement={legendPlacement} />
@@ -282,13 +358,6 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge }: Props) {
           />
         )}
       </div>
-      <div className="flow-footprint tabular">
-        <span>{view.pipeline.stages.reduce((sum, stage) => sum + stage.steps.length, 0)} 管道步骤</span>
-        <span>{view.pipeline.exceptions.length} 异常映射</span>
-        <span>{view.pipeline.frontend_clients.length} 前端拦截器</span>
-        <span>{decisionTreeCount(view.decision_tree)} 决策节点</span>
-        <span>{view.sequence_events.length} 时序事件</span>
-      </div>
-    </div>
+    </ViewShell>
   );
 }

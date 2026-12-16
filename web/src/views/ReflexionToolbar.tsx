@@ -1,17 +1,12 @@
 /**
- * 视图 10 的工具栏:模式切换 + 状态摘要 + 草案导出 + 全局重置。
- *
- * 本文件包含:
- * - [`ReflexionToolbar`] —「业务域聚类 / 逻辑反射」分段控件、汇总计数、
- *   `karta arch init` 草案按钮与布局重置。
- *
- * 职责边界:参数（分辨率/最小域/作用域/只返回违规）全部在 `LeftSidebar`,
- * 这里只保留视图身份与一次性动作，和 `ContractsToolbar` 的分工一致。
+ * 兼容旧导入的反射摘要条：模式切换/参数/重置筛选都在 LeftSidebar，
+ * 这里只组合共享 `ViewHeader`，不保留独立工具栏外壳。
  */
 
 import type { ClusterView, ReflexionResponse } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
-import { clusterSummaryLine, divergentClass, hasReflexionFilters } from "./reflexionShared";
+import { MetricsPopover, ViewHeader } from "../components/ViewShell";
+import { clusterSummaryLine } from "./reflexionShared";
 
 export interface ReflexionToolbarProps {
   recipe: ViewRecipe;
@@ -32,81 +27,51 @@ export function ReflexionToolbar({
   cluster,
   reflexion,
   draftBusy,
-  onRecipe,
   onDraft,
-  onResetFilters,
-  onResetLayout,
-  canResetLayout,
   active,
 }: ReflexionToolbarProps) {
   const mode = recipe.reflexionMode;
   const projection = reflexion?.view ?? null;
+  const summaryPill = mode === "cluster" && cluster ? (
+    <MetricsPopover
+      title="业务域聚类摘要"
+      summary={`${cluster.summary.cluster_count} 域 · ${cluster.summary.file_count} 文件`}
+      metrics={[
+        { label: "核心口径", value: clusterSummaryLine(cluster.summary) },
+        { label: "孤立文件", value: cluster.summary.isolated_count },
+        { label: "未展示域", value: cluster.summary.omitted_cluster_count },
+        { label: "活跃节点 / 边", value: `${active.nodes} / ${active.edges}` },
+      ]}
+    />
+  ) : mode === "reflect" && projection ? (
+    <MetricsPopover
+      title="逻辑反射摘要"
+      summary={`✓ ${projection.summary.convergent_count} · ⚠ ${projection.summary.divergent_count} · ○ ${projection.summary.absent_count}`}
+      metrics={[
+        { label: "模块 / 文件", value: `${projection.summary.module_count} / ${projection.summary.file_count}` },
+        { label: "未归档文件", value: projection.summary.unmapped_files },
+        { label: "活跃节点 / 边", value: `${active.nodes} / ${active.edges}` },
+      ]}
+    />
+  ) : undefined;
   return (
-    <div className="business-toolbar reflexion-toolbar">
-      <div className="business-focus">
-        <span>REFLEXION</span>
-        <strong>业务域聚类与逻辑反射</strong>
-      </div>
-      <div className="segmented-control" role="group" aria-label="视图模式">
+    <ViewHeader
+      {...(summaryPill ? { summaryPill } : {})}
+      primaryAction={(
         <button
           type="button"
-          className={mode === "cluster" ? "active" : ""}
-          aria-pressed={mode === "cluster"}
-          onClick={() => onRecipe({ ...recipe, reflexionMode: "cluster" })}
-        >业务域聚类</button>
-        <button
-          type="button"
-          className={mode === "reflect" ? "active" : ""}
-          aria-pressed={mode === "reflect"}
-          onClick={() => onRecipe({ ...recipe, reflexionMode: "reflect" })}
-        >逻辑反射</button>
-      </div>
-      {mode === "cluster" && cluster && (
-        <div className="contract-summary tabular" title="core 确定性聚类口径">
-          <span>{clusterSummaryLine(cluster.summary)}</span>
-          {cluster.summary.isolated_count > 0 && (
-            <span className="muted" title="没有任何依赖连边的文件">孤立 {cluster.summary.isolated_count}</span>
-          )}
-          {cluster.summary.omitted_cluster_count > 0 && (
-            <span className="warning" title="小于最小域文件数或超出上限">
-              未展示 {cluster.summary.omitted_cluster_count} 域
-            </span>
-          )}
-          <span className="muted tabular" title="画布上真实渲染的节点 / 边">
-            活跃 {active.nodes} 节点 / {active.edges} 边
-          </span>
-        </div>
+          className="view-action"
+          disabled={mode !== "cluster" || draftBusy}
+          onClick={onDraft}
+        >{draftBusy ? "生成中…" : "生成 arch 草案"}</button>
       )}
-      {mode === "reflect" && projection && (
-        <div className="contract-summary tabular" title="四态反射汇总（过滤后、边截断前）">
-          <span className="convergent">✓ {projection.summary.convergent_count}</span>
-          <span className={divergentClass(projection.summary.divergent_count)}>⚠ {projection.summary.divergent_count}</span>
-          <span className="absent">○ {projection.summary.absent_count}</span>
-          <span className="muted">未归档 {projection.summary.unmapped_files}</span>
-          <span className="muted tabular" title="画布上真实渲染的节点 / 边">
-            活跃 {active.nodes} 节点 / {active.edges} 边
-          </span>
-        </div>
-      )}
-      <button
-        type="button"
-        className="summary-pill"
-        title="用 core 的确定性聚类生成一份可提交的 karta.arch.toml 草案（只读，不写磁盘）"
-        disabled={mode !== "cluster" || draftBusy}
-        onClick={onDraft}
-      >{draftBusy ? "生成中…" : "生成 arch.toml 草案"}</button>
-      <button
-        type="button"
-        className="summary-pill"
-        disabled={!hasReflexionFilters(recipe)}
-        onClick={onResetFilters}
-      >重置筛选</button>
-      <button className="layout-reset" disabled={!canResetLayout} onClick={onResetLayout}>重置布局</button>
-      {projection?.truncated && (
-        <span className="warning" title="跨模块边按 src/dst 稳定排序后截断">
-          显示 {projection.edges.length} 条边
-        </span>
-      )}
-    </div>
+      {...(projection?.truncated ? {
+        banner: (
+          <div className="view-banner warning" role="status">
+            显示 {projection.edges.length} 条边（已截断）
+          </div>
+        ),
+      } : {})}
+    />
   );
 }

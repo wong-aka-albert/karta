@@ -184,6 +184,10 @@ export interface ArchEdge {
   channel_counts: ArchChannelCounts;
   /** 最高来源精度。 */
   max_provenance: Provenance;
+  /** 启发式推断（`INFERRED`）的引用边数；旧 Bridge 缺省视为 0。 */
+  inferred_ref_count?: number;
+  /** 测试 / 构建开发作用域的引用边数；旧 Bridge 缺省视为 0。 */
+  test_ref_count?: number;
   /** MFAS 推荐优先拆除的低成本环边。 */
   mfas_break_recommended: boolean;
   /** 无损下钻使用的原始边 ID；后端在为空时省略。 */
@@ -1469,6 +1473,15 @@ export interface SourceResponse {
   text: string;
 }
 
+export type GitDiffBaseline = "unstaged" | "head" | "range";
+
+/** `GET /api/git-diff` 的基线口径：未暂存 / 相对 HEAD / commit 区间 base..head。 */
+export interface GitDiffQuery {
+  baseline?: GitDiffBaseline;
+  base?: string;
+  head?: string;
+}
+
 export interface GitDiff {
   files: string[];
   available: boolean;
@@ -1637,6 +1650,6 @@ export interface DataClient {
   exportDiagram(params: ExportParams): Promise<ExportDocument>;
   audit(): Promise<AuditOverlay>;
   impact(targets: string[], depth: number, limit: number): Promise<ImpactOverlay>;
-  gitDiff(): Promise<GitDiff>;
+  gitDiff(options?: GitDiffQuery): Promise<GitDiff>;
   source(file: string, start: number, end: number): Promise<SourceResponse>;
 }

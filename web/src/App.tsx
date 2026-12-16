@@ -7,17 +7,19 @@ import type {
   ContributingView,
   DataClient,
   DomainGovernanceView as DomainGovernanceProjection,
+  GitDiffQuery,
   SymbolHit,
   ViewFilters,
   ViewKind,
 } from "./api/types";
-import { AuditPanel } from "./components/AuditPanel";
 import { DomainAuditQueue } from "./components/DomainAuditQueue";
-import { BlastPanel } from "./components/BlastPanel";
-import { LeftSidebar } from "./components/LeftSidebar";
+import { ImpactPanel } from "./components/BlastPanel";
+import { canImpactNode, canImpactTargetId } from "./components/inspectorContext";
+import { LeftSidebar, type SidebarPanel } from "./components/LeftSidebar";
 import { RightInspector } from "./components/RightInspector";
 import { SearchPalette } from "./components/SearchPalette";
 import { TopBar } from "./components/TopBar";
+import { ImpactStatusProvider } from "./components/ViewShell";
 import type { InspectorNode, InspectorValue, SourceRequest } from "./components/ui";
 import { useData } from "./hooks/useData";
 import { NavHistory } from "./state/navHistory";
@@ -42,6 +44,11 @@ import { initialImpactTargets } from "./views/overlayStyle";
 
 const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
 const THEME_STORAGE_KEY = "karta.theme.v1";
+/** Activity Bar 固定宽；左栏可拖拽的是面板内容区（220–420px）。 */
+const LEFT_ACTIVITY_WIDTH = 44;
+const LEFT_PANEL_DEFAULT_WIDTH = 260;
+const LEFT_PANEL_MIN_WIDTH = 220;
+const LEFT_PANEL_MAX_WIDTH = 420;
 
 const FlowView = lazy(() => import("./views/FlowView").then((module) => ({ default: module.FlowView })));
 const DomainView = lazy(() => import("./views/DomainView").then((module) => ({ default: module.DomainView })));
@@ -108,7 +115,11 @@ function Workbench({ client }: { client: DataClient }) {
   const [recipe, setRecipe] = useState(initialRecipe);
   const [theme, setTheme] = useState<"dark" | "light">(loadInitialTheme);
   const [leftOpen, setLeftOpen] = useState(true);
-  const [leftWidth, setLeftWidth] = useState(248);
+  /** Activity Bar 三面板互斥；默认 Explorer，URL 带影响面时直接落在影响面。 */
+  const [activeLeftPanel, setActiveLeftPanel] = useState<SidebarPanel>(
+    () => (initialRecipe.impact ? "impact" : "explorer"),
+  );
+  const [leftWidth, setLeftWidth] = useState(LEFT_PANEL_DEFAULT_WIDTH);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(360);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -116,6 +127,9 @@ function Workbench({ client }: { client: DataClient }) {
   const [sourceRequest, setSourceRequest] = useState<SourceRequest | null>(null);
   const [impactTargets, setImpactTargets] = useState<string[]>([]);
   const [impactDepthLimit, setImpactDepthLimit] = useState(3);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffNote, setDiffNote] = useState<string | null>(null);
   const [dismissedStale, setDismissedStale] = useState<string | null>(null);
   /** 触碰软护栏的待确认展开；由画布内横幅处理，绝不弹原生 confirm。 */
   const [pendingExpansion, setPendingExpansion] = useState<PendingExpansion | null>(null);
@@ -258,7 +272,9 @@ function Workbench({ client }: { client: DataClient }) {
     setInspector({ type: "node", node });
     setSourceRequest(null);
     openInspector();
-    if (recipe.impact) {
+    // 只有真实图节点才能作为影响面震源；group:/domain: 等容器节点点选后只查看定义/说明，
+    // 绝不把非法 ID 送进 /api/impact（否则右栏会显示「未找到符号: group:…」）。
+    if (recipe.impact && canImpactNode(node)) {
       setImpactTargets([node.id]);
     }
   };
@@ -276,8 +292,8 @@ function Workbench({ client }: { client: DataClient }) {
    *
    * 源码预览取第一条可定位调用点，点击树里任意一行仍会走 `onSource` 重新打开。
    */
-  const chooseEvidence = (title: string, view: ContributingView) => {
-    setInspector({ type: "evidence", title, view });
+  const chooseEvidence = (title: string, view: ContributingView, edge?: ArchEdge) => {
+    setInspector({ type: "evidence", title, view, ...(edge ? { edge } : {}) });
     const first = view.packages
       .flatMap((pkg) => pkg.file_pairs)
       .flatMap((pair) => pair.callsites)
@@ -291,11 +307,12 @@ function Workbench({ client }: { client: DataClient }) {
     void client.contributing(edge.src, edge.dst, {
       limit: 300,
       scope,
-      tree_mode: recipe.archTreeMode,
+      // 证据树与架构图同口径：只走物理工程结构。
+      tree_mode: "physical",
       edge_ids: edge.evidence_ids ?? [],
       filters: recipe.filters,
     }).then((view) => {
-      chooseEvidence(title, view);
+      chooseEvidence(title, view, edge);
     }).catch((reason: unknown) => {
       const detail = reason instanceof Error ? reason.message : String(reason);
       setInspector({ type: "evidence", title: `${title} · 证据加载失败: ${detail}`, view: emptyContributing(edge.src, edge.dst) });
@@ -347,34 +364,60 @@ function Workbench({ client }: { client: DataClient }) {
       dsmLimit: 0,
     });
   };
-  const toggleImpact = () => {
-    if (recipe.impact) {
+  const runGitDiffImpact = useCallback((request: GitDiffQuery = {}) => {
+    setDiffLoading(true);
+    setDiffError(null);
+    setDiffNote(null);
+    void client.gitDiff(request).then((diff) => {
+      const focus = recipe.focus && canImpactTargetId(recipe.focus) ? recipe.focus : null;
+      const nextTargets = initialImpactTargets(null, focus, diff);
+      setImpactTargets(nextTargets);
+      setActiveLeftPanel("impact");
+      setLeftOpen(true);
+      if (!recipe.impact) commit({ ...recipe, impact: true });
+      if (!diff.available) {
+        setDiffNote("当前模式或 git 状态无法读取该基线；离线 WASM 不提供 git diff。");
+      } else if (nextTargets.length === 0) {
+        setDiffNote("该基线没有改动文件，可切换基线或手动添加震源。");
+      }
+    }).catch((reason: unknown) => {
       setImpactTargets([]);
-      commit({ ...recipe, impact: false });
+      setDiffError(reason instanceof Error ? reason.message : String(reason));
+    }).finally(() => setDiffLoading(false));
+  }, [client, commit, recipe]);
+  const closeImpact = () => {
+    setImpactTargets([]);
+    setDiffError(null);
+    setDiffNote(null);
+    if (recipe.impact) commit({ ...recipe, impact: false });
+    setActiveLeftPanel((panel) => (panel === "impact" ? "explorer" : panel));
+  };
+  const addImpactTarget = useCallback((id: string) => {
+    const target = id.trim();
+    if (!canImpactTargetId(target)) return;
+    setImpactTargets((previous) => (previous.includes(target) ? previous : [...previous, target]));
+    setDiffError(null);
+    setDiffNote(null);
+    setActiveLeftPanel("impact");
+    setLeftOpen(true);
+    if (!recipe.impact) commit({ ...recipe, impact: true });
+  }, [commit, recipe]);
+  const removeImpactTarget = (id: string) => {
+    setImpactTargets((previous) => previous.filter((target) => target !== id));
+  };
+  const clearImpactTargets = () => {
+    setImpactTargets([]);
+    setDiffError(null);
+    setDiffNote(null);
+  };
+  const selectLeftPanel = (panel: SidebarPanel) => {
+    // 点击已激活图标：收起左栏；再次点顶栏 ◧ 或任意图标恢复该面板。
+    if (leftOpen && activeLeftPanel === panel) {
+      setLeftOpen(false);
       return;
     }
-    commit({ ...recipe, impact: true });
-    const selected = inspector?.type === "node" ? inspector.node.id : recipe.focus;
-    if (selected) setImpactTargets([selected]);
-  };
-  const useDiff = () => {
-    void client.gitDiff().then((diff) => {
-      setImpactTargets(initialImpactTargets(null, recipe.focus, diff));
-    });
-  };
-  const copyRecipe = () => {
-    const url = window.location.href;
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(url).catch(() => window.prompt("复制视图配方 URL", url));
-    } else {
-      window.prompt("复制视图配方 URL", url);
-    }
-  };
-  const importRecipe = () => {
-    const value = window.prompt("粘贴含 ViewRecipe 的 URL 或 hash");
-    if (!value?.trim()) return;
-    const text = value.trim();
-    commit(parseRecipe(text.includes("://") ? new URL(text).hash : text));
+    setActiveLeftPanel(panel);
+    setLeftOpen(true);
   };
   const chooseSearch = (hit: SymbolHit) => {
     // 搜索命中只有语法树信息，没有 1 跳上下文：不硬填 0，交给检视器按真实上下文回填，
@@ -405,7 +448,13 @@ function Workbench({ client }: { client: DataClient }) {
   };
 
   const blastTarget = useCallback((id: string) => {
+    if (!canImpactTargetId(id)) return;
     setImpactTargets([id]);
+    setDiffError(null);
+    setDiffNote(null);
+    // 左列表 → 右源码：影响面在左栏 Activity Bar 第 2 项，不在右栏堆叠。
+    setActiveLeftPanel("impact");
+    setLeftOpen(true);
     if (!recipe.impact) commit({ ...recipe, impact: true });
   }, [commit, recipe]);
 
@@ -416,7 +465,7 @@ function Workbench({ client }: { client: DataClient }) {
     const onMove = (event: PointerEvent) => {
       const delta = event.clientX - startX;
       if (side === "left") {
-        setLeftWidth(Math.max(180, Math.min(420, initial + delta)));
+        setLeftWidth(Math.max(LEFT_PANEL_MIN_WIDTH, Math.min(LEFT_PANEL_MAX_WIDTH, initial + delta)));
       } else {
         setRightWidth(Math.max(260, Math.min(560, initial - delta)));
       }
@@ -430,14 +479,18 @@ function Workbench({ client }: { client: DataClient }) {
   };
 
   useEffect(() => {
-    if (!recipe.impact || impactTargets.length > 0) return;
-    if (recipe.focus) {
+    if (!recipe.impact) return;
+    setActiveLeftPanel("impact");
+    setLeftOpen(true);
+    if (impactTargets.length > 0) return;
+    if (recipe.focus && canImpactTargetId(recipe.focus)) {
       setImpactTargets([recipe.focus]);
       return;
     }
     void client.gitDiff().then((diff) => {
-      setImpactTargets(initialImpactTargets(null, recipe.focus, diff));
-    });
+      const focus = recipe.focus && canImpactTargetId(recipe.focus) ? recipe.focus : null;
+      setImpactTargets(initialImpactTargets(null, focus, diff));
+    }).catch(() => setImpactTargets([]));
   }, [recipe.impact]);
 
   useEffect(() => {
@@ -445,16 +498,6 @@ function Workbench({ client }: { client: DataClient }) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSearchOpen(true);
-        return;
-      }
-      if (event.altKey && event.key === "ArrowLeft") {
-        event.preventDefault();
-        navigate("back");
-        return;
-      }
-      if (event.altKey && event.key === "ArrowRight") {
-        event.preventDefault();
-        navigate("forward");
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -473,15 +516,19 @@ function Workbench({ client }: { client: DataClient }) {
     };
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
-  }, [commit, navigate, recipe]);
+  }, [commit, recipe]);
 
-  /** 拖拽条轨道宽必须与 `.pane-resizer` 的 width 一致（6px），否则鼠标命中区与视觉差 2px。 */
-  const RESIZER_TRACK = "6px";
+  /**
+   * 拖拽条是覆盖在面板接缝上的 6px 命中区（左右各压 3px），不占独立网格轨道：
+   * 这样画布头能无缝接到左右侧栏，两端不再露出背景缝隙。
+   */
+  const RESIZER_WIDTH = 6;
+  const RESIZER_OVERHANG = RESIZER_WIDTH / 2;
   const gridStyle = {
     gridTemplateColumns: [
-      leftOpen ? `${leftWidth}px ${RESIZER_TRACK}` : "",
+      leftOpen ? `${leftWidth + LEFT_ACTIVITY_WIDTH}px` : "",
       "minmax(320px, 1fr)",
-      rightOpen ? `${RESIZER_TRACK} ${rightWidth}px` : "",
+      rightOpen ? `${rightWidth}px` : "",
     ].filter(Boolean).join(" "),
   };
 
@@ -494,8 +541,6 @@ function Workbench({ client }: { client: DataClient }) {
         theme={theme}
         leftOpen={leftOpen}
         rightOpen={rightOpen}
-        canBack={historyRef.current.canBack}
-        canForward={historyRef.current.canForward}
         onToggleLeft={() => setLeftOpen((value) => !value)}
         onToggleRight={() => setRightOpen((value) => {
           const next = !value;
@@ -503,26 +548,52 @@ function Workbench({ client }: { client: DataClient }) {
           return next;
         })}
         onToggleTheme={toggleTheme}
-        onBack={() => navigate("back")}
-        onForward={() => navigate("forward")}
         onView={chooseView}
         onCategory={chooseCategory}
         onSearch={() => setSearchOpen(true)}
-        onAudit={() => commit({ ...recipe, audit: !recipe.audit })}
-        onImpact={toggleImpact}
-        onCopyRecipe={copyRecipe}
-        onImportRecipe={importRecipe}
-        stale={visibleStale}
-        onDismissStale={() => setDismissedStale(staleKey)}
       />
       <div className="workbench-grid" style={gridStyle}>
         {leftOpen && (
           <>
             <LeftSidebar
+              client={client}
               architecture={architecture.data}
               recipe={recipe}
               filters={recipe.filters}
               businessEmpty={businessEmpty}
+              activePanel={activeLeftPanel}
+              onSelectPanel={selectLeftPanel}
+              impactCount={impactTargets.length}
+              impactPanel={(
+                <ImpactPanel
+                  data={impact.data}
+                  loading={impact.loading}
+                  error={impact.error}
+                  targets={impactTargets}
+                  depth={impactDepthLimit}
+                  onDepth={setImpactDepthLimit}
+                  onClose={closeImpact}
+                  onUseDiff={runGitDiffImpact}
+                  onAddTarget={addImpactTarget}
+                  onRemoveTarget={removeImpactTarget}
+                  onClearTargets={clearImpactTargets}
+                  diffLoading={diffLoading}
+                  diffError={diffError}
+                  diffNote={diffNote}
+                  onNode={chooseNode}
+                  onSource={(file, line) => {
+                    setSourceRequest({ file, line });
+                    openInspector();
+                  }}
+                />
+              )}
+              stale={visibleStale}
+              onDismissStale={() => setDismissedStale(staleKey)}
+              onHealthNode={chooseNode}
+              onHealthSource={(file, line) => {
+                setSourceRequest({ file, line });
+                openInspector();
+              }}
               onRecipe={commit}
               reduce={recipe.reduce}
               expandCross={recipe.expandCross}
@@ -534,54 +605,31 @@ function Workbench({ client }: { client: DataClient }) {
               onClose={() => setLeftOpen(false)}
             />
             <div
-              className="pane-resizer"
+              className="pane-resizer pane-resizer-left"
+              style={{ left: `${leftWidth + LEFT_ACTIVITY_WIDTH - RESIZER_OVERHANG}px` }}
               role="separator"
               aria-orientation="vertical"
+              aria-label="调整左侧栏宽度"
               title="拖拽调整宽度，双击复位"
               onPointerDown={(event) => {
                 event.preventDefault();
                 startResize("left", event.clientX);
               }}
-              onDoubleClick={() => setLeftWidth(248)}
+              onDoubleClick={() => setLeftWidth(LEFT_PANEL_DEFAULT_WIDTH)}
             />
           </>
         )}
         <main className="center-stage">
-          {(recipe.audit || recipe.impact) && (
-            <div className="diagnostic-bars">
-              {recipe.audit && (
-                <AuditPanel
-                  data={audit.data}
-                  loading={audit.loading}
-                  error={audit.error}
-                  onClose={() => commit({ ...recipe, audit: false })}
-                  onNode={chooseNode}
-                  onSource={(file, line) => {
-                    setSourceRequest({ file, line });
-                    openInspector();
-                  }}
-                />
-              )}
-              {recipe.impact && (
-                <BlastPanel
-                  data={impact.data}
-                  loading={impact.loading}
-                  error={impact.error}
-                  targets={impactTargets}
-                  depth={impactDepthLimit}
-                  onDepth={setImpactDepthLimit}
-                  onClose={() => commit({ ...recipe, impact: false })}
-                  onUseDiff={useDiff}
-                  onNode={chooseNode}
-                  onSource={(file, line) => {
-                    setSourceRequest({ file, line });
-                    openInspector();
-                  }}
-                />
-              )}
-            </div>
-          )}
-          <div className="stage-viewport">
+          <ImpactStatusProvider
+            status={{
+              active: recipe.impact,
+              targetCount: impactTargets.length,
+              loading: impact.loading,
+              error: impact.error,
+              onExit: closeImpact,
+            }}
+          >
+            <div className="stage-viewport">
             {recipe.view === "architecture" && (
               <ArchView
                 data={architecture.data}
@@ -756,6 +804,8 @@ function Workbench({ client }: { client: DataClient }) {
                 <DomainAlignmentView
                   client={client}
                   filters={recipe.filters}
+                  recipe={recipe}
+                  onRecipe={commit}
                   onNode={chooseNode}
                   onBusinessEmpty={setBusinessEmpty}
                   refreshToken={domainRefresh}
@@ -769,20 +819,25 @@ function Workbench({ client }: { client: DataClient }) {
                 filters={recipe.filters}
                 mode={recipe.treemapMode}
                 onMode={(mode) => commit({ ...recipe, treemapMode: mode })}
+                recipe={recipe}
+                onRecipe={commit}
                 audit={audit.data}
                 impact={impact.data}
                 onNode={chooseNode}
                 onDrill={(node) => commit({ ...recipe, view: "butterfly", focus: node.id })}
               />
             )}
-          </div>
+            </div>
+          </ImpactStatusProvider>
         </main>
         {rightOpen && (
           <>
             <div
-              className="pane-resizer"
+              className="pane-resizer pane-resizer-right"
+              style={{ right: `${rightWidth - RESIZER_OVERHANG}px` }}
               role="separator"
               aria-orientation="vertical"
+              aria-label="调整右侧栏宽度"
               title="拖拽调整宽度，双击复位"
               onPointerDown={(event) => {
                 event.preventDefault();
@@ -795,9 +850,9 @@ function Workbench({ client }: { client: DataClient }) {
               root={status.data?.root ?? ""}
               value={inspector}
               sourceRequest={sourceRequest}
-              auditPanel={domainProjection && (
+              auditPanel={(domainProjection && (
                 recipe.view === "domain_governance" || recipe.view === "alignment"
-              ) ? (
+              )) ? (
                   <DomainAuditQueue
                     client={client}
                     view={domainProjection}
@@ -811,7 +866,7 @@ function Workbench({ client }: { client: DataClient }) {
                     onNode={chooseNode}
                     onApplied={() => setDomainRefresh((value) => value + 1)}
                   />
-                ) : null}
+                ) : undefined}
               onSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();

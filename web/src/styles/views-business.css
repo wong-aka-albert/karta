@@ -489,7 +489,7 @@
   font: 11px/1.55 "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace;
 }
 .reflexion-spec-input textarea:focus { outline: none; border-color: var(--accent); }
-.reflexion-spec-input .primary-button { align-self: flex-start; }
+.reflexion-spec-input .ui-button { align-self: flex-start; }
 .reflexion-spec-input .error { color: var(--sem-risk); font-size: 11px; }
 
 /*

@@ -1,4 +1,5 @@
 import type { ArchNode } from "../api/types";
+import { ViewContextPath } from "../components/ViewShell";
 import { SOFT_NODE_BUDGET } from "./expansion";
 
 /** 待确认的柔性护栏展开请求：画布内横幅据此渲染，不弹任何原生对话框。 */
@@ -32,32 +33,31 @@ interface BreadcrumbProps {
   onOpenInDsm(path: string | null, hasSubdirs: boolean): void;
 }
 
-/** 目录作用域面包屑：`全部 / src / api`，点击任一级退回该层。 */
+/**
+ * 兼容旧导出的路径条：现在由 `ViewShell` 的 `ViewContextPath` + 独立主动作组成，
+ * 不再自己写一套面包屑外壳。主视图直接使用 ViewShell。
+ */
 export function ArchBreadcrumb({ scope, onEnterScope, onOpenInDsm }: BreadcrumbProps) {
   const segments = scopeSegments(scope);
   if (segments.length === 0) return null;
   return (
-    <nav className="arch-breadcrumb" aria-label="目录作用域">
-      <button type="button" onClick={() => onEnterScope(null)}>全部</button>
-      {segments.map((segment, index) => {
-        const prefix = segments.slice(0, index + 1).join("/");
-        const current = index === segments.length - 1;
-        return (
-          <span className="arch-breadcrumb-segment" key={prefix}>
-            <span className="arch-breadcrumb-sep" aria-hidden="true">/</span>
-            <button
-              type="button"
-              className={current ? "is-current" : ""}
-              aria-current={current ? "page" : undefined}
-              onClick={() => onEnterScope(prefix)}
-            >{segment}</button>
-          </span>
-        );
-      })}
-      <button type="button" className="arch-breadcrumb-dsm" onClick={() => onOpenInDsm(scope, true)}>
+    <div className="view-context-with-action">
+      <ViewContextPath
+        items={[
+          { label: "全局", title: "回到全局视图", onClick: () => onEnterScope(null) },
+          ...segments.map((segment, index) => {
+            const prefix = segments.slice(0, index + 1).join("/");
+            const current = index === segments.length - 1;
+            return current
+              ? { label: segment, current: true, title: scope ?? segment }
+              : { label: segment, title: `进入 ${prefix}`, onClick: () => onEnterScope(prefix) };
+          }),
+        ]}
+      />
+      <button type="button" className="view-action" onClick={() => onOpenInDsm(scope, true)}>
         在 DSM 查看此目录
       </button>
-    </nav>
+    </div>
   );
 }
 

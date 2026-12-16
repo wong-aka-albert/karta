@@ -20,11 +20,11 @@ function party(overrides: Partial<ContractPartyNode> = {}): ContractPartyNode {
 }
 
 describe("视图工具栏内的跨视图上下文动作", () => {
-  it("执行流已选入口时，在 Flow 工具栏显示「在路径追踪中查下游 →」并设置 from", () => {
+  it("执行流已选入口时，在画布头主动作槽显示「查下游路径 →」并设置 from", () => {
     const recipe = { ...defaultRecipe(), view: "flow" as const, focus: "src/main.rs::run" };
     const html = renderToStaticMarkup(<FlowToPathAction recipe={recipe} onRecipe={noop} />);
     expect(html).toContain('class="view-action"');
-    expect(html).toContain("在路径追踪中查下游 →");
+    expect(html).toContain("查下游路径 →");
     expect(html).toContain("以 src/main.rs::run 为起点追踪下游");
   });
 

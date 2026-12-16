@@ -30,7 +30,8 @@ export function archParams(recipe: ViewRecipe): ArchParams {
     reduce: recipe.reduce,
     expand_cross: recipe.expandCross,
     scope: recipe.archScope,
-    tree_mode: recipe.archTreeMode,
+    // §1.6：分层架构只看物理工程结构，不接受逻辑业务域包含树。
+    tree_mode: "physical",
     inline_samples: recipe.archInlineSamples,
   };
 }

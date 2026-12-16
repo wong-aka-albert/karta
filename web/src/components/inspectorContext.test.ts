@@ -3,6 +3,8 @@ import type { PathEdge } from "../api/types";
 import type { InspectorNode } from "./ui";
 import {
   MAX_REFERENCES_PER_SIDE,
+  canImpactNode,
+  canImpactTargetId,
   canQuerySymbolContext,
   isExecutableSymbol,
   splitNodeReferences,
@@ -16,6 +18,29 @@ function link(overrides: Partial<PathEdge> & Pick<PathEdge, "src" | "dst">): Pat
   const base: PathEdge = { src: "a.rs::caller", dst: "b.rs::callee", relation: "calls", confidence: "EXTRACTED", file: "src/lib.rs", line: 1 };
   return { ...base, ...overrides };
 }
+
+describe("影响面震源资格", () => {
+  it("虚拟容器 / 合成路径 / 非图节点 ID 绝不送进 /api/impact", () => {
+    for (const id of [
+      "group:crates", "dir:src/views", "cluster:c1", "module:core", "pipeline:flow", "client:fetch",
+      "lane:domain", "domain:orders", "ribbon:r1", "alignment:r2", "dock:d1", "unmapped",
+      "#7", "crates/a.rs::run#n17", "", "  ",
+    ]) {
+      expect(canImpactTargetId(id), id).toBe(false);
+    }
+    expect(canImpactTargetId("crates/karta-core/src/view/arch.rs::architecture_view")).toBe(true);
+    expect(canImpactTargetId("table:orders")).toBe(true);
+  });
+
+  it("节点 kind 是分组/目录/域/模块/聚类时禁用影响面，其余真实符号/表/文件可用", () => {
+    for (const kind of ["group", "directory", "domain", "module", "cluster"]) {
+      expect(canImpactNode(node("crates/a.rs::real", kind)), kind).toBe(false);
+    }
+    expect(canImpactNode(node("crates/a.rs::run", "function"))).toBe(true);
+    expect(canImpactNode(node("table:orders", "db_table"))).toBe(true);
+    expect(canImpactNode(node("group:crates", "function"))).toBe(false);
+  });
+});
 
 describe("检视器派生判据", () => {
   it("容器、虚拟分组与合成 ICFG 节点不查询符号上下文", () => {
