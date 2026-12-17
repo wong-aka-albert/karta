@@ -7,7 +7,7 @@ import type { DataModelView, DataTableNode } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
 import { MetricsPopover, ViewHeader } from "../components/ViewShell";
 
-export { DATA_DEFAULTS } from "./dataModelShared";
+export { DATA_DEFAULTS } from "../shared/dataModelShared";
 
 export interface DataModelToolbarProps {
   recipe: ViewRecipe;

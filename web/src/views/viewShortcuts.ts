@@ -11,8 +11,8 @@
  */
 
 import type { ContractPartyNode, EventPartyNode } from "../api/types";
-import type { ViewRecipe } from "./recipe";
-import { isFlowEntryHandler } from "../views/contractsShared";
+import type { ViewRecipe } from "../state/recipe";
+import { isFlowEntryHandler } from "../shared/contractsShared";
 
 /**
  * 执行流 → 路径追踪。

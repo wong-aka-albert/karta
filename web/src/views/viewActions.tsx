@@ -17,7 +17,7 @@ import {
   flowFromEventConsumer,
   flowFromHandler,
   pathFromEntry,
-} from "../state/viewShortcuts";
+} from "./viewShortcuts";
 
 interface FlowToPathProps {
   recipe: ViewRecipe;

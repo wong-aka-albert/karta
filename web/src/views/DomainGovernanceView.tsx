@@ -41,8 +41,8 @@ import { MetricsPopover, ViewContextPath, ViewShell } from "../components/ViewSh
 import { GraphStage } from "../components/GraphStage";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { buildDomainEdgeTooltip, buildFileEdgeTooltip } from "../components/dependencyInsight";
-import { formatExactCount, NodeMetricChips } from "../components/NodeMetricChips";
-import { fileName, formatCompactCount, kindIcon, nodeKindLabel, shortPath, type InspectorNode } from "../components/ui";
+import { NodeMetricChips } from "../components/NodeMetricChips";
+import { fileName, formatCompactCount, formatExactCount, kindIcon, nodeKindLabel, shortPath, type InspectorNode } from "../shared/ui";
 import { useData } from "../hooks/useData";
 import { layoutSignature, useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import {
@@ -87,7 +87,7 @@ import {
   roleDistribution,
   secondaryRoleHint,
   type DomainEdgeContext,
-} from "./domainGovernanceShared";
+} from "../shared/domainGovernanceShared";
 
 interface Props {
   client: DataClient;

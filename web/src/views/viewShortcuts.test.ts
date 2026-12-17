@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContractPartyNode } from "../api/types";
-import { defaultRecipe } from "./recipe";
+import { defaultRecipe } from "../state/recipe";
 import { flowFromHandler, isFlowEntryHandler, pathFromEntry } from "./viewShortcuts";
 
 function party(overrides: Partial<ContractPartyNode> = {}): ContractPartyNode {

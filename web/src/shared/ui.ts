@@ -329,6 +329,13 @@ export function truncateReasonLabel(reason: string | null): string {
   }
 }
 
+/** 千分位精确值：只用于 tooltip 与右栏明细，不改变卡片上的紧凑显示。 */
+export function formatExactCount(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const rounded = Math.round(value);
+  return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 /** 紧凑数量：用于卡片单行指标（如 40600 → 40.6k），不改变精确值所在的 title / 右栏。 */
 export function formatCompactCount(value: number): string {
   const absolute = Math.abs(value);

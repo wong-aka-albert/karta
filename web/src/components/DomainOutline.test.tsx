@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { DomainFile, DomainGovernanceView } from "../api/types";
-import { DOMAIN_DOCK_HINT, DOMAIN_LEAK_HINT } from "../views/domainGovernanceShared";
+import { DOMAIN_DOCK_HINT, DOMAIN_LEAK_HINT } from "../shared/domainGovernanceShared";
 import { DomainOutline } from "./DomainOutline";
 
 const noop = () => {};

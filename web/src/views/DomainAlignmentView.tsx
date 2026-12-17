@@ -20,7 +20,7 @@ import type {
   DomainAlignmentView as DomainAlignmentProjection,
   ViewFilters,
 } from "../api/types";
-import { shortPath, type InspectorNode } from "../components/ui";
+import { shortPath, type InspectorNode } from "../shared/ui";
 import { MetricsPopover, ViewShell } from "../components/ViewShell";
 import { normalizeRecipe, type ViewRecipe } from "../state/recipe";
 import { useData } from "../hooks/useData";
@@ -35,7 +35,7 @@ import {
   inspectorFromAlignmentNode,
   inspectorFromAlignmentRibbon,
   metricRows,
-} from "./domainGovernanceShared";
+} from "../shared/domainGovernanceShared";
 
 interface Props {
   client: DataClient;

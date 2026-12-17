@@ -16,7 +16,7 @@ import {
   httpStatusClass,
   sequenceTxWindowBounds,
   transactionWindows,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 const noop = () => {};
 

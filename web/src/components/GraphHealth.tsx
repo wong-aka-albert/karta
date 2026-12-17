@@ -20,7 +20,7 @@
 
 import { useState } from "react";
 import type { AuditOverlay, AuditSymbol } from "../api/types";
-import { fileName, formatCompactCount, kindIcon, type InspectorNode } from "./ui";
+import { fileName, formatCompactCount, kindIcon, type InspectorNode } from "../shared/ui";
 
 interface StaleInfo {
   changed: number;

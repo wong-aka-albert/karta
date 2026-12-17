@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Edge, Node } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
 import type { DomainFile, DomainGovernanceView } from "../api/types";
-import { domainParams } from "../api/params";
+import { domainParams } from "../state/params";
 import { defaultRecipe } from "../state/recipe";
 import { parseRecipe, serializeRecipe } from "../state/recipeUrl";
 import { VIEW_CATEGORIES, subviewDescription, viewsOfCategory } from "../state/navCategories";

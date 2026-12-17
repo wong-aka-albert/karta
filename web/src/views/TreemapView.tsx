@@ -26,7 +26,7 @@ import type {
 } from "../api/types";
 import { auditFlag, impactColor, impactDepth } from "./overlayStyle";
 import { useData } from "../hooks/useData";
-import type { InspectorNode } from "../components/ui";
+import type { InspectorNode } from "../shared/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { TREEMAP_LEGEND_ITEMS } from "../components/legendItems";
 import { MetricsPopover, ViewContextPath, ViewShell, type ContextPathItem } from "../components/ViewShell";
@@ -36,7 +36,7 @@ import {
   TREEMAP_TINT_LABELS,
   effectiveTreemapArea,
   effectiveTreemapTint,
-} from "./treemapControls";
+} from "../shared/treemapControls";
 import {
   domainColor,
   domainColorMap,

@@ -6,13 +6,13 @@
 import type { EntryCandidate, FlowAnalysisMode } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
 import { FLOW_RENDER_MODE_LABELS } from "../state/recipe";
-import { shortPath, truncateReasonLabel } from "../components/ui";
+import { shortPath, truncateReasonLabel } from "../shared/ui";
 import {
   MetricsPopover,
   ViewContextPath,
   ViewHeader,
 } from "../components/ViewShell";
-import { analysisModeLabel, entryKindLabel } from "./flowShared";
+import { analysisModeLabel, entryKindLabel } from "../shared/flowShared";
 import { FlowToPathAction } from "./viewActions";
 
 export const FLOW_MODE_LABELS = FLOW_RENDER_MODE_LABELS;

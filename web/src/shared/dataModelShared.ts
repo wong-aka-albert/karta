@@ -24,7 +24,7 @@ import type {
   PathEdge,
   TableOwnershipStatus,
 } from "../api/types";
-import type { InspectorNode } from "../components/ui";
+import type { InspectorNode } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 import { budgetStatusOf, warnMessage, type BudgetAssessment } from "./budgetShared";
 import { HARD_NODE_BUDGET } from "./expansion";

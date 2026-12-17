@@ -11,7 +11,7 @@ import {
   DATA_TABLE_COLUMN_ID,
   dataContainerKey,
   dataPartyKey,
-} from "../views/dataModelShared";
+} from "../shared/dataModelShared";
 import {
   DATA_MODEL_LAYOUT_OPTIONS,
   dataModelLayoutGraph,

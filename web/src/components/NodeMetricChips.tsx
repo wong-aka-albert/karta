@@ -8,14 +8,7 @@
  */
 
 import type { ReactNode } from "react";
-import { formatCompactCount } from "./ui";
-
-/** 千分位精确值：只用于 tooltip 与右栏明细，不改变卡片上的紧凑显示。 */
-export function formatExactCount(value: number): string {
-  if (!Number.isFinite(value)) return "0";
-  const rounded = Math.round(value);
-  return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
+import { formatCompactCount, formatExactCount } from "../shared/ui";
 
 /** 极简文件线稿图标（与旧 ArchView 的卡片图标逐笔一致）。 */
 export function NodeMetricFileIcon() {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { Edge, Node } from "@xyflow/react";
-import type { RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import {
   decorateGraph,
   draggedWithDescendants,
@@ -8,6 +7,8 @@ import {
   pruneGraphFocus,
   resolveGraphFocus,
 } from "./useInteractiveGraph";
+
+type RoutedEdgeData = Record<string, unknown>;
 
 const nodes: Node[] = [
   { id: "a", position: { x: 0, y: 0 }, data: {} },

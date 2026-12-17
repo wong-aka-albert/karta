@@ -26,9 +26,9 @@ import type {
   DomainProvenanceTier,
   DomainSignalKind,
 } from "../api/types";
-import type { DomainAssignment } from "../state/archSpec";
-import type { InspectorDetailSection, InspectorNode } from "../components/ui";
-import { formatExactCount } from "../components/NodeMetricChips";
+import type { DomainAssignment } from "../api/archSpec";
+import type { InspectorDetailSection, InspectorNode } from "./ui";
+import { formatExactCount } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 
 /** `unassigned` 是「没有归属」的稳定 id，不是业务域。 */

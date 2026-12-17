@@ -24,9 +24,9 @@ import type {
   PipelineSlot,
   SequenceEvent,
 } from "../api/types";
-import type { InspectorFlowFacts, InspectorNode } from "../components/ui";
-import { endpointPresentation } from "../components/ui";
-import { isIrreversibleEffect, SWIMLANE_LABELS } from "../layout/flowSwimlaneLayout";
+import type { InspectorFlowFacts, InspectorNode } from "./ui";
+import { endpointPresentation } from "./ui";
+import { isIrreversibleEffect, SWIMLANE_LABELS } from "./flowSemantics";
 
 /**
  * 入口种类置顶顺序（ADR-2）：HTTP → RPC → MCP → Event → Handler → 主程序 → 公开 API。

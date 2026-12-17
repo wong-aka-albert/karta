@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DataClient, ViewKind } from "../api/types";
-import type { InspectorNode } from "./ui";
+import type { InspectorNode } from "../shared/ui";
 import type { ViewRecipe } from "../state/recipe";
 import {
   VIEW_CATEGORIES,

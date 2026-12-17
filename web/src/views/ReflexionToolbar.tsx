@@ -6,7 +6,7 @@
 import type { ClusterView, ReflexionResponse } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
 import { MetricsPopover, ViewHeader } from "../components/ViewShell";
-import { clusterSummaryLine } from "./reflexionShared";
+import { clusterSummaryLine } from "../shared/reflexionShared";
 
 export interface ReflexionToolbarProps {
   recipe: ViewRecipe;

@@ -3704,7 +3704,7 @@ reason = "a 不得依赖别人"
         assert!(compatible(
             "max_depth=6&max_steps=120&max_nodes=180&max_visited=5000&include_callers=true&hide_tests=true&granularity=group&collapse_fanout_over=25"
         ));
-        // 前端默认请求(`api/params.ts` 的 `flowParams`)逐字照抄:必须命中快照。
+        // 前端默认请求(`state/params.ts` 的 `flowParams`)逐字照抄:必须命中快照。
         // `relations=calls`/`extracted_only=false` 不参与判定——ICFG 投影不读这些过滤位。
         assert!(compatible(
             "hide_tests=true&extracted_only=false&relations=calls&max_depth=6&max_nodes=180&include_callers=true&show_pure=false"
@@ -3773,7 +3773,7 @@ reason = "a 不得依赖别人"
         assert_eq!(status, 200, "{view}");
         assert_eq!(view["analysis_mode"], "cached_snapshot");
 
-        // 前端默认请求(`api/params.ts::flowParams` 的完整查询串):同样命中快照。
+        // 前端默认请求(`state/params.ts::flowParams` 的完整查询串):同样命中快照。
         // 这条断言守住 P1-HOST-1 的另一半——收紧缓存条件不能把 UI 的常规路径打死。
         let ui = "hide_tests=true&extracted_only=false&relations=calls&max_depth=6&max_nodes=180&include_callers=true&show_pure=false";
         let (status, from_ui) = request(address, "GET", &format!("{base}&{ui}"), "");

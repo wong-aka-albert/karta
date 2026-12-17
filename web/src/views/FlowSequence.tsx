@@ -15,7 +15,7 @@
 
 import { useMemo, useState } from "react";
 import type { PathEdge, SequenceEvent } from "../api/types";
-import { shortPath } from "../components/ui";
+import { shortPath } from "../shared/ui";
 import {
   SEQUENCE_LANE_WIDTH,
   SEQUENCE_ROW_HEIGHT,
@@ -32,7 +32,7 @@ import {
   sequenceTxWindowBounds,
   sequenceWidth,
   transactionWindows,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 function sequencePhaseLabel(phase: SequenceEvent["phase"]): string {
   switch (phase) {

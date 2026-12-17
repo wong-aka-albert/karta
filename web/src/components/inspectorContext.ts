@@ -7,8 +7,8 @@
  */
 
 import type { PathEdge } from "../api/types";
-import { relationShortLabel } from "./ui";
-import type { InspectorNode } from "./ui";
+import { relationShortLabel } from "../shared/ui";
+import type { InspectorNode } from "../shared/ui";
 
 /** 每个方向的引用上限：够看清 1 跳因果，又不至于把侧栏刷成几千行。 */
 export const MAX_REFERENCES_PER_SIDE = 40;

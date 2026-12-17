@@ -27,9 +27,9 @@ import type {
   DomainFile,
   ViewFilters,
 } from "../api/types";
-import type { DomainAssignment } from "../state/archSpec";
+import type { DomainAssignment } from "../api/archSpec";
 import { Button } from "./Button";
-import type { InspectorNode } from "./ui";
+import type { InspectorNode } from "../shared/ui";
 import {
   AUDIT_PRIORITY_LABELS,
   DOMAIN_ROLE_LABELS,
@@ -47,7 +47,7 @@ import {
   signalBars,
   sortAuditQueue,
   stageAssignment,
-} from "../views/domainGovernanceShared";
+} from "../shared/domainGovernanceShared";
 
 interface Props {
   client: DataClient;

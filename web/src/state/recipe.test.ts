@@ -7,7 +7,7 @@ import {
   defaultRecipe,
   normalizeRecipe,
 } from "./recipe";
-import { archParams, dsmParams } from "../api/params";
+import { archParams, dsmParams } from "./params";
 import { parseRecipe, serializeRecipe } from "./recipeUrl";
 
 describe("v1 默认配方", () => {

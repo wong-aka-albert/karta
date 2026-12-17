@@ -17,7 +17,7 @@ import {
   isSupersededError,
 } from "./graphProtocol";
 import { WasmClient, flowOptions, sameSpec } from "./client";
-import { parseArchSpec } from "../state/archSpec";
+import { parseArchSpec } from "./archSpec";
 import type { ArchParams, ArchitectureView, FlowParams, ReflexionParams, ReflexionView } from "./types";
 import { emptyBusinessFlowView } from "./flowFixture";
 

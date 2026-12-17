@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PathEdge } from "../api/types";
-import type { InspectorNode } from "./ui";
+import type { InspectorNode } from "../shared/ui";
 import {
   MAX_REFERENCES_PER_SIDE,
   canImpactNode,

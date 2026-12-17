@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientFromLocation } from "./api/client";
-import { archParams } from "./api/params";
+import { archParams } from "./state/params";
 import type {
   ArchEdge,
   ArchNode,
@@ -24,7 +24,7 @@ import { RightInspector } from "./components/RightInspector";
 import { SearchPalette } from "./components/SearchPalette";
 import { TopBar } from "./components/TopBar";
 import { ImpactStatusProvider } from "./components/ViewShell";
-import type { InspectorNode, InspectorValue, SourceRequest } from "./components/ui";
+import type { InspectorNode, InspectorValue, SourceRequest } from "./shared/ui";
 import { useData } from "./hooks/useData";
 import { NavHistory } from "./state/navHistory";
 import {
@@ -42,8 +42,8 @@ import { ButterflyView } from "./views/ButterflyView";
 import { DsmView } from "./views/DsmView";
 import { PathView } from "./views/PathView";
 import { TreemapView } from "./views/TreemapView";
-import { assessExpansion, collapseWithDescendants } from "./views/expansion";
-import { commonDirectory } from "./views/dsmDrill";
+import { assessExpansion, collapseWithDescendants } from "./shared/expansion";
+import { commonDirectory } from "./shared/dsmDrill";
 import { initialImpactTargets } from "./views/overlayStyle";
 import {
   focusedDomain,
@@ -51,7 +51,7 @@ import {
   inspectorFromDomain,
   inspectorFromDomainFile,
   type DomainEdgeContext,
-} from "./views/domainGovernanceShared";
+} from "./shared/domainGovernanceShared";
 
 const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
 const THEME_STORAGE_KEY = "karta.theme.v1";

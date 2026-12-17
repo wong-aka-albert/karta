@@ -23,7 +23,7 @@ import {
   httpStatusClass,
   irreversibleEffects,
   sortedOutcomes,
-} from "../views/flowShared";
+} from "../shared/flowShared";
 
 function effectText(effect: FlowEffect): string {
   const status = effect.status === "rolled_back"

@@ -20,8 +20,8 @@ import { buildDependencyTooltip } from "../components/dependencyInsight";
 import { layoutSignature, useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { auditCount, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "./overlayStyle";
 import { useElkLayout } from "../layout/useElkLayout";
-import { kindIcon, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
-import { formatExactCount, NodeMetricChips } from "../components/NodeMetricChips";
+import { kindIcon, semanticCategory, shortPath, formatExactCount, type InspectorNode } from "../shared/ui";
+import { NodeMetricChips } from "../components/NodeMetricChips";
 import { ARCH_LEGEND_ITEMS } from "../components/legendItems";
 import {
   ArchGuardrailBanner,

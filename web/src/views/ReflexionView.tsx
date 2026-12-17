@@ -26,7 +26,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { clusterParams, reflexionParams } from "../api/params";
+import { clusterParams, reflexionParams } from "../state/params";
 import type {
   ArchDraft,
   ClusterNode,
@@ -39,10 +39,10 @@ import { Button } from "../components/Button";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { CLUSTER_LEGEND_ITEMS, REFLEX_LEGEND_ITEMS } from "../components/legendItems";
-import { shortPath, type InspectorNode } from "../components/ui";
+import { shortPath, type InspectorNode } from "../shared/ui";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
-import { LayoutFitController } from "./dataModelFit";
+import { LayoutFitController } from "../components/dataModelFit";
 import {
   FlowCanvasControlIsland,
   MetricsPopover,
@@ -60,7 +60,7 @@ import {
   type ReflexionLink,
 } from "../layout/reflexionLayout";
 import { useElkLayout } from "../layout/useElkLayout";
-import { parseArchSpec } from "../state/archSpec";
+import { parseArchSpec } from "../api/archSpec";
 import type { ViewRecipe } from "../state/recipe";
 import {
   UNMAPPED_NODE_ID,
@@ -78,8 +78,8 @@ import {
   moduleNodeId,
   reflexionEdgeTitle,
   reflexionModuleVerdict,
-} from "./reflexionShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+} from "../shared/reflexionShared";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 type ClusterCardNode = Node<
   {

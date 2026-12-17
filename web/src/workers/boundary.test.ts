@@ -98,7 +98,7 @@ describe("主线程 / Graph Worker 边界", () => {
       "views/DomainGovernanceView.tsx",
       "views/DomainAlignmentView.tsx",
       "views/TreemapView.tsx",
-      "views/domainGovernanceShared.ts",
+      "shared/domainGovernanceShared.ts",
       "layout/domainPartitionLayout.ts",
       "layout/alluvialLayout.ts",
       "components/DomainAuditQueue.tsx",
@@ -121,7 +121,8 @@ describe("主线程 / Graph Worker 边界", () => {
       "views/FlowSequence.tsx",
       "views/FlowDecisionTree.tsx",
       "views/FlowSideEffectSlice.tsx",
-      "views/flowShared.ts",
+      "shared/flowShared.ts",
+      "shared/flowSemantics.ts",
       "components/OutcomeMatrixPanel.tsx",
       "layout/flowSwimlaneLayout.ts",
     ];

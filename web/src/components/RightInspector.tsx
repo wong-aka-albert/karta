@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContributingView, DataClient, PathEdge, Relation, SourceLine, SourceResponse } from "../api/types";
-import { httpStatusClass } from "../views/flowShared";
+import { httpStatusClass } from "../shared/flowShared";
 import { IconButton } from "./Button";
 import {
   displayUnitName,
@@ -27,7 +27,7 @@ import {
   visibilityOf,
   type InspectorValue,
   type SourceRequest,
-} from "./ui";
+} from "../shared/ui";
 
 interface Props {
   client: DataClient;

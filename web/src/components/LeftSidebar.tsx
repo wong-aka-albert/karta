@@ -49,7 +49,7 @@ import { GraphHealthPanel, healthTone } from "./GraphHealth";
 import { Button, IconButton } from "./Button";
 import { DomainOutline } from "./DomainOutline";
 import { SidebarTreeOutline, type SidebarTreeGroup, type SidebarTreeItem } from "./SidebarTreeOutline";
-import { relationShortLabel, type InspectorNode } from "./ui";
+import { relationShortLabel, type InspectorNode } from "../shared/ui";
 import { useData } from "../hooks/useData";
 import {
   CONTRACT_PROTOCOLS,
@@ -59,7 +59,7 @@ import {
   healthFilterOf,
   healthOfFilter,
   toggleProtocol,
-} from "../views/contractsShared";
+} from "../shared/contractsShared";
 import {
   BROKER_LABELS,
   EVENT_BROKER_PILLS,
@@ -67,9 +67,9 @@ import {
   HEALTH_LABELS,
   hasEventFilters,
   toggleEventValue,
-} from "../views/eventsShared";
-import { DATA_DEFAULTS, hasDataFilters } from "../views/dataModelShared";
-import { hasReflexionFilters } from "../views/reflexionShared";
+} from "../shared/eventsShared";
+import { DATA_DEFAULTS, hasDataFilters } from "../shared/dataModelShared";
+import { hasReflexionFilters } from "../shared/reflexionShared";
 import {
   DSM_LIMITS,
   dsmLimitLabel,
@@ -77,7 +77,7 @@ import {
   withDsmIndirect,
   withDsmLimit,
   withDsmSequencing,
-} from "../views/dsmDrill";
+} from "../shared/dsmDrill";
 import {
   TREEMAP_METRIC_LABELS,
   TREEMAP_MODE_OPTIONS,
@@ -86,7 +86,7 @@ import {
   effectiveTreemapTint,
   treemapAreaOptions,
   treemapTintOptions,
-} from "../views/treemapControls";
+} from "../shared/treemapControls";
 
 /** 关系名的点名说明：按钮只放关系名，悬停给出人话。 */
 const RELATION_HINTS: Partial<Record<Relation, string>> = {

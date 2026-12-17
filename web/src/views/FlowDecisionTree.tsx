@@ -23,7 +23,7 @@ import {
   httpStatusClass,
   irreversibleEffects,
   visibleDecisionRows,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 interface Props {
   tree: readonly DecisionTreeNode[];

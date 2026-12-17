@@ -1084,7 +1084,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - TOML 读取与 `toml_edit` 0.22 无损局部编辑只在 core `fs` 特性/宿主 crate
     （MIT/Apache-2.0）；SHA-256 是标准库纯 Rust 实现，WASM 依赖树没有 TOML、Git 或系统时钟；
   - WASM 使用 `VizEngine::reflexion(spec_json, options_json)` 及领域/Alluvial/Treemap 接口，
-    `ArchSpec` 由宿主或 `web/src/state/archSpec.ts` 的零依赖 v2 解析器提供。离线补丁只产
+    `ArchSpec` 由宿主或 `web/src/api/archSpec.ts` 的零依赖 v2 解析器提供。离线补丁只产
     纯数据与 Unified Diff，不假装写盘；Bridge 写回必须显式 `--allow-write` 和匹配 `If-Match`；
 - **离线源码查看**（`web/src/api/remoteSource.ts`）：`?mode=wasm&src=<URL 模板>` 让 WASM 端
   直接从源站读文件，不需要 Bridge。模板含 `{path}`，例如

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ContributingView, DataClient, PathEdge } from "../api/types";
 import { RightInspector } from "./RightInspector";
-import type { InspectorNode, InspectorValue } from "./ui";
+import type { InspectorNode, InspectorValue } from "../shared/ui";
 
 const noop = () => {};
 
@@ -127,7 +127,7 @@ describe("右侧检视器：源码 | 引用 双标签与跨视图枢纽", () => 
                 file: "web/src/state/recipe.ts",
                 line: 42,
               },
-              { label: "web/src/components/ui.ts" },
+              { label: "web/src/shared/ui.ts" },
             ],
           },
         ],

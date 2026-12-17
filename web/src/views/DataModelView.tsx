@@ -32,7 +32,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { dataModelParams } from "../api/params";
+import { dataModelParams } from "../state/params";
 import type {
   DataClient,
   DataContainer,
@@ -45,7 +45,7 @@ import type {
 } from "../api/types";
 import { Button } from "../components/Button";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, shortPath, type InspectorNode } from "../shared/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { DATA_MODEL_LEGEND_ITEMS } from "../components/legendItems";
 import {
@@ -83,11 +83,11 @@ import {
   ownershipStatusLabel,
   pathEdgeFromDataEdge,
   type DataEmptyState,
-} from "./dataModelShared";
-import { LayoutFitController, DATA_MODEL_FIT_OPTIONS, dataModelFitIdentity } from "./dataModelFit";
+} from "../shared/dataModelShared";
+import { LayoutFitController, DATA_MODEL_FIT_OPTIONS, dataModelFitIdentity } from "../components/dataModelFit";
 import { BudgetConfirm } from "./BudgetConfirm";
-import { budgetGate } from "./budgetShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { budgetGate } from "../shared/budgetShared";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 type ContainerNode = Node<{ container: DataContainer } & Record<string, unknown>, "dataContainer">;
 type TableColumnNode = Node<

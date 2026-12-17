@@ -19,8 +19,8 @@ import {
   DOMAIN_ROLE_ORDER,
   DOCK_LABELS,
   confidencePercent,
-} from "../views/domainGovernanceShared";
-import { shortPath } from "./ui";
+} from "../shared/domainGovernanceShared";
+import { shortPath } from "../shared/ui";
 import { SidebarTreeOutline, type SidebarTreeGroup, type SidebarTreeItem } from "./SidebarTreeOutline";
 
 export interface DomainOutlineProps {

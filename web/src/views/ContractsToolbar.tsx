@@ -8,7 +8,7 @@ import type {
   ContractsView as ContractsViewModel,
 } from "../api/types";
 import type { ViewRecipe } from "../state/recipe";
-import { flowFromHandler } from "../state/viewShortcuts";
+import { flowFromHandler } from "./viewShortcuts";
 import { MetricsPopover, ViewHeader } from "../components/ViewShell";
 import { ContractToFlowAction } from "./viewActions";
 

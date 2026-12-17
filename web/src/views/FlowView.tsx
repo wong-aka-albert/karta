@@ -15,7 +15,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { flowParams } from "../api/params";
+import { flowParams } from "../state/params";
 import type { BusinessFlowView, DataClient, EntryCandidate, PathEdge } from "../api/types";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { FLOW_LEGEND_ITEMS } from "../components/legendItems";
@@ -25,8 +25,8 @@ import {
   ViewContextPath,
   ViewShell,
 } from "../components/ViewShell";
-import type { InspectorNode } from "../components/ui";
-import { shortPath, truncateReasonLabel } from "../components/ui";
+import type { InspectorNode } from "../shared/ui";
+import { shortPath, truncateReasonLabel } from "../shared/ui";
 import { useData } from "../hooks/useData";
 import type { FlowRenderMode, ViewRecipe } from "../state/recipe";
 import { FlowDecisionTree } from "./FlowDecisionTree";
@@ -44,7 +44,7 @@ import {
   inspectorFromFlowNode,
   outcomeHighlightEdges,
   outcomeHighlightNodes,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 interface Props {
   client: DataClient;

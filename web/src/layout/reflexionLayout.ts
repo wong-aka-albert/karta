@@ -19,7 +19,7 @@ import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
 import {
   UNMAPPED_NODE_ID,
   moduleNodeId,
-} from "../views/reflexionShared";
+} from "../shared/reflexionShared";
 
 export const REFLEXION_LAYOUT_OPTIONS: Record<string, string> = {
   ...BUSINESS_LAYOUT_OPTIONS,

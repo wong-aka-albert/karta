@@ -24,7 +24,7 @@ import {
   dataContainerKey,
   dataEdgeLinks,
   dataPartyKey,
-} from "../views/dataModelShared";
+} from "../shared/dataModelShared";
 import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
 
 export const DATA_MODEL_LAYOUT_OPTIONS: Record<string, string> = {

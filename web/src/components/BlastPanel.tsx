@@ -22,7 +22,7 @@ import { useState } from "react";
 import type { GitDiffBaseline, GitDiffQuery, ImpactOverlay } from "../api/types";
 import { Button } from "./Button";
 import { canImpactTargetId } from "./inspectorContext";
-import { fileName, kindIcon, type InspectorNode } from "./ui";
+import { fileName, kindIcon, type InspectorNode } from "../shared/ui";
 
 interface Props {
   data: ImpactOverlay | null;

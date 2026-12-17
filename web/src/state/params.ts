@@ -10,8 +10,8 @@ import type {
   FlowParams,
   ReflexionParams,
   Relation,
-} from "./types";
-import { ALL_RELATIONS, type ViewRecipe } from "../state/recipe";
+} from "../api/types";
+import { ALL_RELATIONS, type ViewRecipe } from "./recipe";
 
 /** 契约图只消费两条跨端边;显式传入可避免共享过滤口径漂移。 */
 export const CONTRACT_RELATIONS: Relation[] = ["calls_endpoint", "handled_by"];

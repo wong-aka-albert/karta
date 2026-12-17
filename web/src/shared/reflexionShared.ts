@@ -22,7 +22,7 @@ import type {
   ReflexionView,
   UnmappedFile,
 } from "../api/types";
-import type { InspectorDetailItem, InspectorDetailSection, InspectorNode } from "../components/ui";
+import type { InspectorDetailItem, InspectorDetailSection, InspectorNode } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 
 /** 模块节点的 React Flow/ELK ID 前缀（与聚类 ID 不冲突）。 */

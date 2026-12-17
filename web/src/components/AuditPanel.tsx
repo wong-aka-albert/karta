@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AuditOverlay, AuditSymbol } from "../api/types";
 import { IconButton } from "./Button";
-import { kindIcon, shortPath, type InspectorNode } from "./ui";
+import { kindIcon, shortPath, type InspectorNode } from "../shared/ui";
 
 interface Props {
   data: AuditOverlay | null;

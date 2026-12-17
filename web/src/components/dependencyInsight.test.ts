@@ -15,7 +15,7 @@ import {
   placeDependencyTooltip,
   qualitativeHint,
 } from "./dependencyInsight";
-import { RELATION_HINTS, relationHint } from "./ui";
+import { RELATION_HINTS, relationHint } from "../shared/ui";
 import { DependencyEdgeTooltip } from "./DependencyEdgeTooltip";
 
 function archEdge(overrides: Partial<ArchEdge> = {}): ArchEdge {

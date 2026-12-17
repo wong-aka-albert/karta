@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { archParams } from "../api/params";
+import { archParams } from "./params";
 import { VIEW_CATEGORIES, categoryOfView, viewsOfCategory } from "./navCategories";
 import { defaultRecipe } from "./recipe";
 

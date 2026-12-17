@@ -6,11 +6,11 @@ import { auditFlag, buildOverlaySpotlight, impactClass, impactDepth, impactLabel
 import type { ViewRecipe } from "../state/recipe";
 import { useData } from "../hooks/useData";
 import { useElkLayout } from "../layout/useElkLayout";
-import { kindIcon, semanticCategory, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, semanticCategory, shortPath, type InspectorNode } from "../shared/ui";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../layout/routes";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { PATH_LEGEND_ITEMS } from "../components/legendItems";
 import {

@@ -1,4 +1,4 @@
-import type { ArchPatchPlan, ArchSpecJson, DomainAssignment } from "../state/archSpec";
+import type { ArchPatchPlan, ArchSpecJson, DomainAssignment } from "./archSpec";
 
 export type Relation =
   | "contains"

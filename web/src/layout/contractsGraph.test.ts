@@ -6,7 +6,7 @@ import type {
   ContractPartyNode,
   ContractsView,
 } from "../api/types";
-import { contractContainerKey, contractPartyKey } from "../views/contractsShared";
+import { contractContainerKey, contractPartyKey } from "../shared/contractsShared";
 import {
   CONTRACTS_LAYOUT_OPTIONS,
   CONTRACT_BUS_ID,

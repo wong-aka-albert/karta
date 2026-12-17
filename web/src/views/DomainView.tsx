@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Background, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
-import { domainParams } from "../api/params";
+import { domainParams } from "../state/params";
 import type {
   DataClient,
   DomainContainer,
@@ -12,8 +12,8 @@ import type {
   PathEdge,
 } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import type { InspectorNode } from "../components/ui";
-import { kindIcon, nodeKindLabel, shortPath } from "../components/ui";
+import type { InspectorNode } from "../shared/ui";
+import { kindIcon, nodeKindLabel, shortPath } from "../shared/ui";
 import { NodeMetricChips } from "../components/NodeMetricChips";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { DOMAIN_LEGEND_ITEMS } from "../components/legendItems";
@@ -23,19 +23,15 @@ import {
   ViewContextPath,
   ViewShell,
 } from "../components/ViewShell";
-import { LayoutFitController } from "./dataModelFit";
+import { LayoutFitController } from "../components/dataModelFit";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
 import { BUSINESS_LAYOUT_OPTIONS, domainLayoutGraph, isCompactDomainOverview } from "../layout/businessGraph";
 import { useElkLayout } from "../layout/useElkLayout";
 import type { ViewRecipe } from "../state/recipe";
 import { BudgetConfirm } from "./BudgetConfirm";
-import { budgetGate, budgetStatusOf, warnMessage, type BudgetAssessment } from "./budgetShared";
-import { HARD_NODE_BUDGET } from "./expansion";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
-
-/** 活跃节点软护栏：超软护栏给「仍然渲染」确认，硬护栏复用 [`HARD_NODE_BUDGET`]（架构画布同款）。 */
-export const DOMAIN_NODE_BUDGET = 250;
+import { budgetGate, domainBudgetAssessment } from "../shared/budgetShared";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 type ContainerNode = Node<{ container: DomainContainer } & Record<string, unknown>, "domainContainer">;
 type TypeCardNode = Node<{ domain: DomainTypeNode; compact?: boolean } & Record<string, unknown>, "domainType">;
@@ -61,34 +57,6 @@ export function domainRoleLabel(role: DomainRole): string {
     case "alias": return "ALIAS";
     case "entity": return "ENTITY";
   }
-}
-
-export function domainActiveNodeCount(data: Pick<DomainModelView, "nodes" | "containers">): number {
-  return data.nodes.length + data.containers.length;
-}
-
-/** 柔性预算评估：与数据模型/契约同款，软 250 给确认、硬 1,200 节点（架构画布同款）才拒绝布局。 */
-export function domainBudgetAssessment(
-  data: Pick<DomainModelView, "nodes" | "containers">,
-): BudgetAssessment {
-  const nodes = domainActiveNodeCount(data);
-  const status = budgetStatusOf(nodes, DOMAIN_NODE_BUDGET, HARD_NODE_BUDGET);
-  if (status === "block") {
-    return {
-      status,
-      message: `活跃节点 ${nodes} 超过硬护栏 ${HARD_NODE_BUDGET}；请缩小 scope 或保持降噪，这里不渲染这张图。`,
-    };
-  }
-  if (status === "warn") {
-    return {
-      status,
-      message: warnMessage(
-        [`活跃节点 ${nodes}（建议上限 ${DOMAIN_NODE_BUDGET}）`],
-        "可仍以当前规模渲染，或缩小 scope / 保持降噪。",
-      ),
-    };
-  }
-  return { status: "allow", message: null };
 }
 
 function ContainerCard({ data }: NodeProps<ContainerNode>) {

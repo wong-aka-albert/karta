@@ -32,7 +32,8 @@ import {
 import type { BusinessFlowEdge, BusinessFlowNode, BusinessFlowView, FlowLane, PathEdge } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { FlowCanvasControlIsland } from "../components/ViewShell";
-import type { InspectorNode } from "../components/ui";
+import type { InspectorNode } from "../shared/ui";
+import { SWIMLANE_LABELS } from "../shared/flowSemantics";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import {
   FLOW_SWIMLANE_OPTIONS,
@@ -45,14 +46,13 @@ import {
   isEarlyExitNode,
   projectSwimlaneBands,
   SWIMLANE_BAND_PADDING,
-  SWIMLANE_LABELS,
   SWIMLANES,
   type FlowPortSide,
   type SwimlaneGeometry,
 } from "../layout/flowSwimlaneLayout";
 import type { LayoutEdgeRoute, LayoutPosition } from "../layout/types";
 import { useElkLayout } from "../layout/useElkLayout";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 import {
   effectsSummary,
   effectTone,
@@ -62,7 +62,7 @@ import {
   inspectorFromFlowNode,
   irreversibleEffects,
   laneLabel,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 type LaneStripData = { lane: FlowLane; count: number; width: number } & Record<string, unknown>;
 

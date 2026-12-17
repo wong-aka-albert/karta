@@ -42,7 +42,7 @@
 //! 同一文件出现互相冲突的多条分配时，按“目标 ID 字典序最小者胜，目标相同则锁定优先”
 //! 仲裁，同样与输入顺序无关。
 //!
-//! # 补丁字段语义（与 `web/src/state/archSpec.ts` 的 `ArchDomainPatch` 对齐）
+//! # 补丁字段语义（与 `web/src/api/archSpec.ts` 的 `ArchDomainPatch` 对齐）
 //!
 //! - `None`（JSON 里整个键缺席）= 该字段不动，落盘时保留原值；
 //! - 全量压缩下 `include_globs` / `exclude_globs` / `pinned_files` 一律给出 `Some`（可能是
@@ -81,7 +81,7 @@ const MIN_BRANCH_EXCLUDE_FILES: usize = 2;
 
 /// 一条改派决策：把 `file` 归到 `target` 域。
 ///
-/// 字段与顺序同 `web/src/state/archSpec.ts` 的 `DomainAssignment`，可直接作为
+/// 字段与顺序同 `web/src/api/archSpec.ts` 的 `DomainAssignment`，可直接作为
 /// `preview_mdl_patch` / `POST /api/arch/spec/preview-diff` 的请求体反序列化。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DomainAssignment {

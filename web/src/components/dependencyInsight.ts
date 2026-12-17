@@ -8,7 +8,7 @@ import type {
   ReflexionState,
   Relation,
 } from "../api/types";
-import { RELATION_HINTS, relationShortLabel } from "./ui";
+import { RELATION_HINTS, relationShortLabel } from "../shared/ui";
 
 /** 定性提示的语气：只用于着色，文案本身始终来自事实规则。 */
 export type InsightTone = "amber" | "red" | "neutral" | "good";

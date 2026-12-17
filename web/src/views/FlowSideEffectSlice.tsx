@@ -14,7 +14,7 @@
 
 import { useMemo } from "react";
 import type { BusinessFlowEdge, BusinessFlowNode, FlowEffect } from "../api/types";
-import type { InspectorNode } from "../components/ui";
+import type { InspectorNode } from "../shared/ui";
 import {
   effectKindLabel,
   effectSignatureText,
@@ -22,7 +22,7 @@ import {
   httpStatusClass,
   inspectorFromFlowNode,
   irreversibleEffects,
-} from "./flowShared";
+} from "../shared/flowShared";
 
 interface ResourceRow {
   key: string;

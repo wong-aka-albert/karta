@@ -24,7 +24,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { eventsParams } from "../api/params";
+import { eventsParams } from "../state/params";
 import type {
   DataClient,
   EventChannelCard,
@@ -34,10 +34,10 @@ import type {
   PathEdge,
 } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, shortPath, type InspectorNode } from "../shared/ui";
 import { useInteractiveGraph, layoutSignature } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
-import { LayoutFitController } from "./dataModelFit";
+import { LayoutFitController } from "../components/dataModelFit";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { EVENTS_LEGEND_ITEMS } from "../components/legendItems";
 import {
@@ -46,7 +46,7 @@ import {
   ViewContextChip,
   ViewShell,
 } from "../components/ViewShell";
-import { flowFromEventConsumer } from "../state/viewShortcuts";
+import { flowFromEventConsumer } from "./viewShortcuts";
 import { EventToFlowAction } from "./viewActions";
 import {
   EVENTS_LAYOUT_OPTIONS,
@@ -69,8 +69,8 @@ import {
   inspectorFromContainer,
   inspectorFromParty,
   pathEdgeFromEventEdge,
-} from "./eventsShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+} from "../shared/eventsShared";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 type ContainerData = {
   container: EventContainer;

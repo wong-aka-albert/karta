@@ -21,7 +21,7 @@ import type {
   ContractsView,
   PathEdge,
 } from "../api/types";
-import type { InspectorNode } from "../components/ui";
+import type { InspectorNode } from "./ui";
 import { budgetStatusOf, warnMessage, type BudgetAssessment } from "./budgetShared";
 import { HARD_NODE_BUDGET } from "./expansion";
 

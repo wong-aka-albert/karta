@@ -62,7 +62,7 @@ import {
   type ArchPatchPlan,
   type ArchSpecJson,
   type DomainAssignment,
-} from "../state/archSpec";
+} from "./archSpec";
 
 type QueryValue = string | number | boolean | null | undefined | readonly string[];
 

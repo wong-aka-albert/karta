@@ -58,7 +58,7 @@ import {
   type FlowEdge,
   type GraphNode,
 } from "./FlowSwimlane";
-import { flowEdgeKey, irreversibleEffects, outcomeHighlightEdges, outcomeHighlightNodes } from "./flowShared";
+import { flowEdgeKey, irreversibleEffects, outcomeHighlightEdges, outcomeHighlightNodes } from "../shared/flowShared";
 
 const engine = new ELK();
 

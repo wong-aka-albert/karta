@@ -4,7 +4,7 @@ import type { DataClient, DataModelView as DataModelProjection } from "../api/ty
 import { defaultRecipe } from "../state/recipe";
 import { DataEmptyPanel, DataModelView } from "./DataModelView";
 import { BudgetConfirm } from "./BudgetConfirm";
-import { DATA_SOURCES, dataEmptyState } from "./dataModelShared";
+import { DATA_SOURCES, dataEmptyState } from "../shared/dataModelShared";
 
 const noop = () => {};
 

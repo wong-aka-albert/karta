@@ -31,7 +31,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { contractParams } from "../api/params";
+import { contractParams } from "../state/params";
 import type {
   ContractContainer,
   ContractEdge,
@@ -42,7 +42,7 @@ import type {
   PathEdge,
 } from "../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
-import { kindIcon, shortPath, type InspectorNode } from "../components/ui";
+import { kindIcon, shortPath, type InspectorNode } from "../shared/ui";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { CONTRACTS_LEGEND_ITEMS } from "../components/legendItems";
 import {
@@ -51,7 +51,7 @@ import {
   ViewContextChip,
   ViewShell,
 } from "../components/ViewShell";
-import { flowFromHandler } from "../state/viewShortcuts";
+import { flowFromHandler } from "./viewShortcuts";
 import { ContractToFlowAction } from "./viewActions";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
 import { useData } from "../hooks/useData";
@@ -81,10 +81,10 @@ import {
   inspectorFromEndpoint,
   inspectorFromParty,
   pathEdgeFromContractEdge,
-} from "./contractsShared";
+} from "../shared/contractsShared";
 import { BudgetConfirm } from "./BudgetConfirm";
-import { budgetGate } from "./budgetShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { budgetGate } from "../shared/budgetShared";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 type ContainerNode = Node<
   { container: ContractContainer; side: ContractPartyNode["side"] } & Record<string, unknown>,

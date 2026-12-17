@@ -13,8 +13,8 @@ import {
 } from "@xyflow/react";
 import { CanvasLegend, type LegendItem } from "./CanvasLegend";
 import { FlowCanvasControlIsland } from "./ViewShell";
-import { LayoutFitController } from "../views/dataModelFit";
-import { SPACE_PAN_CLASS, useSpacePan } from "../views/canvasViewport";
+import { LayoutFitController } from "./dataModelFit";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 
 /** GraphStage 需要的最小交互句柄：直接传 `useInteractiveGraph(...)` 的返回值即可。 */
 export interface GraphStageInteraction<N extends Node> {

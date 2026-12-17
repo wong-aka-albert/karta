@@ -8,7 +8,7 @@ import {
   dsmParams,
   flowParams,
 } from "./params";
-import { defaultRecipe } from "../state/recipe";
+import { defaultRecipe } from "./recipe";
 
 describe("DataClient 参数投影", () => {
   it("过滤器、展开容器和约简变更完整传给架构客户端", () => {

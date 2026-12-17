@@ -10,17 +10,17 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import type { ElkNode } from "elkjs/lib/elk-api";
-import { butterflyParams } from "../api/params";
+import { butterflyParams } from "../state/params";
 import type { AuditOverlay, DataClient, ImpactOverlay, PathEdge } from "../api/types";
 import { auditFlag, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "./overlayStyle";
 import type { ViewRecipe } from "../state/recipe";
 import { useData } from "../hooks/useData";
 import { useElkLayout } from "../layout/useElkLayout";
-import { kindIcon, semanticCategory, shortPath, visibilityOf, type InspectorNode } from "../components/ui";
+import { kindIcon, semanticCategory, shortPath, visibilityOf, type InspectorNode } from "../shared/ui";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../layout/routes";
 import { useInteractiveGraph } from "../hooks/useInteractiveGraph";
-import { SPACE_PAN_CLASS, useSpacePan } from "./canvasViewport";
+import { SPACE_PAN_CLASS, useSpacePan } from "../hooks/canvasViewport";
 import { CanvasLegend } from "../components/CanvasLegend";
 import { BUTTERFLY_LEGEND_ITEMS } from "../components/legendItems";
 import {

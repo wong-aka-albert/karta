@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { formatExactCount, NodeMetricChips } from "./NodeMetricChips";
+import { NodeMetricChips } from "./NodeMetricChips";
+import { formatExactCount } from "../shared/ui";
 
 describe("NodeMetricChips 共享度量", () => {
   it("文件/代码行用极简线稿图标 + 紧凑数字，tabular 等宽", () => {

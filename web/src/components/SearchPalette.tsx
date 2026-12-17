@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DataClient, SymbolHit } from "../api/types";
-import { kindIcon, shortPath } from "./ui";
+import { kindIcon, shortPath } from "../shared/ui";
 
 interface Props {
   open: boolean;

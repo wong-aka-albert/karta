@@ -18,7 +18,7 @@
 import type { ElkNode } from "elkjs/lib/elk-api";
 import type { ContractEdge, ContractPartyNode, ContractsView } from "../api/types";
 import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
-import { contractContainerKey, contractPartyKey } from "../views/contractsShared";
+import { contractContainerKey, contractPartyKey } from "../shared/contractsShared";
 
 export const CONTRACTS_LAYOUT_OPTIONS: Record<string, string> = {
   ...BUSINESS_LAYOUT_OPTIONS,

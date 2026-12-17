@@ -17,7 +17,7 @@
 import type { ElkNode } from "elkjs/lib/elk-api";
 import type { EventEdge, EventPartyNode, EventsView } from "../api/types";
 import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
-import { eventContainerKey, eventPartyKey } from "../views/eventsShared";
+import { eventContainerKey, eventPartyKey } from "../shared/eventsShared";
 
 export const EVENTS_LAYOUT_OPTIONS: Record<string, string> = {
   ...BUSINESS_LAYOUT_OPTIONS,

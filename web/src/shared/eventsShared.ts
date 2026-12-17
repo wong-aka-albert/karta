@@ -23,8 +23,8 @@ import type {
   EventsView,
   PathEdge,
 } from "../api/types";
-import type { InspectorNode } from "../components/ui";
-import { shortPath } from "../components/ui";
+import type { InspectorNode } from "./ui";
+import { shortPath } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 
 /** 参与方节点 ID 命名空间前缀。 */

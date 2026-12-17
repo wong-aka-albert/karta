@@ -1,6 +1,6 @@
 import type { ArchNode } from "../api/types";
 import { ViewContextPath } from "../components/ViewShell";
-import { SOFT_NODE_BUDGET } from "./expansion";
+import { SOFT_NODE_BUDGET } from "../shared/expansion";
 
 /** 待确认的柔性护栏展开请求：画布内横幅据此渲染，不弹任何原生对话框。 */
 export interface PendingExpansion {

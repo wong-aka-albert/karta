@@ -28,7 +28,7 @@ import { useElkLayout } from "../layout/useElkLayout";
 import { IconButton } from "../components/Button";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 import { FlowCanvasControlIsland } from "../components/ViewShell";
-import { shortPath } from "../components/ui";
+import { shortPath } from "../shared/ui";
 
 interface Props {
   title: string;

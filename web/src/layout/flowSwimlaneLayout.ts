@@ -21,19 +21,13 @@
  */
 
 import type { ElkNode } from "elkjs/lib/elk-api";
-import type { BusinessFlowEdge, BusinessFlowNode, FlowEffect, FlowLane } from "../api/types";
+import type { BusinessFlowEdge, BusinessFlowNode, FlowLane } from "../api/types";
+import { isIrreversibleEffect } from "../shared/flowSemantics";
 import { ORTHOGONAL_ROUTING_OPTIONS, routeLabelPosition } from "./routes";
 import type { LayoutEdgeRoute, LayoutPoint, LayoutPosition } from "./types";
 
 /** 四条固定水平泳道，自上而下；顺序即 Y 带顺序。 */
 export const SWIMLANES: readonly FlowLane[] = ["client", "middleware", "domain", "data_cache"];
-
-export const SWIMLANE_LABELS: Record<FlowLane, string> = {
-  client: "Client / 前端",
-  middleware: "Middleware / 管道",
-  domain: "Domain / Handler",
-  data_cache: "Data & Cache / 外部",
-};
 
 /** 泳道带之间的最小净空（Y 方向）：几何门禁要求严格分离，这里留出可读留白。 */
 export const SWIMLANE_LANE_GAP = 72;
@@ -74,25 +68,6 @@ export function laneIndex(lane: FlowLane): number {
 /** 早退胶囊（4xx/5xx 终态）用更小的盒子，紧贴触发它的菱形。 */
 export function isEarlyExitNode(node: Pick<BusinessFlowNode, "http_status">): boolean {
   return node.http_status !== null && node.http_status >= 400;
-}
-
-/**
- * 「回滚路径上仍已提交」的一致性风险口径（与 `flowShared.irreversibleEffects` 同一份规则）。
- *
- * 放在 layout 里是因为卡片高度要按「有没有风险行」算；`flowShared` 反向复用本函数，
- * 避免同一规则出现第二份实现（layout 不 import 任何 view 代码，也不会成环）。
- */
-export function isIrreversibleEffect(
-  effect: Pick<FlowEffect, "kind" | "status" | "modality" | "tx_escaped" | "transactional_outbox" | "consistency_risk">,
-): boolean {
-  return effect.consistency_risk !== null
-    || (effect.tx_escaped && effect.kind === "db_write")
-    || (
-      effect.status === "committed"
-      && effect.modality === "must"
-      && effect.kind === "event_emit"
-      && effect.transactional_outbox === false
-    );
 }
 
 /** 卡片里除 head/label 之外还有几行（谓词 / 副作用 / 风险），决定卡片高度。 */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DsmCell, DsmItem } from "../api/types";
-import { dsmParams } from "../api/params";
+import { dsmParams } from "../state/params";
 import { defaultRecipe } from "../state/recipe";
 import { dsmCellEndpoints, mirrorDsmCells } from "./dsmCanvas";
 import {
@@ -17,7 +17,7 @@ import {
   withDsmLimit,
   withDsmScope,
   withDsmSequencing,
-} from "./dsmDrill";
+} from "../shared/dsmDrill";
 
 describe("DSM 工具栏：全量默认值与四档粒度", () => {
   it("默认就是「全部（不截断）」，请求里如实发出 limit=0", () => {

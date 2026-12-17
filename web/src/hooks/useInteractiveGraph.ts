@@ -5,7 +5,6 @@ import {
   type Node,
   type OnNodesChange,
 } from "@xyflow/react";
-import type { RoutedEdgeData } from "../components/ElkOrthogonalEdge";
 
 export interface FocusRequest {
   selectedNodeId: string | null;
@@ -69,7 +68,7 @@ export function layoutSignature(nodes: ReadonlyArray<Node>): string {
     .join("|");
 }
 
-export function decorateGraph<N extends Node, E extends Edge<RoutedEdgeData>>(
+export function decorateGraph<N extends Node, E extends Edge>(
   inputNodes: N[],
   inputEdges: E[],
   focus: ResolvedFocus,
@@ -265,7 +264,7 @@ export function draggedWithDescendants(nodes: Node[], id: string): Set<string> {
   return result;
 }
 
-export function useInteractiveGraph<N extends Node, E extends Edge<RoutedEdgeData>>(
+export function useInteractiveGraph<N extends Node, E extends Edge>(
   baseNodes: N[],
   baseEdges: E[],
   overlay?: OverlaySpotlight | null,

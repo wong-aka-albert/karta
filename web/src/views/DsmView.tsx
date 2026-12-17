@@ -24,7 +24,7 @@ import type {
   DsmItem,
   ImpactOverlay,
 } from "../api/types";
-import { dsmParams } from "../api/params";
+import { dsmParams } from "../state/params";
 import { useData } from "../hooks/useData";
 import type { ViewRecipe } from "../state/recipe";
 import { auditFlag, impactDepth } from "./overlayStyle";
@@ -55,7 +55,7 @@ import {
   drillRecipe,
   scopeTrail,
   withDsmScope,
-} from "./dsmDrill";
+} from "../shared/dsmDrill";
 import { DsmLocalGraph } from "./DsmLocalGraph";
 import {
   CanvasControlIsland,

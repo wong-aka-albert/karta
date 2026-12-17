@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DomainModelView, FlowEffect, SequenceEvent } from "../api/types";
 import { sampleBusinessFlowView, sampleOrderFlowView } from "../api/flowFixture";
-import { DOMAIN_NODE_BUDGET, domainActiveNodeCount, domainBudgetAssessment } from "./DomainView";
+import { DOMAIN_NODE_BUDGET, domainActiveNodeCount, domainBudgetAssessment } from "./budgetShared";
 import { HARD_NODE_BUDGET } from "./expansion";
 import {
   ENTRY_KIND_ORDER,
