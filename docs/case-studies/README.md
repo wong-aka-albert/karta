@@ -11,6 +11,7 @@
 | 02 | [`karta-mcp` 不必要地直接依赖 `karta-artifacts`](02-mcp-artifacts-coupling.md) | 在 **「隐藏测试」** 视图中结合项目业务边界人工判断 | 职责越界 / 组装层依赖泄漏 | `c3b807b` | 已修复（`8b42e6b`，见 §6） |
 | 03 | [`web/src` 五大目录循环依赖（分层倒挂与 `api ↔ state` 互绕）](03-web-src-layered-cycle.md) | 在 **「分层架构」** 中展开 `web / src`，直接看到目录红框 **「循环」** 与红色虚线跨目录边 | 前端分层倒挂 / 强连通分量（SCC） | `1782172` | 已修复（`4882897`，见 §6） |
 | 04 | [底层模块内联单测反向调用门面引发测试回环（`karta-python` / `karta-artifacts`）](04-inline-test-reverse-cycle.md) | 关闭 **「隐藏测试」** 后展开 `karta-python` 与 `karta-artifacts/src` 对比发现 | 内联测试越位 / 跨模块测试放错位置 | `51c0c35` | 已修复（`ba68494`，见 §6） |
+| 05 | [`karta-viz-server` 生产代码三角真环（`lib.rs ↔ api.rs ↔ server.rs`）](05-viz-server-production-cycle.md) | 开启 **「隐藏测试」** 后展开 `karta-viz-server` 直接看到三个生产文件全部标红 `循环` | 根门面持有核心结构体 + `impl` 拆子模块互引 | `51c0c35` | 已修复（`7c0adc7`，见 §6） |
 
 ## 修复进展
 
@@ -19,6 +20,7 @@
 - 上述 01/02 的修复由提交 `8b42e6b` 落地；已通过 `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`karta arch check`、`karta verify --min-precision 0.99` 与设计文档围栏检查，GitHub Actions CI（run `49827460121`）已全绿。
 - **案例 03（已修复，提交 `4882897`）**：把 `views/` 中的非视图共享模块（六个 `*Shared`、预算/交互纯函数与 UI 纯展示模块）下沉到新叶层 `web/src/shared/`，画布交互工具归位到 `hooks/` 与 `components/`，TOML 解析器迁入 `api/`、查询参数构造迁入 `state/`、视图快捷动作迁入 `views/`；新增共享语义叶 `shared/flowSemantics.ts` 与静态分层守卫 `architectureLayering.test.ts`。修复后 `web/src` 顶层目录依赖图 **0 环**，拓扑层逐层拉开为 `L2 views → L3 components → L4 hooks/layout → L5 shared → L6 state → L7 api`（`hooks` 为纯交互叶，被 `views`/`components` 引用），隐藏/显示测试与含仅类型依赖口径下全部 SCC 独立（`web/src` 子图 11 节点 · 13–18 边）；`pnpm typecheck` / `pnpm test`（83 文件 · 666 passed · 2 skipped）/ `pnpm build` 与 `karta arch check` 全绿。
 - **案例 04（已修复，提交 `ba68494`）**：将 `karta-python` 的 `cfg.rs` 中反向调用 `PythonExtractor` 的测试迁至 crate 级 `tests.rs`；将 `karta-artifacts` 的 `route_trie.rs` 内联端到端测试迁至集成测试 `tests/route_trie_regression.rs`，并把 `pipeline/tests.rs` 中调用 `ContractExtractor` 的跨层测试收回根 `tests.rs`。修复后 `hide_tests=false`（含测试）下两个 crate 的 `src` 顶层投影均为 **0 环**，与隐藏测试口径一致；`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`karta arch check` 与 `karta verify --min-precision 0.99` 均通过。
+- **案例 05（已修复，提交 `7c0adc7`）**：将 `Bridge`、`BridgeError`、`VizSnapshot`、`CachedArchSpec`、seqlock 热重载、源码安全读取与 `ApiResponse` 从 `lib.rs`/`api.rs` 下沉到新叶模块 `bridge.rs`；`lib.rs` 瘦身为只做 `mod` 声明与 `pub use` 的门面，`Bridge::serve`/`spawn` 移入 `server.rs`。修复后 `karta-viz-server/src` 在隐藏/显示测试及含仅类型依赖口径下均为 **0 环**（4 节点 · 5 边），依赖方向为 `lib.rs → server.rs / api.rs / bridge.rs`、`api.rs → bridge.rs`、`server.rs → bridge.rs`；`cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`karta arch check` 与 `karta verify --min-precision 0.99` 均通过。
 
 ## 三类典型发现模式
 
