@@ -1467,6 +1467,109 @@ fn single_root_repository_is_not_isolated() {
     assert!(!ids.contains(&"file:src/api/routes.rs"), "目录未展开");
 }
 
+/// 只有一个源文件、依赖全在文件内部符号之间的容器同样不是孤岛。
+///
+/// 同文件符号调用不会产生文件对（`src_file == dst_file` 被丢弃），旧口径据此判成
+/// 「零连边」，整根 `src/` 分组落入 `isolated_groups`，画布一片空白。
+#[test]
+fn single_file_container_with_intra_file_calls_is_not_isolated() {
+    let mut graph = Graph::new();
+    add_file(&mut graph, "src/lib.rs", 20);
+    let parse = add_symbol(&mut graph, "src/lib.rs", "parse", NodeKind::Function, 2);
+    let helper = add_symbol(&mut graph, "src/lib.rs", "helper", NodeKind::Function, 8);
+    add_edge(
+        &mut graph,
+        &parse,
+        &helper,
+        Relation::Calls,
+        "src/lib.rs",
+        3,
+    );
+
+    let view = architecture_view(&graph, &ArchOptions::default());
+    assert!(
+        view.isolated_groups.is_empty(),
+        "只和自己内部有依赖的容器不应被收纳: {:?}",
+        view.isolated_groups
+    );
+    let group = view
+        .nodes
+        .iter()
+        .find(|node| node.id == "group:src")
+        .expect("单文件根分组必须可见");
+    assert_eq!(group.file_count, 1);
+
+    let expanded = architecture_view(
+        &graph,
+        &ArchOptions {
+            expanded_containers: vec!["src".into()],
+            ..ArchOptions::default()
+        },
+    );
+    let ids: Vec<&str> = expanded.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert!(ids.contains(&"file:src/lib.rs"), "{ids:?}");
+}
+
+/// 作用域里的子目录只有一个源文件时，跨作用域边会被 scope 滤掉、同文件符号调用又不成对，
+/// 但该目录并非死代码：仍须留在主画布，而不是只剩作用域直属的 `Cargo.toml`。
+#[test]
+fn scoped_single_file_subdirectory_stays_visible() {
+    let mut graph = Graph::new();
+    add_file(&mut graph, "crates/thin/Cargo.toml", 1);
+    add_file(&mut graph, "crates/thin/src/lib.rs", 20);
+    add_file(&mut graph, "crates/user/src/lib.rs", 10);
+    let parse = add_symbol(
+        &mut graph,
+        "crates/thin/src/lib.rs",
+        "parse",
+        NodeKind::Function,
+        2,
+    );
+    let entry = add_symbol(
+        &mut graph,
+        "crates/user/src/lib.rs",
+        "entry",
+        NodeKind::Function,
+        2,
+    );
+    // thin 的唯一源文件只被作用域外的 user 调用，自身没有任何文件内/文件间连边。
+    add_edge(
+        &mut graph,
+        &entry,
+        &parse,
+        Relation::Calls,
+        "crates/user/src/lib.rs",
+        3,
+    );
+
+    let options = |expanded: Vec<String>| ArchOptions {
+        scope: Some("crates/thin".into()),
+        expanded_containers: expanded,
+        ..ArchOptions::default()
+    };
+    let view = architecture_view(&graph, &options(Vec::new()));
+    assert!(
+        view.isolated_groups.is_empty(),
+        "子目录不应被收进 isolated_groups: {:?}",
+        view.isolated_groups
+    );
+    let ids: Vec<&str> = view.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert!(ids.contains(&"file:crates/thin/Cargo.toml"), "{ids:?}");
+    let group = view
+        .nodes
+        .iter()
+        .find(|node| node.id == "group:crates/thin/src")
+        .unwrap_or_else(|| panic!("作用域内的 src 子目录必须可见: {ids:?}"));
+    assert_eq!(group.label, "src");
+    assert_eq!(group.file_count, 1);
+    assert_eq!(group.scope_path, "crates/thin/src");
+    assert!(view.edges.is_empty(), "作用域内没有跨容器边");
+
+    let expanded = architecture_view(&graph, &options(vec!["crates/thin/src".into()]));
+    let ids: Vec<&str> = expanded.nodes.iter().map(|node| node.id.as_str()).collect();
+    assert!(ids.contains(&"file:crates/thin/src/lib.rs"), "{ids:?}");
+}
+
 #[test]
 fn arch_keeps_cycle_flag_on_expanded_groups_and_omits_orphan_expanded_echo() {
     let (graph, _, _) = fixture();

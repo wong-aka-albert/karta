@@ -423,11 +423,15 @@ pub fn architecture_view_with_spec(
     let scope = normalize_scope(options.scope.as_deref());
     let scope_ref = scope.as_deref();
     let (logical_files, logical_labels) = logical_domains(graph, spec, options);
-    let links: Vec<DependencyLink> = dependency_links(graph, &options.filters)
-        .into_iter()
+    let scan = dependency_scan(graph, &options.filters);
+    let all_links = scan.links;
+    let internal_files = scan.internal_files;
+    let links: Vec<DependencyLink> = all_links
+        .iter()
         .filter(|link| {
             file_in_scope(&link.src_file, scope_ref) && file_in_scope(&link.dst_file, scope_ref)
         })
+        .cloned()
         .collect();
     let symbol_counts = symbol_counts(graph, &options.filters);
 
@@ -507,6 +511,22 @@ pub fn architecture_view_with_spec(
             internal.insert(src_root);
         } else {
             root_adjacency.entry(src_root).or_default().insert(dst_root);
+        }
+    }
+    // 「孤立」按完整依赖图判定，而不是只看作用域内剩下的边：作用域投影会滤掉跨作用域的
+    // 边，但子目录里的代码只要在整图里参与过依赖（哪怕指向作用域外），就不是死目录。
+    for link in &all_links {
+        for file in [&link.src_file, &link.dst_file] {
+            if let Some(placement) = placements.get(file) {
+                internal.insert(root_endpoint(file, placement));
+            }
+        }
+    }
+    // 同文件内部的符号依赖（如只含一个源文件的子目录里 `a()` 调 `b()`）不产生文件对，
+    // 但同样算「和自己内部有依赖」；漏掉它，单文件子目录会整块被收进 isolated_groups。
+    for file in &internal_files {
+        if let Some(placement) = placements.get(file) {
+            internal.insert(root_endpoint(file, placement));
         }
     }
     let root_topology = Topology::build(&root_adjacency);
@@ -1431,8 +1451,23 @@ pub(crate) fn symbol_counts(graph: &Graph, filters: &FilterOptions) -> OrderedMa
     counts
 }
 
+/// 一次依赖扫描的结果。
+struct DependencyScan {
+    /// 跨文件依赖对（`src_file != dst_file`）。
+    links: Vec<DependencyLink>,
+    /// 存在文件内依赖（`src_file == dst_file`）的文件。
+    ///
+    /// 这些自环不进入 `links`（文件对视图里没有意义），但架构视图判断一个容器是否
+    /// 「只和自己内部有依赖」时必须算上，否则只含一个源文件的子目录会被误判成孤岛。
+    internal_files: OrderedSet<String>,
+}
+
 /// 展开 `dir:<path>` 包节点为目录内文件，其它符号映射到其定义文件。
 pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<DependencyLink> {
+    dependency_scan(graph, filters).links
+}
+
+fn dependency_scan(graph: &Graph, filters: &FilterOptions) -> DependencyScan {
     let files: OrderedMap<String, &Node> = graph
         .nodes()
         .filter(|node| node.kind == NodeKind::File && filters.allows_node(node))
@@ -1455,6 +1490,7 @@ pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<De
     }
 
     let mut links = Vec::new();
+    let mut internal_files: OrderedSet<String> = OrderedSet::new();
     for (edge_index, edge) in graph
         .edges()
         .iter()
@@ -1473,6 +1509,7 @@ pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<De
         for src_file in &sources {
             for dst_file in &targets {
                 if src_file == dst_file {
+                    internal_files.insert(src_file.clone());
                     continue;
                 }
                 links.push(DependencyLink {
@@ -1490,7 +1527,10 @@ pub(crate) fn dependency_links(graph: &Graph, filters: &FilterOptions) -> Vec<De
             .then_with(|| left.dst_file.cmp(&right.dst_file))
             .then_with(|| compare_evidence(&left.evidence, &right.evidence))
     });
-    links
+    DependencyScan {
+        links,
+        internal_files,
+    }
 }
 
 fn owner_files(
