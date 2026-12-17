@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
-use crate::store::{display_path, now_ms};
+use crate::io_util::{display_path, now_ms};
 
 /// 解析器语义版本；抽取规则变化时递增。
 pub const EXTRACTOR_VERSION: u32 = 13;
@@ -249,7 +249,7 @@ impl IndexManifest {
     /// 原子写盘。
     #[cfg(feature = "fs")]
     pub fn save_atomic(&self, path: &Path) -> crate::Result<()> {
-        crate::store::write_json_atomic(path, self)
+        crate::io_util::write_json_atomic(path, self)
     }
 
     /// 文件数。

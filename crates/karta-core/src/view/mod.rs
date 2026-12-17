@@ -1,12 +1,15 @@
 //! 纯计算视图投影:架构、蝴蝶流、DSM、Treemap 与诊断叠加层。
 //!
-//! 本文件包含共享的 [`FilterOptions`]、[`ViewRecipe`]、[`group_of`] 与模块重导出;
-//! 路径视图直接复用 [`crate::query::trace_paths`]。所有输出 Vec 都显式稳定排序,
-//! 不让 `HashMap`/`HashSet` 的迭代顺序泄露到 JSON。
+//! 本文件重导出底层共享的 [`FilterOptions`]、[`group_of`]、[`FlowOptions`] 与
+//! [`ViewRecipe`]，路径视图直接复用 [`crate::query::trace_paths`]。所有输出 Vec 都
+//! 显式稳定排序,不让 `HashMap`/`HashSet` 的迭代顺序泄露到 JSON。
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{Confidence, Edge, EdgeScope, Graph, Node, Provenance, Relation};
+pub use crate::filter::FilterOptions;
+use crate::graph::{Graph, Node};
+pub use crate::hierarchy::group_of;
+pub(crate) use crate::hierarchy::label_of_group;
 
 mod alignment;
 mod arch;
@@ -25,13 +28,16 @@ pub mod domain_engine;
 mod dsm;
 mod events;
 pub mod file_graph;
-mod flow;
 pub mod outcome;
 mod overlay;
 mod reflexion;
 mod topology;
 mod treemap;
 
+pub use crate::flow::{
+    EntryCandidate, EntryFlowView, FlowEdgeKind, FlowLane, FlowLaneGranularity, FlowNode,
+    FlowOptions, FlowStep, discover_entry_points, entry_flow_view,
+};
 pub use alignment::{
     AlignmentRibbon, DomainAlignmentNode, DomainAlignmentNodeKind, DomainAlignmentView,
     domain_alignment_view,
@@ -101,10 +107,6 @@ pub use events::{
     MAX_EVENT_LIMIT, MIN_EVENT_LIMIT, events_view,
 };
 pub use file_graph::{EdgeId, FileEdgeBucket, FileGraph, FileId};
-pub use flow::{
-    EntryCandidate, EntryFlowView, FlowEdgeKind, FlowLane, FlowLaneGranularity, FlowNode,
-    FlowOptions, FlowStep, discover_entry_points, entry_flow_view,
-};
 pub use outcome::{
     EarlyExitAnchor, OutcomeProjection, OutcomeRow, SideEffectSlice, outcome_projection,
     simplify_dnf,
@@ -125,74 +127,6 @@ pub use treemap::{
     TreemapMode, TreemapNode, TreemapNodeKind, TreemapOptions, TreemapView, treemap_view,
     treemap_view_with_domains, treemap_view_with_spec,
 };
-
-/// 视图共用的降噪与边过滤器。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FilterOptions {
-    /// 隐藏由路径启发式识别出的测试文件与符号。
-    pub hide_tests: bool,
-    /// 只保留 AST 直接抽取的边，丢弃 `INFERRED`。
-    pub extracted_only: bool,
-    /// 允许的依赖关系；空数组表示全部非归属关系。
-    pub relations: Vec<Relation>,
-    /// 是否纳入只在类型检查期存在的边。
-    pub include_type_only: bool,
-    /// 是否纳入构建脚本与开发依赖。
-    pub include_build_dev: bool,
-    /// 可选的最低来源精度；`None` 保留全部精度用于审计。
-    pub min_provenance: Option<Provenance>,
-}
-
-impl Default for FilterOptions {
-    fn default() -> Self {
-        Self {
-            hide_tests: true,
-            extracted_only: false,
-            include_type_only: false,
-            include_build_dev: false,
-            min_provenance: None,
-            relations: vec![
-                Relation::Calls,
-                Relation::References,
-                Relation::HasField,
-                Relation::Imports,
-                Relation::ManifestDep,
-                Relation::Implements,
-                Relation::Inherits,
-                Relation::Uses,
-                // 跨边界关系默认参与视图:契约图与表读写图都靠这几条边聚合，
-                // 少了它们架构视图无法经由端点/表把文件连通。
-                Relation::CallsEndpoint,
-                Relation::HandledBy,
-                Relation::ReadsTable,
-                Relation::WritesTable,
-                Relation::ForeignKey,
-                // 异步事件:生产者 → 事件通道 → 消费者,缺任一条链路就断。
-                Relation::PublishesEvent,
-                Relation::SubscribesEvent,
-            ],
-        }
-    }
-}
-
-impl FilterOptions {
-    pub(crate) fn allows_node(&self, node: &Node) -> bool {
-        !self.hide_tests || !node.is_test_heuristic()
-    }
-
-    pub(crate) fn allows_edge(&self, edge: &Edge) -> bool {
-        !matches!(edge.relation, Relation::Contains | Relation::Defines)
-            && (!self.hide_tests || edge.scope != EdgeScope::Test)
-            && (edge.scope != EdgeScope::TypeOnly || self.include_type_only)
-            && (edge.scope != EdgeScope::BuildDev || self.include_build_dev)
-            && self
-                .min_provenance
-                .is_none_or(|minimum| edge.provenance.cap_score() >= minimum.cap_score())
-            && (!self.extracted_only || edge.confidence == Confidence::Extracted)
-            && (self.relations.is_empty() || self.relations.contains(&edge.relation))
-    }
-}
 
 /// 可序列化的视图类型；配方只保存语义状态，不保存屏幕坐标。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -440,22 +374,6 @@ impl ViewRecipe {
     }
 }
 
-/// 文件所属的稳定顶层分组。
-pub fn group_of(file: &str) -> String {
-    let normalized = file.replace('\\', "/");
-    let path = normalized
-        .strip_prefix("file:")
-        .or_else(|| normalized.strip_prefix("dir:"))
-        .unwrap_or(normalized.as_str());
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    match parts.as_slice() {
-        ["crates", name, ..] => format!("crates/{name}"),
-        ["plugins", name, ..] => format!("plugins/{name}"),
-        [first, _, ..] => (*first).to_string(),
-        _ => "(root)".to_string(),
-    }
-}
-
 pub(crate) fn canonical_graph(graph: &Graph) -> Graph {
     let mut nodes: Vec<Node> = graph.nodes().cloned().collect();
     nodes.sort_by(|left, right| left.id.cmp(&right.id));
@@ -477,18 +395,10 @@ pub(crate) fn canonical_graph(graph: &Graph) -> Graph {
     canonical
 }
 
-pub(crate) fn label_of_group(group: &str) -> String {
-    group
-        .rsplit('/')
-        .next()
-        .filter(|label| !label.is_empty())
-        .unwrap_or(group)
-        .to_string()
-}
-
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+    use crate::graph::{Confidence, Edge, EdgeScope, Provenance, Relation};
 
     fn scoped_edge(scope: EdgeScope, provenance: Provenance) -> Edge {
         Edge {

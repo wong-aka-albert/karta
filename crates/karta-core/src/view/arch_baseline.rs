@@ -183,7 +183,7 @@ pub fn load_arch_baseline(path: &Path) -> Result<ArchBaseline> {
 /// 原子写基线:先写同目录 `.tmp` 再 `rename`,绝不留下半截 JSON。
 #[cfg(feature = "fs")]
 pub fn save_arch_baseline_atomic(path: &Path, baseline: &ArchBaseline) -> Result<()> {
-    crate::store::write_json_atomic(path, baseline)
+    crate::io_util::write_json_atomic(path, baseline)
 }
 
 #[cfg(test)]

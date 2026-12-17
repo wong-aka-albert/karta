@@ -1,13 +1,17 @@
-//! 业务入口执行流：确定性入口发现与有界有序调用切片。
+//! 共享执行流遍历引擎：确定性入口发现与有界有序调用切片。
+//!
+//! 本模块只依赖图模型、过滤器与物理分组口径，位于 `icfg` 与视图投影之下：
+//! ICFG 摘要降级与 `view/business_flow` 都单向消费这里的确定性调用切片，
+//! 不反向依赖任何视图或落盘模块。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::ordered::{OrderedMap, OrderedSet};
-
 use serde::{Deserialize, Serialize};
 
-use super::{FilterOptions, group_of, label_of_group};
+use crate::filter::FilterOptions;
 use crate::graph::{Confidence, Edge, Graph, Node, NodeId, NodeKind, Relation};
+use crate::hierarchy::{group_of, label_of_group};
+use crate::ordered::{OrderedMap, OrderedSet};
 
 pub use crate::pipeline::EntryKind;
 

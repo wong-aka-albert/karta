@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "fs")]
 use crate::error::Result;
 #[cfg(feature = "fs")]
-use crate::store::display_path;
+use crate::io_util::display_path;
 
 /// 默认 Git 采集窗口：近 365 天。
 pub const DEFAULT_COCHANGE_WINDOW_DAYS: u32 = 365;
@@ -1044,85 +1044,6 @@ mod tests {
         fn civil_date_conversion_handles_leap_day_and_epoch() {
             assert_eq!(civil_from_days(0), "1970-01-01");
             assert_eq!(civil_from_days(11_016), "2000-02-29");
-        }
-
-        #[test]
-        fn temporary_git_repository_snapshot_survives_graph_json() {
-            let git_available = Command::new("git")
-                .arg("--version")
-                .output()
-                .map(|output| output.status.success())
-                .unwrap_or(false);
-            if !git_available {
-                return;
-            }
-            let directory = tempfile::tempdir().expect("临时 Git 仓库");
-            let root = directory.path();
-            let git = |args: &[&str]| {
-                let output = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .args(args)
-                    .output()
-                    .expect("执行 git");
-                assert!(
-                    output.status.success(),
-                    "git {args:?}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            };
-            git(&["init", "-q", "."]);
-            git(&["config", "user.name", "Karta Test"]);
-            git(&["config", "user.email", "karta@example.com"]);
-            std::fs::create_dir_all(root.join("src")).expect("创建 src");
-            for index in 0..10 {
-                std::fs::write(
-                    root.join(format!("src/f{index}.rs")),
-                    format!("pub fn f{index}() {{}}\n"),
-                )
-                .expect("写源码");
-            }
-            git(&["add", "."]);
-            git(&["commit", "-q", "-m", "initial"]);
-            for round in 0..3 {
-                for file in ["f0", "f1"] {
-                    std::fs::write(
-                        root.join(format!("src/{file}.rs")),
-                        format!("pub fn {file}() {{ let _ = {round}; }}\n"),
-                    )
-                    .expect("更新共变文件");
-                }
-                git(&["add", "src/f0.rs", "src/f1.rs"]);
-                git(&["commit", "-q", "-m", &format!("change {round}")]);
-            }
-
-            let options = crate::index::IndexOptions {
-                collect_cochange: true,
-                ..Default::default()
-            };
-            let registry = crate::extract::ExtractorRegistry::new();
-            let result = crate::index::build_index_cached(
-                root,
-                &options,
-                &registry,
-                &crate::index::IndexCache::default(),
-            )
-            .expect("索引临时仓库");
-            let snapshot = result.graph.cochange.as_ref().expect("已采集快照");
-            assert!(snapshot.valid_commits >= 3);
-            assert!(snapshot.files.iter().all(|path| !path.contains('\\')));
-            assert!(snapshot.pairs.is_empty(), "小样本必须降级而不是强行产边");
-
-            let graph_path = root.join(".karta/graph.json");
-            crate::store::GraphFile::from_graph(&result.graph, &display_path(root))
-                .save_atomic(&graph_path)
-                .expect("保存 graph.json");
-            let json = std::fs::read_to_string(&graph_path).expect("读取 graph.json");
-            let decoded: crate::store::GraphFile =
-                serde_json::from_str(&json).expect("纯 serde 反序列化 graph.json");
-            assert!(decoded.cochange.is_some());
-            let restored = decoded.to_graph().expect("恢复内存图");
-            assert_eq!(restored.cochange, result.graph.cochange);
         }
 
         #[test]

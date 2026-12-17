@@ -15,9 +15,9 @@ use crate::cfg::{
 };
 use crate::effects::{EffectModality, SummarizedEffect};
 use crate::extract::SourceFile;
+use crate::flow::{FlowEdgeKind, FlowOptions, entry_flow_view};
 use crate::graph::{Graph, Node, NodeKind, Relation};
 use crate::pipeline::{DiBinding, EffectKind, FlowFileFacts, RawEffect, TxPropagation};
-use crate::view::{FlowOptions, entry_flow_view};
 
 /// 源码供应接口；Native 在宿主实现，WASM 不实现磁盘读取。
 pub trait SourceReader: Send + Sync {
@@ -538,17 +538,16 @@ pub fn build_summary_icfg(graph: &Graph, entry: &str, options: &FlowOptions) -> 
         });
     }
     for step in legacy.steps {
-        let converges_to =
-            (step.edge_kind == crate::view::FlowEdgeKind::Revisit).then(|| step.dst.clone());
+        let converges_to = (step.edge_kind == FlowEdgeKind::Revisit).then(|| step.dst.clone());
         icfg.edges.push(IcfgEdge {
             src: step.src,
             dst: step.dst,
             kind: match step.edge_kind {
-                crate::view::FlowEdgeKind::BackEdge => IcfgEdgeKind::BackEdge,
+                FlowEdgeKind::BackEdge => IcfgEdgeKind::BackEdge,
                 _ => IcfgEdgeKind::Call,
             },
             label: None,
-            is_back_edge: step.edge_kind == crate::view::FlowEdgeKind::BackEdge,
+            is_back_edge: step.edge_kind == FlowEdgeKind::BackEdge,
             converges_to,
         });
     }

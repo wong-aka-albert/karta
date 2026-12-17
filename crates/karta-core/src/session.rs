@@ -71,6 +71,7 @@ use crate::index::{
     IndexStats, LanguageCoverage, LinkSummary, ManifestProvider, ScanOutcome, content_hash,
     read_source_consistent, scan_files,
 };
+use crate::io_util::{display_path, now_ms};
 use crate::link::{
     FileLinkReport, LinkStats, Linker, canonical_reference_kind, link_with, link_with_prelinked,
     prelink_event_channels,
@@ -78,7 +79,7 @@ use crate::link::{
 use crate::manifest::FileStamp;
 use crate::mount::MountTable;
 use crate::pipeline::FlowFileFacts;
-use crate::store::{GraphFile, now_ms};
+use crate::store::GraphFile;
 
 /// 脏文件占比上限(百分比):Phase 2 只在"脏文件 < 5%"时启用。
 const LOCAL_RELINK_MAX_PERCENT: usize = 5;
@@ -535,7 +536,7 @@ impl IncrementalSession {
                 message: "工作区根不是目录".into(),
             });
         }
-        let root_display = crate::store::display_path(&root);
+        let root_display = display_path(&root);
         let mut extractor_names: Vec<String> = extractors
             .languages()
             .iter()

@@ -48,8 +48,9 @@ use crate::extract::{
 };
 use crate::graph::{Confidence, Edge, Graph, Node, NodeKind, Provenance, Relation};
 use crate::hierarchy::{HierarchyModel, ManifestModel};
+use crate::io_util::{display_path, is_transient_io, now_ms};
 use crate::link::link_into_detailed;
-use crate::store::{GraphFile, SCHEMA_VERSION, display_path, is_transient_io, now_ms};
+use crate::store::{GraphFile, SCHEMA_VERSION};
 
 pub use crate::manifest::{
     EXTRACTOR_VERSION, FileStamp, IndexManifest, IndexState, IndexStats, IndexStatus,

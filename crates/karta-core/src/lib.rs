@@ -22,11 +22,14 @@ pub mod effects;
 pub mod error;
 pub mod export;
 pub mod extract;
+mod filter;
+mod flow;
 pub mod graph;
 pub mod hierarchy;
 pub mod icfg;
 #[cfg(feature = "fs")]
 pub mod index;
+mod io_util;
 pub mod link;
 pub mod manifest;
 pub mod mount;

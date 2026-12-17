@@ -1,15 +1,44 @@
 //! 单仓物理层级、清单描述与欧拉序包含索引。
 //!
 //! 本文件包含 [`PhysicalUnit`] 纯数据树、[`ManifestModel`] 静态清单交换模型、
-//! [`HierarchyModel`] 的确定性回退/装配，以及 [`ContainmentIndex`] 的 O(1) 祖先查询。
-//! 所有类型均不依赖文件系统，可直接在 WASM 中序列化与查询。
+//! [`HierarchyModel`] 的确定性回退/装配、[`ContainmentIndex`] 的 O(1) 祖先查询，
+//! 以及物理路径分组口径 [`group_of`]。所有类型均不依赖文件系统或视图投影，可直接在
+//! WASM 中序列化与查询。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{EdgeScope, Graph, NodeKind};
-use crate::view::group_of;
+
+/// 文件所属的稳定顶层分组。
+///
+/// 物理层级装配与所有视图投影共用这一口径：`crates/<包>`、`plugins/<插件>` 归为
+/// 对应包/插件，其余路径取第一段目录，空路径或纯文件名归入 `(root)`。
+pub fn group_of(file: &str) -> String {
+    let normalized = file.replace('\\', "/");
+    let path = normalized
+        .strip_prefix("file:")
+        .or_else(|| normalized.strip_prefix("dir:"))
+        .unwrap_or(normalized.as_str());
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        ["crates", name, ..] => format!("crates/{name}"),
+        ["plugins", name, ..] => format!("plugins/{name}"),
+        [first, _, ..] => (*first).to_string(),
+        _ => "(root)".to_string(),
+    }
+}
+
+/// 分组 ID 的短展示名（取最后一段非空路径）。
+pub(crate) fn label_of_group(group: &str) -> String {
+    group
+        .rsplit('/')
+        .next()
+        .filter(|label| !label.is_empty())
+        .unwrap_or(group)
+        .to_string()
+}
 
 /// 稳定物理单元 ID。
 pub type UnitId = String;

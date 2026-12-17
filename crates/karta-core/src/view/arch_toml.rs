@@ -543,10 +543,11 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::graph::Relation;
     use crate::view::domain_engine::mdl::{ArchPatchMode, DomainAssignment};
     use crate::view::{
-        AllowedDepSpec, ArchDomainKind, ArchDomainPatch, ArchPatchPlan, Relation,
-        compress_full_assignments, human_patch,
+        AllowedDepSpec, ArchDomainKind, ArchDomainPatch, ArchPatchPlan, compress_full_assignments,
+        human_patch,
     };
 
     const VALID: &str = r#"
