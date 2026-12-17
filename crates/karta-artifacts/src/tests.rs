@@ -1090,3 +1090,51 @@ fn cross_file_named_handler_becomes_a_handled_by_reference_not_a_guess() {
     assert_eq!(references[0].src, "endpoint:http:GET:/api/users");
     assert_eq!(references[0].line, 2);
 }
+
+/// `ContractExtractor::enrich_source` 把管道事实 merge 进返回分片,注册名保持稳定。
+#[test]
+fn contract_extractor_merges_pipeline_facts_and_keeps_routes() {
+    let source = r#"
+package server
+
+import "github.com/gin-gonic/gin"
+
+func Setup() *gin.Engine {
+    r := gin.Default()
+    r.GET("/items", listItems)
+    return r
+}
+
+func listItems(c *gin.Context) {}
+"#;
+    let nodes = vec![
+        function("server.go::Setup", "Setup", "server.go", 6, 10),
+        function("server.go::listItems", "listItems", "server.go", 12, 12),
+    ];
+    let existing = FileFragment {
+        nodes: nodes.clone(),
+        ..FileFragment::default()
+    };
+    let file = SourceFile {
+        path: "server.go",
+        source,
+        language: Language::Go,
+    };
+    let fragment = ContractExtractor::new()
+        .enrich_source(&file, &existing)
+        .expect("enrich_source 不该失败");
+    assert_eq!(ContractExtractor::NAME, "contracts");
+    assert!(
+        fragment
+            .nodes
+            .iter()
+            .any(|node| node.id == "endpoint:http:GET:/items"),
+        "路由节点仍由契约扫描产出"
+    );
+    assert!(!fragment.flow_facts.is_empty(), "管道事实必须并入返回分片");
+    // 同一分片还可能有其它制品提取器(状态副作用)的贡献,这里只比对管道部分。
+    assert_eq!(
+        fragment.flow_facts.middlewares,
+        crate::pipeline::scan(&file, &existing).middlewares
+    );
+}

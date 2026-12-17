@@ -3,9 +3,10 @@
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 //! 迁移自 `karta-langs`(拆分前的通用引擎),断言口径保持不变。
 
-use karta_core::{Extractor, FileFragment, Language, Relation, SourceFile};
+use karta_core::{Extractor, FileFragment, FnCfgTarget, Language, NodeKind, Relation, SourceFile};
 
 use crate::PythonExtractor;
+use crate::cfg::lower;
 use crate::paths::dotted_candidates;
 
 /// 解析一段源码。
@@ -558,4 +559,75 @@ def run(svc: "UserService", other: Annotated[UserService, "meta"]):
         "字符串前向引用与 `Annotated[T, ...]` 都能取出 T: {:?}",
         fragment.edges
     );
+}
+
+/// 端到端协作:先用门面抽取符号区间,再按区间降到 CFG。
+///
+/// 放在 crate 级测试模块,避免底层 `cfg` 的内联单测反向依赖门面 `PythonExtractor`。
+#[test]
+fn extracted_functions_are_lowerable_by_their_symbol_ranges() {
+    let source = r#"
+def audit(fn):
+    def wrapped(*args):
+        return fn(*args)
+    return wrapped
+
+class Repo:
+    def find(self, id):
+        return self.db.get(id)
+
+    @audit
+    def save(self, id):
+        return self.find(id)
+
+@audit
+def create(repo: Repo, id):
+    if id is None:
+        raise ValueError("missing")
+    return repo.find(id)
+
+async def middleware(request, call_next):
+    return await call_next(request)
+
+def outer(items):
+    def inner(item):
+        return item
+    return inner(items[0])
+"#;
+    let file = SourceFile {
+        path: "service.py",
+        source,
+        language: Language::Python,
+    };
+    let fragment = PythonExtractor::new().extract(&file).expect("抽取失败");
+    let targets: Vec<FnCfgTarget> = fragment
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::Function | NodeKind::Method))
+        .map(|node| {
+            FnCfgTarget::new(
+                node.id.clone(),
+                node.label.clone(),
+                node.line,
+                node.end_line,
+            )
+        })
+        .collect();
+    // 嵌套 `def`(wrapped/inner)没有独立符号节点,提取器只给 6 个可降级目标。
+    assert_eq!(targets.len(), 6, "夹具函数数变了:{targets:?}");
+    let cfgs = lower(&file, &targets).expect("降级失败");
+    for (cfg, target) in cfgs.iter().zip(&targets) {
+        assert_eq!(cfg.fn_id, target.fn_id);
+        assert!(
+            cfg.nodes
+                .iter()
+                .all(|node| node.opaque_reason.as_deref() != Some("target_not_found")),
+            "{} 没能按符号行区间选回自己:{:?}",
+            target.fn_id,
+            cfg.nodes
+                .iter()
+                .map(|node| node.label.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
 }
