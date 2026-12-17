@@ -9,14 +9,17 @@
 | --- | --- | --- | --- | --- | --- |
 | 01 | [集成测试依赖链失衡（go/cpp → artifacts → rust/js/python）](01-integration-test-dependency-chain.md) | 对比开关 **「隐藏测试」** 前后的两张分层架构视图差异 | 结构对称性缺陷 / 隐式测试环风险 | `c3b807b` | 已修复（`8b42e6b`，见 §6） |
 | 02 | [`karta-mcp` 不必要地直接依赖 `karta-artifacts`](02-mcp-artifacts-coupling.md) | 在 **「隐藏测试」** 视图中结合项目业务边界人工判断 | 职责越界 / 组装层依赖泄漏 | `c3b807b` | 已修复（`8b42e6b`，见 §6） |
+| 03 | [`web/src` 五大目录循环依赖（分层倒挂与 `api ↔ state` 互绕）](03-web-src-layered-cycle.md) | 在 **「分层架构」** 中展开 `web / src`，直接看到目录红框 **「循环」** 与红色虚线跨目录边 | 前端分层倒挂 / 强连通分量（SCC） | `1782172` | 已修复（`4882897`，见 §6） |
 
 ## 修复进展
 
 - **案例 01（已修复）**：跨 crate 联调测试统一收口到组装层 `karta-cli/tests/`，清理 `karta-go` / `karta-cpp` / `karta-artifacts` / `karta-mcp` 的越界 dev-dependencies，并把 CI 依赖隔离检查扩展到 `dev` 边。修复后隐藏/显示测试两张分层架构图均为 **14 节点 · 21 边 · 0 环**，层级与边集合完全一致（仅引用计数统计不同）。
 - **案例 02（已修复）**：移除 `karta-mcp` 对 `karta-artifacts` 的直接依赖与薄转发模块，契约集成测试迁至 `karta-cli/tests/`；`karta-mcp` 的 normal/build/dev 依赖树只剩 `karta-core`（+ 外部 `serde`/`serde_json`）与单测用的 `tempfile`；`karta.arch.toml`、架构文档、自举 Mermaid 图与 CI 门禁已同步。
 - 上述 01/02 的修复由提交 `8b42e6b` 落地；已通过 `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`karta arch check`、`karta verify --min-precision 0.99` 与设计文档围栏检查，GitHub Actions CI（run `49827460121`）已全绿。
+- **案例 03（已修复，提交 `4882897`）**：把 `views/` 中的非视图共享模块（六个 `*Shared`、预算/交互纯函数与 UI 纯展示模块）下沉到新叶层 `web/src/shared/`，画布交互工具归位到 `hooks/` 与 `components/`，TOML 解析器迁入 `api/`、查询参数构造迁入 `state/`、视图快捷动作迁入 `views/`；新增共享语义叶 `shared/flowSemantics.ts` 与静态分层守卫 `architectureLayering.test.ts`。修复后 `web/src` 顶层目录依赖图 **0 环**，拓扑层逐层拉开为 `L2 views → L3 components → L4 hooks/layout → L5 shared → L6 state → L7 api`（`hooks` 为纯交互叶，被 `views`/`components` 引用），隐藏/显示测试与含仅类型依赖口径下全部 SCC 独立（`web/src` 子图 11 节点 · 13–18 边）；`pnpm typecheck` / `pnpm test`（83 文件 · 666 passed · 2 skipped）/ `pnpm build` 与 `karta arch check` 全绿。
 
-## 两类典型发现模式
+## 三类典型发现模式
 
 1. **工具对比直接暴露问题（案例 01）**：开关某个投影条件（如 `隐藏测试`）后，期望两张视图的层级结构保持一致；一旦出现显著位移或非对称连边，就能直接锁定被隐藏的耦合来源。
 2. **工具呈现事实 + 业务判断识别问题（案例 02）**：工具本身无法判定某条依赖在业务上是否「合理」，但它能把真实依赖关系与环簇（SCC）无遗漏地摊在眼前，让开发者结合分层职责迅速定位具体反向引用文件。
+3. **目录级 SCC 直接标记结构环（案例 03）**：物理分层架构把目录级强连通分量直接标红为「循环」并用红色虚线边标出跨目录回边；沿 `views/*Shared` 的共享常量与 `api ↔ state` 的互引逐条溯源，就能把「看起来像共享、实际属于下层」的模块一次性归位。
