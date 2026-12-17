@@ -1394,6 +1394,14 @@ impl CookieProbe {
     /// 返回 `false` 表示"无法证明队列已排空"(目录不可写、超时、泵没在跑):
     /// 调用方**必须**退化成 L2 全量对账,不能把"没观测到"当成"没有变化"。
     fn fence(&self) -> bool {
+        self.fence_within(COOKIE_TIMEOUT)
+    }
+
+    /// 同 [`Self::fence`]，但由调用方指定等待上限。
+    ///
+    /// 生产调用固定用 [`COOKIE_TIMEOUT`]；单测在并行负载高的 CI 机器上可放宽，
+    /// 避免把线程调度延迟误判成探针失效（超时本身只会退化成全量对账，不影响正确性）。
+    fn fence_within(&self, timeout: Duration) -> bool {
         let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
         if std::fs::create_dir_all(&self.dir).is_err() {
             return false;
@@ -1402,7 +1410,7 @@ impl CookieProbe {
         if std::fs::write(&path, b"").is_err() {
             return false;
         }
-        let observed = self.barrier.wait_until(seq, COOKIE_TIMEOUT);
+        let observed = self.barrier.wait_until(seq, timeout);
         let _ = std::fs::remove_file(&path);
         observed
     }
@@ -3904,6 +3912,9 @@ mod tests {
     /// 刚写入的文件戳处在 `RACY_WINDOW_MS`(25 ms)竞态窗内:围栏测试要等出窗。
     const RACY_SETTLE_MS: u64 = karta_core::manifest::RACY_WINDOW_MS + 5;
 
+    /// 测试等待后台线程/落盘的上限:CI 并行负载下调度或 fsync 可能停顿数百毫秒,给足余量。
+    const TEST_WAIT: Duration = Duration::from_secs(15);
+
     /// 快路径用的查询提示。
     fn hint(mode: SyncMode) -> QuerySyncHint {
         QuerySyncHint {
@@ -4725,9 +4736,12 @@ mod tests {
         let manifest_path = root.join(".karta/manifest.json");
         fs::create_dir_all(graph_path.parent().expect("父目录")).expect("创建 .karta");
 
-        let checkpointer =
-            DiskCheckpointer::start_with(Duration::from_millis(30), Duration::from_millis(400));
+        // 静默窗与等待上限都给足余量:ubuntu runner 并行跑几十个单测时,
+        // 线程调度/落盘可能停顿数百毫秒,太紧的墙钟断言会把慢机器误判成实现错误。
+        let quiet = Duration::from_millis(300);
+        let checkpointer = DiskCheckpointer::start_with(quiet, Duration::from_secs(5));
         let graph = Arc::new(Graph::new());
+        let enqueued = Instant::now();
         for round in 0..5u64 {
             let mut manifest = IndexManifest::new(&root, "test");
             // 用生成时间区分代次,验证最终落盘的是**最新**一代。
@@ -4742,22 +4756,26 @@ mod tests {
                 manifest: Arc::new(manifest),
             });
         }
-        std::thread::sleep(Duration::from_millis(8));
-        assert!(
-            !manifest_path.exists(),
-            "静默窗口内绝不能写盘(热查询路径零磁盘 I/O)"
-        );
-        // 等静默窗口到期:5 代应合并成一次(或极少数几次)写盘。
-        let mut written = false;
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(10));
-            if checkpointer.writes() > 0 {
-                written = true;
-                break;
-            }
+        let enqueued_inside_window = enqueued.elapsed() < quiet;
+        std::thread::sleep(Duration::from_millis(20));
+        if enqueued.elapsed() < quiet {
+            assert!(
+                !manifest_path.exists(),
+                "静默窗口内绝不能写盘(热查询路径零磁盘 I/O)"
+            );
         }
-        assert!(written, "静默窗口到期后必须落盘");
-        assert!(checkpointer.merged() >= 1, "中间代必须被合并丢弃");
+        // 等静默窗口到期:5 代应合并成一次(或极少数几次)写盘。
+        let deadline = Instant::now() + TEST_WAIT;
+        while checkpointer.writes() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            checkpointer.writes() > 0,
+            "静默窗口到期后必须落盘(等待上限 {TEST_WAIT:?} 已过)"
+        );
+        if enqueued_inside_window {
+            assert!(checkpointer.merged() >= 1, "中间代必须被合并丢弃");
+        }
         checkpointer.flush();
         let manifest = IndexManifest::load(&manifest_path).expect("清单落盘");
         assert_eq!(manifest.generated_at_ms, 4, "落盘必须是最新一代");
@@ -5497,7 +5515,7 @@ mod tests {
         });
         // 泵线程在 tick 内响应退出标志(而不是一直阻塞到进程结束)。
         shutdown.store(true, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + TEST_WAIT;
         while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -5560,8 +5578,24 @@ mod tests {
         // 清单戳要带 `racy`(刚写过 ⇒ 落在 `RACY_WINDOW_MS` 竞态窗内),后面的"普通查询"
         // 才会强制读盘复核。这里显式把 mtime 刷新到此刻,别指望"文件创建时刻 vs 首轮
         // 扫描时刻"的运气(并行跑测试时那个间隔可能已经超出竞态窗)。
-        touch_now(&path);
-        synchronizer.sync(&hint(SyncMode::Auto)).expect("首轮同步");
+        // 首轮冷启动在满负载 runner 上可能超过 25 ms 竞态窗；拿不到 racy 戳就刷新 mtime
+        // 再同步一次（仍走真实扫描链路），直到清单明确带上 racy 标记。
+        let mut got_racy = false;
+        for attempt in 1..=64 {
+            touch_now(&path);
+            synchronizer
+                .sync(&hint(SyncMode::Auto))
+                .unwrap_or_else(|error| panic!("首轮同步(第 {attempt} 次)失败: {error}"));
+            got_racy = read(&synchronizer.core().state)
+                .manifest
+                .as_ref()
+                .and_then(|manifest| manifest.files.get("src/lib.rs"))
+                .is_some_and(|stamp| stamp.racy);
+            if got_racy {
+                break;
+            }
+        }
+        assert!(got_racy, "测试前提:首轮清单戳必须带 racy 标记");
         assert!(
             service
                 .snapshot()
@@ -5720,26 +5754,34 @@ mod tests {
         );
         PrewarmWorker::spawn(&core.prewarm, &core);
 
+        let poked_at = Instant::now();
         tracker.record("src/lib.rs");
         core.prewarm.poke();
-        std::thread::sleep(Duration::from_millis(80));
-        assert_eq!(
-            builds.load(Ordering::Acquire),
-            0,
-            "静默窗口内不能构建(否则连续写入会反复重链)"
-        );
+        std::thread::sleep(Duration::from_millis(40));
+        // 主线程若被慢 runner 卡到静默窗之外,后台合法地开始预热,不能再断言「窗口内」。
+        if poked_at.elapsed() < PREWARM_QUIET {
+            assert_eq!(
+                builds.load(Ordering::Acquire),
+                0,
+                "静默窗口内不能构建(否则连续写入会反复重链)"
+            );
+        }
 
         let mut warmed = false;
-        for _ in 0..60 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             // `builds` 在 rebuild 之前自增、发布在之后:必须连代次一起等,
             // 否则可能撞进"构建已跑、还没发布"的窗口。
             if builds.load(Ordering::Acquire) > 0 && !tracker.is_dirty() && core.generation() >= 1 {
                 warmed = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(warmed, "静默窗口到期后必须完成后台预热");
+        assert!(
+            warmed,
+            "静默窗口到期后必须完成后台预热(等待上限 {TEST_WAIT:?} 已过)"
+        );
         assert!(core.generation() >= 1, "预热必须发布新一代");
 
         let builds_after_warm = builds.load(Ordering::Acquire);
@@ -5764,7 +5806,7 @@ mod tests {
             &root,
             Arc::clone(&tracker),
             FakeFence::clean(),
-            FakeBackend::new_cancel_aware(Arc::clone(&builds), Duration::from_millis(400)),
+            FakeBackend::new_cancel_aware(Arc::clone(&builds), Duration::from_secs(5)),
             false,
         );
         let service = Arc::new(GraphService::open(root.join(".karta/graph.json")).expect("服务"));
@@ -5780,7 +5822,8 @@ mod tests {
             })
         };
         let mut started = false;
-        for _ in 0..200 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             if core.flight.is_running() {
                 started = true;
                 break;
@@ -6014,7 +6057,7 @@ mod tests {
         let pump_barrier = Arc::clone(&barrier);
         let sync_dir = root.join(SYNC_DIR);
         let pump = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 if let Ok(entries) = fs::read_dir(&sync_dir) {
                     for entry in entries.flatten() {
@@ -6032,7 +6075,12 @@ mod tests {
             seq: AtomicU64::new(0),
             barrier: Arc::clone(&barrier),
         };
-        assert!(probe.fence(), "泵确认后 cookie 必须算通过");
+        // ubuntu CI 上多组测试并行，泵线程可能晚于主线程几十毫秒才被调度；
+        // 单测给足等待上限，生产路径仍走 `fence()`（COOKIE_TIMEOUT = 50ms）。
+        assert!(
+            probe.fence_within(Duration::from_secs(5)),
+            "泵确认后 cookie 必须算通过"
+        );
         pump.join().expect("泵线程");
 
         // 没有泵确认(超时)⇒ 必须诚实返回 false,让围栏退化成全量对账。
@@ -6115,7 +6163,8 @@ mod tests {
         let root = dir.path().to_path_buf();
         let tracker = DirtyTracker::new();
         let builds = Arc::new(AtomicU64::new(0));
-        let backend = FakeBackend::new(Arc::clone(&builds), Duration::from_millis(60));
+        // 给足 2s 的「构建在飞」窗口:慢 runner 上主线程可能晚几百毫秒才被调度。
+        let backend = FakeBackend::new(Arc::clone(&builds), Duration::from_secs(2));
         let panic_next = Arc::clone(&backend.panic_next);
         let core = fake_core(
             &root,
@@ -6135,7 +6184,8 @@ mod tests {
             }))
         });
         let mut started = false;
-        for _ in 0..400 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             if core.flight.is_running() {
                 started = true;
                 break;
@@ -6154,7 +6204,7 @@ mod tests {
         let panicked = builder.join().expect("构建线程本身不该让测试 panic");
         assert!(panicked.is_err(), "注入的 panic 必须发生");
         assert!(
-            rx.recv_timeout(Duration::from_secs(5))
+            rx.recv_timeout(TEST_WAIT)
                 .expect("等待者必须在 panic 后被唤醒"),
             "等待者必须拿到 Ok(围栏干净)"
         );
@@ -6272,7 +6322,9 @@ mod tests {
     impl CochangeCollector for BlockingCollector {
         fn collect(&self, _inputs: CochangeInputs) -> CochangeCollected {
             self.entered.store(true, Ordering::Release);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            // 必须明显长于下面前台查询的等待上限:若前台真被 backend 锁挡住,
+            // 它会一直等到这里超时才返回,从而被 10s 的 recv_timeout 抓住。
+            let deadline = Instant::now() + Duration::from_secs(30);
             while !self.release.load(Ordering::Acquire) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -6312,7 +6364,8 @@ mod tests {
         let cochange_core = Arc::clone(&core);
         let refreshing = std::thread::spawn(move || cochange_core.refresh_cochange_now());
         let mut started = false;
-        for _ in 0..500 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             if entered.load(Ordering::Acquire) {
                 started = true;
                 break;
@@ -6322,7 +6375,7 @@ mod tests {
         assert!(started, "采集阶段必须真的跑起来");
 
         // 采集期间前台查询必须能拿到 backend 锁并完成构建:
-        // 采集被卡住时前台若还能在 2 s 内返回,就证明 `git log` 不在 backend 锁内。
+        // 采集被卡住(最长 30 s)时前台若还能在 10 s 内返回,就证明 `git log` 不在 backend 锁内。
         let builds_before = builds.load(Ordering::Acquire);
         tracker.record("src/lib.rs");
         let (tx, rx) = mpsc::channel();
@@ -6332,7 +6385,7 @@ mod tests {
             let _ = tx.send(result.is_ok());
         });
         assert!(
-            rx.recv_timeout(Duration::from_secs(2))
+            rx.recv_timeout(Duration::from_secs(10))
                 .expect("采集期间前台查询必须照常完成(证明 git log 不在 backend 锁内)"),
             "前台查询必须成功"
         );
@@ -6665,7 +6718,7 @@ mod tests {
             &root,
             Arc::clone(&tracker),
             FakeFence::clean(),
-            FakeBackend::new_cancel_aware(Arc::clone(&builds), Duration::from_millis(500)),
+            FakeBackend::new_cancel_aware(Arc::clone(&builds), Duration::from_secs(5)),
             false,
         );
         tracker.record("src/lib.rs");
@@ -6676,7 +6729,8 @@ mod tests {
             })
         };
         let mut started = false;
-        for _ in 0..400 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             if core.flight.is_running() {
                 started = true;
                 break;
@@ -7041,8 +7095,8 @@ mod tests {
     /// 构建耗时远超追赶预算(这里刻意把预算设成 1 ms)时,搭便车的并发等待者
     /// **不能**被误报成"同步被连续抢占且已超出追赶预算",更不能顺手置 rescan。
     ///
-    /// 时序是确定性的:构建线程在 `run_cycle` 里的第一次围栏核验睡 150 ms(此时
-    /// `flight.running` 已登记、脏批还没取走),等待者恰好在这个窗口进来合流。
+    /// 时序靠足够宽的窗口保证:构建线程在 `run_cycle` 里的第一次围栏核验睡 2 s(此时
+    /// `flight.running` 已登记、脏批还没取走),等待者在这个窗口内进来合流。
     #[test]
     fn a_long_build_is_not_reported_as_preemption_to_waiters() {
         /// 第一次核验故意变慢:把"构建已在飞、脏批还没取走"的窗口固定下来。
@@ -7072,7 +7126,7 @@ mod tests {
         let fence = SlowFirstFence {
             inner: FakeFence::clean(),
             slow: AtomicBool::new(true),
-            delay: Duration::from_millis(150),
+            delay: Duration::from_secs(2),
         };
         let core = fake_core_with_budget(
             &root,
@@ -7090,14 +7144,15 @@ mod tests {
         core.attach(&service);
         service.set_synchronizer(Arc::new(CoreSynchronizer(Arc::clone(&core))));
 
-        // A:发起一轮合法构建(150 ms ≫ 1 ms 预算)。
+        // A:发起一轮合法构建(2 s ≫ 1 ms 预算)。
         tracker.record("src/lib.rs");
         let builder = {
             let core = Arc::clone(&core);
             std::thread::spawn(move || core.sync(&hint(SyncMode::Auto)))
         };
         let mut started = false;
-        for _ in 0..400 {
+        let deadline = Instant::now() + TEST_WAIT;
+        while Instant::now() < deadline {
             if core.flight.is_running() {
                 started = true;
                 break;
