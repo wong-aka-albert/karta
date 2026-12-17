@@ -23,10 +23,10 @@ use karta_core::{
     impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
     reflexion_view, resolve_target, search, sha256_hex, trace_paths, treemap_view_with_spec,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Bridge, CachedArchSpec, VizSnapshot, flow_source_stale_warning};
+use crate::bridge::{ApiResponse, Bridge, CachedArchSpec, VizSnapshot, flow_source_stale_warning};
 
 /// 查询串里的非空字符串参数。
 fn non_empty(query: &Query, key: &str) -> Option<String> {
@@ -39,41 +39,6 @@ fn non_empty(query: &Query, key: &str) -> Option<String> {
 
 /// 单次 `/api/source` 请求最多返回的行数。
 const MAX_SOURCE_WINDOW_LINES: usize = 2_000;
-
-/// 已完成内容协商的 HTTP 响应。
-pub struct ApiResponse {
-    /// HTTP 状态码。
-    pub status: u16,
-    /// MIME 类型。
-    pub content_type: String,
-    /// 响应体。
-    pub body: Vec<u8>,
-}
-
-impl ApiResponse {
-    pub(crate) fn json<T: Serialize>(status: u16, value: T) -> Self {
-        match serde_json::to_vec(&value) {
-            Ok(body) => Self {
-                status,
-                content_type: "application/json; charset=utf-8".into(),
-                body,
-            },
-            Err(error) => Self {
-                status: 500,
-                content_type: "application/json; charset=utf-8".into(),
-                body: format!("{{\"error\":\"{error}\"}}").into_bytes(),
-            },
-        }
-    }
-
-    fn bytes(status: u16, content_type: String, body: Vec<u8>) -> Self {
-        Self {
-            status,
-            content_type,
-            body,
-        }
-    }
-}
 
 #[derive(Debug)]
 struct ApiError {
@@ -948,7 +913,7 @@ impl Bridge {
     ///
     /// 热重载失败时服务继续读上一代(可读),但这里必须 `state: "error"` 并给出原因,
     /// 不让用户把旧图当成磁盘现状。失败状态只在与**本响应这一代**同代时报告:
-    /// `generation`、图数据与 `hot_reload` 全部来自同一份 [`VizSnapshot`](crate::VizSnapshot),
+    /// `generation`、图数据与 `hot_reload` 全部来自同一份 [`VizSnapshot`](crate::bridge::VizSnapshot),
     /// 不会出现「旧代的错误 + 新代的代号」这种跨锁撕裂。
     fn hot_reload_status(&self, snapshot: &VizSnapshot) -> Value {
         let failure = self
@@ -3542,7 +3507,7 @@ reason = "a 不得依赖别人"
             karta_core::FileStamp {
                 size: store_source.len() as u64,
                 mtime_ms: 1,
-                hash: crate::fnv1a64_hex(store_source.as_bytes()),
+                hash: crate::bridge::fnv1a64_hex(store_source.as_bytes()),
                 lines: 1,
                 ..karta_core::FileStamp::default()
             },
@@ -3676,7 +3641,9 @@ reason = "a 不得依赖别人"
         bundle.views.insert(entry.into(), view);
         fs::create_dir_all(dir.path().join(".karta")).unwrap();
         fs::write(
-            dir.path().join(".karta").join(crate::FLOW_SNAPSHOT_FILE),
+            dir.path()
+                .join(".karta")
+                .join(crate::bridge::FLOW_SNAPSHOT_FILE),
             serde_json::to_vec(&bundle).unwrap(),
         )
         .unwrap();
@@ -3935,13 +3902,13 @@ reason = "a 不得依赖别人"
         fs::create_dir_all(dir.path().join("src")).unwrap();
         let source = "pub fn run() {}\n";
         fs::write(dir.path().join("src/a.rs"), source).unwrap();
-        let reader = crate::WorkspaceSourceReader::with_defaults(dir.path());
+        let reader = crate::bridge::WorkspaceSourceReader::with_defaults(dir.path());
         let slice = reader
             .read_source("src/a.rs")
             .expect("工作区内文件可读")
             .expect("文件存在");
         assert_eq!(slice.path, "src/a.rs");
-        assert_eq!(slice.hash, crate::fnv1a64_hex(source.as_bytes()));
+        assert_eq!(slice.hash, crate::bridge::fnv1a64_hex(source.as_bytes()));
         assert_eq!(slice.language, karta_core::Language::Rust);
         assert_eq!(slice.source, source);
         assert_eq!(
@@ -3962,7 +3929,7 @@ reason = "a 不得依赖别人"
         assert!(matches!(reader.read_source("src/missing.rs"), Ok(None)));
 
         // 单个文件超过上限:跳过,绝不读完再解析。
-        let tight = crate::WorkspaceSourceReader::new(dir.path(), 4);
+        let tight = crate::bridge::WorkspaceSourceReader::new(dir.path(), 4);
         assert!(matches!(tight.read_source("src/a.rs"), Ok(None)));
 
         // 符号链接指向工作区外:必须报错(Windows 无权限创建时跳过)。
@@ -4115,7 +4082,7 @@ reason = "a 不得依赖别人"
             "src/lib.rs".into(),
             karta_core::FileStamp {
                 size: source.len() as u64,
-                hash: crate::fnv1a64_hex(source.as_bytes()),
+                hash: crate::bridge::fnv1a64_hex(source.as_bytes()),
                 lines: 1,
                 ..karta_core::FileStamp::default()
             },
@@ -4605,14 +4572,16 @@ reason = "a 不得依赖别人"
         let probe_karta = dir.path().join(".karta");
         let fired = Arc::new(AtomicBool::new(false));
         let probe_fired = Arc::clone(&fired);
-        bridge.set_pair_read_probe(Some(Arc::new(move |stage: crate::PairReadStage| {
-            if stage == crate::PairReadStage::AfterGraph
-                && !probe_fired.swap(true, Ordering::SeqCst)
-            {
-                write_graph_at(&probe_karta, &graph_c);
-                write_manifest_at(&probe_karta, &manifest_c);
-            }
-        })));
+        bridge.set_pair_read_probe(Some(Arc::new(
+            move |stage: crate::bridge::PairReadStage| {
+                if stage == crate::bridge::PairReadStage::AfterGraph
+                    && !probe_fired.swap(true, Ordering::SeqCst)
+                {
+                    write_graph_at(&probe_karta, &graph_c);
+                    write_manifest_at(&probe_karta, &manifest_c);
+                }
+            },
+        )));
 
         let (status, state) = api_json(&bridge, "GET", "/api/status", "");
         assert_eq!(status, 200, "{state}");
@@ -4989,8 +4958,8 @@ reason = "a 不得依赖别人"
         let probe_karta = dir.path().join(".karta");
         let fired = Arc::new(AtomicBool::new(false));
         let probe_fired = Arc::clone(&fired);
-        let probe = Arc::new(move |stage: crate::PairReadStage| {
-            if stage == crate::PairReadStage::AfterGraph
+        let probe = Arc::new(move |stage: crate::bridge::PairReadStage| {
+            if stage == crate::bridge::PairReadStage::AfterGraph
                 && !probe_fired.swap(true, Ordering::SeqCst)
             {
                 write_graph_at(&probe_karta, &graph_b);
@@ -5042,7 +5011,7 @@ reason = "a 不得依赖别人"
         // 每次「读完图、还没重读清单」都再落一代:启动的每一次重试都合不上窗。
         let names = ["alpha", "beta", "gamma", "delta"];
         let mut commits = Vec::new();
-        for extra in 1..=crate::PAIR_READ_ATTEMPTS as usize {
+        for extra in 1..=crate::bridge::PAIR_READ_ATTEMPTS as usize {
             let symbols: Vec<&str> = names.iter().copied().take(1 + extra).collect();
             commits.push(hot_reload_parts(&dir, &symbols, &format!("gen_{extra}")));
         }
@@ -5053,8 +5022,8 @@ reason = "a 不得依赖别人"
         let round = Arc::new(AtomicUsize::new(0));
         let probe_round = Arc::clone(&round);
         let probe_commits = Arc::new(commits);
-        let probe = Arc::new(move |stage: crate::PairReadStage| {
-            if stage != crate::PairReadStage::AfterGraph {
+        let probe = Arc::new(move |stage: crate::bridge::PairReadStage| {
+            if stage != crate::bridge::PairReadStage::AfterGraph {
                 return;
             }
             let index = probe_round.fetch_add(1, Ordering::SeqCst);
@@ -5068,7 +5037,7 @@ reason = "a 不得依赖别人"
         let bridge = Bridge::open_with_probe(&graph_path, None, Some(probe)).unwrap();
         assert_eq!(
             round.load(Ordering::SeqCst),
-            crate::PAIR_READ_ATTEMPTS as usize,
+            crate::bridge::PAIR_READ_ATTEMPTS as usize,
             "启动必须把成对读取重试用完才放弃合窗"
         );
         let snapshot = bridge.snapshot();

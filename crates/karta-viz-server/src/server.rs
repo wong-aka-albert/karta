@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use tiny_http::{Header, Response, Server, StatusCode};
 
-use crate::api::ApiResponse;
-use crate::{Bridge, BridgeError};
+use crate::bridge::{ApiResponse, Bridge, BridgeError};
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 
@@ -49,6 +48,18 @@ impl Drop for ServerHandle {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Bridge {
+    /// 仅绑定 `127.0.0.1`；`port=0` 自动选择空闲端口并阻塞服务。
+    pub fn serve(self, port: u16) -> Result<(), BridgeError> {
+        serve(self, port)
+    }
+
+    /// 在后台线程启动；调用方可用 [`ServerHandle::wait`] 阻塞或让 Drop 关闭。
+    pub fn spawn(self, port: u16) -> Result<ServerHandle, BridgeError> {
+        spawn(self, port)
     }
 }
 
