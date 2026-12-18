@@ -30,7 +30,7 @@
  * - 错误一律序列化（[`serializeError`]）；`superseded` 响应不带任何数据。
  */
 
-import { LatestRequest } from "../layout/race";
+import { LatestRequest } from "./race";
 import {
   laneOf,
   serializeError,

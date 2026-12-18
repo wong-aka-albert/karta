@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ElkNode } from "elkjs/lib/elk-api";
-import { LatestRequest } from "./race";
+import { LatestRequest } from "../workers/race";
 import type { LayoutEdgeRoute, LayoutFailure, LayoutPosition, LayoutSuccess } from "./types";
 
 interface LayoutInput {

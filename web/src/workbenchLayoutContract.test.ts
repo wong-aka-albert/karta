@@ -5,21 +5,35 @@ import { describe, expect, it } from "vitest";
 const viewsDir = fileURLToPath(new URL("./views", import.meta.url));
 const stylesEntry = fileURLToPath(new URL("./styles.css", import.meta.url));
 
-/** 12 个用户可见视图文件：全部必须直接使用共享 ViewShell。 */
+/** 12 个用户可见视图文件（按二级业务域归位）：全部必须直接使用共享 ViewShell。 */
 const VIEW_FILES = [
-  "ArchView.tsx",
-  "DsmView.tsx",
-  "ContractsView.tsx",
-  "DataModelView.tsx",
-  "EventsView.tsx",
-  "ButterflyView.tsx",
-  "PathView.tsx",
-  "DomainGovernanceView.tsx",
-  "TreemapView.tsx",
-  "DomainAlignmentView.tsx",
-  "ReflexionView.tsx",
-  "FlowView.tsx",
+  "arch/ArchView.tsx",
+  "dsm/DsmView.tsx",
+  "contracts/ContractsView.tsx",
+  "data-model/DataModelView.tsx",
+  "contracts/EventsView.tsx",
+  "explore/ButterflyView.tsx",
+  "explore/PathView.tsx",
+  "domains/DomainGovernanceView.tsx",
+  "domains/TreemapView.tsx",
+  "domains/DomainAlignmentView.tsx",
+  "domains/ReflexionView.tsx",
+  "flow/FlowView.tsx",
 ];
+
+/** 递归列出 `views/<feature>/` 下的生产 TS/TSX 文件，返回相对 `views/` 的 POSIX 路径。 */
+function viewSourceFiles(directory: string, prefix = ""): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...viewSourceFiles(`${directory}/${entry.name}`, relative));
+    } else if (/\.(tsx?|ts)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      files.push(relative);
+    }
+  }
+  return files;
+}
 
 /** 去掉注释，避免把「已移除的旧外壳」说明文字误判为真实样式/JSX。 */
 function stripComments(source: string): string {
@@ -31,11 +45,11 @@ describe("工作台布局契约：静态守门", () => {
     for (const file of VIEW_FILES) {
       const source = stripComments(readFileSync(`${viewsDir}/${file}`, "utf8"));
       expect(source, `${file} 必须使用共享 ViewShell`).toContain("<ViewShell");
-      expect(source, `${file} 必须从 components/ViewShell 导入`).toContain("ViewShell");
+      expect(source, `${file} 必须从 components/shell/ViewShell 导入`).toContain("ViewShell");
     }
   });
 
-  it("web/src/views/* 不再手写旧工具栏 / 面包屑外壳，也不再直接用 ReactFlow <Controls>", () => {
+  it("web/src/views/** 不再手写旧工具栏 / 面包屑外壳，也不再直接用 ReactFlow <Controls>", () => {
     const forbidden = [
       "business-toolbar",
       "dsm-toolbar",
@@ -45,7 +59,8 @@ describe("工作台布局契约：静态守门", () => {
       "domain-toolbar",
       "treemap-crumb-bar",
     ];
-    const files = readdirSync(viewsDir).filter((name) => /\.(tsx?|ts)$/.test(name) && !/\.test\.tsx?$/.test(name));
+    const files = viewSourceFiles(viewsDir);
+    expect(files.length).toBeGreaterThanOrEqual(12);
     for (const name of files) {
       const source = stripComments(readFileSync(`${viewsDir}/${name}`, "utf8"));
       for (const token of forbidden) {
@@ -71,7 +86,7 @@ describe("工作台布局契约：静态守门", () => {
   });
 
   it("顶栏固定 4 组固件：不再挂图健康/更多菜单/旧回调入口", () => {
-    const topbar = stripComments(readFileSync(fileURLToPath(new URL("./components/TopBar.tsx", import.meta.url)), "utf8"));
+    const topbar = stripComments(readFileSync(fileURLToPath(new URL("./components/shell/TopBar.tsx", import.meta.url)), "utf8"));
     const render = topbar.slice(topbar.indexOf("export function TopBar"));
     for (const old of ["GraphHealthPanel", "graph-health", "more-toggle", "more-menu", "onGitDiffImpact", "onCopyRecipe", "onImportRecipe"]) {
       expect(render).not.toContain(old);
@@ -142,11 +157,10 @@ describe("工作台布局契约：静态守门", () => {
     expect(css).not.toMatch(/\.(?:metrics-panel-close|impact-status-exit)\s*\{/);
     expect(css).not.toContain("impact-status-banner");
     for (const file of [
-      "components/ViewShell.tsx",
-      "components/LeftSidebar.tsx",
-      "components/RightInspector.tsx",
-      "components/AuditPanel.tsx",
-      "views/DsmLocalGraph.tsx",
+      "components/shell/ViewShell.tsx",
+      "components/shell/LeftSidebar.tsx",
+      "components/shell/RightInspector.tsx",
+      "views/dsm/DsmLocalGraph.tsx",
     ]) {
       const source = readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8");
       expect(source).toContain("<IconButton");
@@ -154,7 +168,7 @@ describe("工作台布局契约：静态守门", () => {
     }
     expect(app).toContain("<ImpactStatusProvider");
     expect(app).toContain("onExit: closeImpact");
-    const blast = readFileSync(fileURLToPath(new URL("./components/BlastPanel.tsx", import.meta.url)), "utf8");
+    const blast = readFileSync(fileURLToPath(new URL("./components/panels/BlastPanel.tsx", import.meta.url)), "utf8");
     expect(blast).toContain(">清空震源</Button>");
     expect(blast).not.toContain(">清空</button>");
     // 取/清震源是同一动作行的两个 Button 模板实例，不再各自写样式。
@@ -169,15 +183,15 @@ describe("工作台布局契约：静态守门", () => {
     expect(tokensCss).toMatch(/\.ui-button\.is-sm\s*\{[^}]*height:\s*26px[^}]*font-size:\s*10\.5px/s);
     expect(readFileSync(fileURLToPath(new URL("./styles/views-core.css", import.meta.url)), "utf8")).not.toMatch(/\.primary-button\s*\{/);
     for (const file of [
-      "components/DomainAuditQueue.tsx",
-      "components/LeftSidebar.tsx",
-      "views/DataModelView.tsx",
-      "views/ReflexionView.tsx",
-      "views/DsmLocalGraph.tsx",
+      "views/domains/DomainAuditQueue.tsx",
+      "components/shell/LeftSidebar.tsx",
+      "views/data-model/DataModelView.tsx",
+      "views/domains/ReflexionView.tsx",
+      "views/dsm/DsmLocalGraph.tsx",
     ]) {
       expect(readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8")).not.toContain('className="primary-button"');
     }
-    const viewShell = readFileSync(fileURLToPath(new URL("./components/ViewShell.tsx", import.meta.url)), "utf8");
+    const viewShell = readFileSync(fileURLToPath(new URL("./components/shell/ViewShell.tsx", import.meta.url)), "utf8");
     expect(viewShell).toContain("影响面高亮 · ");
     expect(viewShell).toContain('label="退出影响面高亮"');
     expect(viewShell).not.toContain(">退出影响面</button>");

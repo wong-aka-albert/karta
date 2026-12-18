@@ -1,5 +1,5 @@
 import ELK from "elkjs/lib/elk-api";
-import { LatestRequest } from "./race";
+import { LatestRequest } from "../workers/race";
 import type { LayoutFailure, LayoutRequest, LayoutSuccess } from "./types";
 import { extractElkLayout } from "./routes";
 

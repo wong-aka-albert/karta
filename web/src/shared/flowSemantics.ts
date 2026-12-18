@@ -2,7 +2,7 @@
  * 业务流程的泳道标签与副作用风险语义（布局与共享展示口径的唯一来源）。
  *
  * 为什么单独成叶子模块：`layout/flowSwimlaneLayout` 需要 `isIrreversibleEffect`
- * 计算卡片风险行高，`shared/flowShared` 需要它筛选不可逆副作用、`views/FlowSwimlane`
+ * 计算卡片风险行高，`shared/flowShared` 需要它筛选不可逆副作用、`views/flow/FlowSwimlane`
  * 需要泳道标签。规则只写一份，双方都向下依赖本模块，layout 与 shared 之间不再互相引用。
  */
 

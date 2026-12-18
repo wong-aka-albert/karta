@@ -205,9 +205,9 @@ describe("契约三段 ELK 图", () => {
     };
     const clientB: ContractPartyNode = {
       ...client,
-      id: "web/src/views/FlowView.tsx::mount",
+      id: "web/src/views/flow/FlowView.tsx::mount",
       label: "mount",
-      file: "web/src/views/FlowView.tsx",
+      file: "web/src/views/flow/FlowView.tsx",
       container_id: "container:web",
     };
     const serverB: ContractPartyNode = {

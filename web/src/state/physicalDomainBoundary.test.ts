@@ -27,7 +27,7 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
   });
 
   it("左栏不再渲染「包含树」下拉框，分层架构没有逻辑域投影选项", () => {
-    const sidebar = read("../components/LeftSidebar.tsx");
+    const sidebar = read("../components/shell/LeftSidebar.tsx");
     expect(sidebar).not.toContain('label="包含树"');
     expect(sidebar).not.toContain("业务域包含树");
     expect(sidebar).not.toContain("archTreeMode");
@@ -36,7 +36,7 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
 
   it("架构边证据与 DSM 证据树都固定物理口径，不读取旧 archTreeMode", () => {
     const app = read("../App.tsx");
-    const dsm = read("../views/DsmView.tsx");
+    const dsm = read("../views/dsm/DsmView.tsx");
     expect(app).not.toContain("recipe.archTreeMode");
     expect(dsm).not.toContain("recipe.archTreeMode");
     expect(app).toContain('tree_mode: "physical"');

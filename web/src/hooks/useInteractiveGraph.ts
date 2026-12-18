@@ -5,6 +5,7 @@ import {
   type Node,
   type OnNodesChange,
 } from "@xyflow/react";
+import type { OverlaySpotlight } from "../shared/overlayStyle";
 
 export interface FocusRequest {
   selectedNodeId: string | null;
@@ -16,11 +17,6 @@ export interface FocusRequest {
 export type ResolvedFocus =
   | { kind: "edge" | "node"; id: string; mode: "selected" | "hover" }
   | null;
-
-export interface OverlaySpotlight {
-  mode: "audit" | "impact";
-  highlightedNodeIds: ReadonlySet<string>;
-}
 
 export function resolveGraphFocus(request: FocusRequest): ResolvedFocus {
   if (request.selectedEdgeId) return { kind: "edge", id: request.selectedEdgeId, mode: "selected" };

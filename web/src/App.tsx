@@ -16,14 +16,13 @@ import type {
   ViewFilters,
   ViewKind,
 } from "./api/types";
-import { DomainAuditQueue } from "./components/DomainAuditQueue";
-import { ImpactPanel } from "./components/BlastPanel";
-import { canImpactNode, canImpactTargetId } from "./components/inspectorContext";
-import { LeftSidebar, type SidebarPanel } from "./components/LeftSidebar";
-import { RightInspector } from "./components/RightInspector";
-import { SearchPalette } from "./components/SearchPalette";
-import { TopBar } from "./components/TopBar";
-import { ImpactStatusProvider } from "./components/ViewShell";
+import { ImpactPanel } from "./components/panels/BlastPanel";
+import { canImpactNode, canImpactTargetId } from "./components/base/inspectorContext";
+import { LeftSidebar, type SidebarPanel } from "./components/shell/LeftSidebar";
+import { RightInspector } from "./components/shell/RightInspector";
+import { SearchPalette } from "./components/shell/SearchPalette";
+import { TopBar } from "./components/shell/TopBar";
+import { ImpactStatusProvider } from "./components/shell/ViewShell";
 import type { InspectorNode, InspectorValue, SourceRequest } from "./shared/ui";
 import { useData } from "./hooks/useData";
 import { NavHistory } from "./state/navHistory";
@@ -36,15 +35,14 @@ import {
 } from "./state/navCategories";
 import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
-import { ArchView, inspectorFromArch, type PendingExpansion } from "./views/ArchView";
-import { pickAutoExpandGroup } from "./views/archAutoExpand";
-import { ButterflyView } from "./views/ButterflyView";
-import { DsmView } from "./views/DsmView";
-import { PathView } from "./views/PathView";
-import { TreemapView } from "./views/TreemapView";
+import { ArchView, inspectorFromArch, pickAutoExpandGroup, type PendingExpansion } from "./views/arch/ArchView";
+import { ButterflyView } from "./views/explore/ButterflyView";
+import { DsmView } from "./views/dsm/DsmView";
+import { PathView } from "./views/explore/PathView";
+import { TreemapView } from "./views/domains/TreemapView";
 import { assessExpansion, collapseWithDescendants } from "./shared/expansion";
 import { commonDirectory } from "./shared/dsmDrill";
-import { initialImpactTargets } from "./views/overlayStyle";
+import { initialImpactTargets } from "./shared/overlayStyle";
 import {
   focusedDomain,
   inspectorFromDock,
@@ -61,19 +59,25 @@ const LEFT_PANEL_DEFAULT_WIDTH = 260;
 const LEFT_PANEL_MIN_WIDTH = 220;
 const LEFT_PANEL_MAX_WIDTH = 420;
 
-const FlowView = lazy(() => import("./views/FlowView").then((module) => ({ default: module.FlowView })));
+const FlowView = lazy(() => import("./views/flow/FlowView").then((module) => ({ default: module.FlowView })));
+/** `views/domains` 只通过主视图门面暴露给装配层：视图、大纲与审计队列共享同一动态 chunk。 */
+const loadDomainFeature = () => import("./views/domains/DomainGovernanceView");
 const DomainGovernanceView = lazy(() =>
-  import("./views/DomainGovernanceView").then((module) => ({ default: module.DomainGovernanceView })));
+  loadDomainFeature().then((module) => ({ default: module.DomainGovernanceView })));
+const DomainAuditQueue = lazy(() =>
+  loadDomainFeature().then((module) => ({ default: module.DomainAuditQueue })));
+const DomainOutline = lazy(() =>
+  loadDomainFeature().then((module) => ({ default: module.DomainOutline })));
 const DomainAlignmentView = lazy(() =>
-  import("./views/DomainAlignmentView").then((module) => ({ default: module.DomainAlignmentView })));
+  import("./views/domains/DomainAlignmentView").then((module) => ({ default: module.DomainAlignmentView })));
 const ContractsView = lazy(() =>
-  import("./views/ContractsView").then((module) => ({ default: module.ContractsView })));
+  import("./views/contracts/ContractsView").then((module) => ({ default: module.ContractsView })));
 const DataModelView = lazy(() =>
-  import("./views/DataModelView").then((module) => ({ default: module.DataModelView })));
+  import("./views/data-model/DataModelView").then((module) => ({ default: module.DataModelView })));
 const ReflexionView = lazy(() =>
-  import("./views/ReflexionView").then((module) => ({ default: module.ReflexionView })));
+  import("./views/domains/ReflexionView").then((module) => ({ default: module.ReflexionView })));
 const EventsView = lazy(() =>
-  import("./views/EventsView").then((module) => ({ default: module.EventsView })));
+  import("./views/contracts/EventsView").then((module) => ({ default: module.EventsView })));
 
 function loadInitialRecipe(): ViewRecipe {
   if (window.location.hash.length > 1) return parseRecipe(window.location.hash);
@@ -530,7 +534,7 @@ function Workbench({ client }: { client: DataClient }) {
   }, [commit, recipe]);
 
   // 上下文动作「Flow → Path」与「Contract Handler → Flow」由各自视图工具栏渲染
-  // （views/viewActions.tsx）；App/TopBar 不再维护全局 contextShortcut 管道。
+  // （components/base/viewActions.tsx）；App/TopBar 不再维护全局 contextShortcut 管道。
   const startResize = (side: "left" | "right", startX: number) => {
     const initial = side === "left" ? leftWidth : rightWidth;
     const onMove = (event: PointerEvent) => {
@@ -659,18 +663,28 @@ function Workbench({ client }: { client: DataClient }) {
                 />
               )}
               stale={visibleStale}
-              {...(domainProjection ? { domainView: domainProjection } : {})}
-              onDomainFocus={(id) => commit({ ...recipe, view: "domain_governance", focus: id })}
-              {...(activeDomainId !== null ? {
-                domainExpandedFiles: activeDomainExpanded,
-                onToggleDomainFile: toggleDomainFile,
-              } : {})}
-              onDomainSelect={(domain) => chooseNode(inspectorFromDomain(domain))}
-              onDomainSelectFile={(file: DomainFile) => {
-                setAuditFile(file.file);
-                chooseNode(inspectorFromDomainFile(file));
-              }}
-              onDockSelect={(group) => chooseNode(inspectorFromDock(group))}
+              domainOutline={(
+                <Suspense fallback={null}>
+                  <DomainOutline
+                    view={domainProjection ?? null}
+                    focus={recipe.focus}
+                    onSelectDomain={(domain) => chooseNode(inspectorFromDomain(domain))}
+                    onFocusDomain={(domain) => {
+                      const active = (recipe.focus ?? "").replace(/^domain:/, "") === domain.id;
+                      if (!active) commit({ ...recipe, view: "domain_governance", focus: domain.id });
+                    }}
+                    onSelectFile={(file: DomainFile) => {
+                      setAuditFile(file.file);
+                      chooseNode(inspectorFromDomainFile(file));
+                    }}
+                    onSelectDockGroup={(group) => chooseNode(inspectorFromDock(group))}
+                    {...(activeDomainId !== null ? {
+                      expandedFiles: activeDomainExpanded,
+                      onToggleFile: toggleDomainFile,
+                    } : {})}
+                  />
+                </Suspense>
+              )}
               onDismissStale={() => setDismissedStale(staleKey)}
               onHealthNode={chooseNode}
               onHealthSource={(file, line) => {
@@ -929,6 +943,7 @@ function Workbench({ client }: { client: DataClient }) {
                 recipe.view === "domain_governance"
                 || recipe.view === "alignment"
               )) ? (
+                <Suspense fallback={null}>
                   <DomainAuditQueue
                     client={client}
                     view={domainProjection}
@@ -942,7 +957,8 @@ function Workbench({ client }: { client: DataClient }) {
                     onNode={chooseNode}
                     onApplied={() => setDomainRefresh((value) => value + 1)}
                   />
-                ) : undefined}
+                </Suspense>
+              ) : undefined}
               onSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();

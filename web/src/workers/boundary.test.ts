@@ -95,13 +95,13 @@ describe("主线程 / Graph Worker 边界", () => {
 
   it("主线程的域治理/对齐/表格视图都不直接碰 Worker 模块", () => {
     const modules = [
-      "views/DomainGovernanceView.tsx",
-      "views/DomainAlignmentView.tsx",
-      "views/TreemapView.tsx",
+      "views/domains/DomainGovernanceView.tsx",
+      "views/domains/DomainAlignmentView.tsx",
+      "views/domains/TreemapView.tsx",
+      "views/domains/DomainAuditQueue.tsx",
       "shared/domainGovernanceShared.ts",
       "layout/domainPartitionLayout.ts",
       "layout/alluvialLayout.ts",
-      "components/DomainAuditQueue.tsx",
     ];
     for (const path of modules) {
       const file = fileOf(path);
@@ -115,15 +115,14 @@ describe("主线程 / Graph Worker 边界", () => {
 
   it("业务流程四个形态与横泳道布局都不直接 import WASM / Worker", () => {
     const modules = [
-      "views/FlowView.tsx",
-      "views/FlowToolbar.tsx",
-      "views/FlowSwimlane.tsx",
-      "views/FlowSequence.tsx",
-      "views/FlowDecisionTree.tsx",
-      "views/FlowSideEffectSlice.tsx",
+      "views/flow/FlowView.tsx",
+      "views/flow/FlowSwimlane.tsx",
+      "views/flow/FlowSequence.tsx",
+      "views/flow/FlowDecisionTree.tsx",
+      "views/flow/FlowSideEffectSlice.tsx",
+      "views/flow/OutcomeMatrixPanel.tsx",
       "shared/flowShared.ts",
       "shared/flowSemantics.ts",
-      "components/OutcomeMatrixPanel.tsx",
       "layout/flowSwimlaneLayout.ts",
     ];
     for (const path of modules) {

@@ -130,12 +130,128 @@ locked = true
 include_globs = ["crates/karta-cli/**"]
 allowed_dependencies = ["model", "index", "analysis", "view", "artifacts", "rust", "js", "python", "go", "java", "cpp", "mcp", "viz_server"]
 
-[domains.web]
-label = "React 工作台"
+# ---- React 工作台：按案例 09 / T6 拆为四个底座域、七个视图域与装配壳 ----
+# 单向底座链：web_api → web_state → web_layout；web_shell 可消费以上三层；
+# 所有 allowed_dependencies 只按图中真实跨域边精确授权（避免假 Absent）。
+# karta 默认不把仅类型 import 计入跨域边：`web_state → web_api`、`web_shell → web_api/web_layout`
+# 这些纯类型依赖由 `web/src/architectureLayering.test.ts` 静态守卫约束，不在本文件预写空规则。
+# 允许列表不互相授权视图域，任何跨视图横向引用都会在 allowlist 模式下被判为 Divergent。
+
+[domains.web_api]
+label = "工作台·API 契约与客户端"
 kind = "closed"
 locked = true
-include_globs = ["web/src/**", "web/package.json", "web/tsconfig.json"]
+include_globs = ["web/src/api/**"]
+exported_api_globs = ["web/src/api/**"]
 allowed_dependencies = ["viz_server"]
+
+[domains.web_workers]
+label = "工作台·Worker 运行时"
+kind = "closed"
+locked = true
+include_globs = ["web/src/workers/**"]
+allowed_dependencies = ["web_api"]
+
+[domains.web_state]
+label = "工作台·状态、共享纯逻辑与交互 Hook"
+kind = "closed"
+locked = true
+include_globs = [
+  "web/src/state/**",
+  "web/src/shared/**",
+  "web/src/hooks/**",
+]
+# 运行时零跨域出边；对 web_api 的依赖全部是仅类型 import（由前端静态守卫约束）。
+
+[domains.web_layout]
+label = "工作台·图布局引擎"
+kind = "closed"
+locked = true
+include_globs = ["web/src/layout/**"]
+allowed_dependencies = ["web_state", "web_workers"]
+
+[domains.web_shell]
+label = "工作台·组件外壳与基础控件"
+kind = "closed"
+locked = true
+include_globs = ["web/src/components/**"]
+allowed_dependencies = ["web_state"]
+
+[domains.web_arch]
+label = "工作台·分层架构"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/arch/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_dsm]
+label = "工作台·DSM"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/dsm/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_contracts]
+label = "工作台·接口契约与异步事件"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/contracts/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_data_model]
+label = "工作台·数据模型"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/data-model/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_explore]
+label = "工作台·蝴蝶流与路径追踪"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/explore/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_domains]
+label = "工作台·业务领域与治理"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/domains/**"]
+# ReflexionView 运行时导入 api/archSpec.ts（离线 TOML 解析），其余视图域对 api 仅类型依赖。
+allowed_dependencies = ["web_api", "web_state", "web_layout", "web_shell"]
+
+[domains.web_flow]
+label = "工作台·业务流程与状态"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/flow/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web]
+label = "React 工作台装配壳与资源"
+kind = "closed"
+locked = true
+include_globs = [
+  "web/src/App.tsx",
+  "web/src/main.tsx",
+  "web/src/styles.css",
+  "web/src/styles/**",
+  "web/src/mcp/**",
+  "web/package.json",
+  "web/tsconfig.json",
+]
+allowed_dependencies = [
+  "web_api",
+  "web_state",
+  "web_shell",
+  "web_arch",
+  "web_dsm",
+  "web_explore",
+  "web_domains",
+]
+# 注：`web_contracts` / `web_data_model` / `web_flow` 在 `App.tsx` 中由 `React.lazy` 动态 import；
+# karta-js 只抽取静态 import/export 语句，图中不会出现这三条边。这里不为不可见边预写授权，
+# 避免 `karta arch check` 永久报告三条假“缺失规则”；视图域自身对底座的授权仍按真实静态边声明。
 
 [domains.tooling]
 label = "构建与脚本"
