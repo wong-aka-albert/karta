@@ -400,8 +400,11 @@ fn root_arch_spec_maps_the_real_repository_into_eighteen_domains() {
         ("crates/karta-model/src/graph.rs", "model"),
         ("crates/karta-index/src/link.rs", "index"),
         ("crates/karta-analysis/src/query.rs", "analysis"),
-        ("crates/karta-view/src/view/reflexion.rs", "view"),
-        ("crates/karta-view/src/view/domain_engine/engine.rs", "view"),
+        ("crates/karta-view/src/governance/reflexion.rs", "view"),
+        (
+            "crates/karta-view/src/domain/domain_engine/engine.rs",
+            "view",
+        ),
         (
             "crates/karta-artifacts/src/contracts/routes.rs",
             "artifacts",

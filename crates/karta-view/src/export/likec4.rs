@@ -12,7 +12,8 @@
 
 use std::fmt::Write as _;
 
-use super::common::{Diagram, ExportFormat, ExportView, IdMap, NodeShape, clean_label, header};
+use super::common::{IdMap, clean_label, header};
+use super::model::{Diagram, ExportFormat, ExportView, NodeShape};
 
 /// 渲染一份 LikeC4 模型。
 pub(crate) fn render(diagram: &Diagram, view: ExportView, format: ExportFormat) -> String {

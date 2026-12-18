@@ -1,17 +1,25 @@
 //! 确定性工程图导出门面:Mermaid / D2 / LikeC4 分派。
 //!
-//! 公共类型、视图映射与清洗工具集中在 `common` 子模块;本文件只声明子模块、
+//! 公共模型在 `model`、视图映射与清洗工具在 `common`;本文件只声明子模块、
 //! 转出公共 API 并做格式分派，避免渲染子模块反向依赖 `mod.rs` 形成环。
 
 mod common;
 mod d2;
 mod likec4;
 mod mermaid;
+mod model;
 
 #[cfg(test)]
 mod tests;
 
-pub use common::*;
+pub use model::*;
+
+use karta_model::filter::FilterOptions;
+
+use common::{
+    from_architecture, from_butterfly, from_contracts, from_data_model, from_domain, from_dsm,
+    from_events, from_flow, from_path, from_reflexion, from_treemap,
+};
 
 /// 便捷入口:图 + 视图参数 → 导出文档(三种宿主共用,避免各写一份视图选项)。
 ///
@@ -23,9 +31,18 @@ pub fn export_view(
     view: ExportView,
     request: &ExportRequest,
     options: &ExportViewOptions,
-    spec: Option<&crate::view::ArchSpec>,
+    spec: Option<&crate::governance::ArchSpec>,
 ) -> Result<ExportDocument, String> {
-    use crate::view::*;
+    use crate::arch::{
+        ArchOptions, DsmOptions, TreemapOptions, architecture_view, dsm_view, treemap_view,
+    };
+    use crate::boundaries::{
+        ContractOptions, DataModelOptions, EventsOptions, contracts_view, data_model_view,
+        events_view,
+    };
+    use crate::domain::{DataViewMode, DomainOptions, domain_model_view};
+    use crate::flow::{ButterflyOptions, FlowOptions, butterfly_view, entry_flow_view};
+    use crate::governance::{ReflexionOptions, reflexion_view};
     let filters = FilterOptions::default();
     let document = match view {
         ExportView::Architecture => {

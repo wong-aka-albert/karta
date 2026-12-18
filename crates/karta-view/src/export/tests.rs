@@ -1,13 +1,17 @@
 //! 导出器测试:11 个视图 × 3 种 DSL 的确定性、转义、预算与模式选择。
 
 use super::*;
-use crate::view::{
-    ArchModule, ArchNodeKind, ArchOptions, ArchSpec, ButterflyOptions, ContractOptions,
-    DataModelOptions, DomainOptions, DsmOptions, EventsOptions, EventsView, FlowOptions,
-    ReflexionOptions, TreemapNode, TreemapNodeKind, TreemapView, architecture_view, butterfly_view,
-    contracts_view, data_model_view, domain_model_view, dsm_view, entry_flow_view, events_view,
-    reflexion_view,
+use crate::arch::{
+    ArchNodeKind, ArchOptions, DsmOptions, TreemapNode, TreemapNodeKind, TreemapView,
+    architecture_view, dsm_view,
 };
+use crate::boundaries::{
+    ContractOptions, DataModelOptions, EventsOptions, EventsView, contracts_view, data_model_view,
+    events_view,
+};
+use crate::domain::{DomainOptions, domain_model_view};
+use crate::flow::{ButterflyOptions, FlowOptions, butterfly_view, entry_flow_view};
+use crate::governance::{ArchModule, ArchSpec, ReflexionOptions, reflexion_view};
 use karta_analysis::query::QueryOptions;
 use karta_model::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 

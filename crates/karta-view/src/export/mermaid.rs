@@ -8,9 +8,8 @@
 
 use std::fmt::Write as _;
 
-use super::common::{
-    Diagram, DiagramMode, ExportFormat, ExportView, IdMap, NodeShape, clean_label, header,
-};
+use super::common::{IdMap, clean_label, header};
+use super::model::{Diagram, DiagramMode, ExportFormat, ExportView, NodeShape};
 
 /// 渲染一份 Mermaid 图。
 pub(crate) fn render(diagram: &Diagram, view: ExportView, format: ExportFormat) -> String {
