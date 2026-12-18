@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::domain::*;
 use crate::flow::*;
+use karta_analysis::flow::{
+    FlowLaneGranularity, FlowOptions, discover_entry_points, entry_flow_view,
+};
 use karta_analysis::query::{ContextSide, QueryOptions, trace_paths};
 use karta_index::extract::{Language, UnresolvedRef};
 use karta_index::manifest::{IndexManifest, LanguageCoverage};

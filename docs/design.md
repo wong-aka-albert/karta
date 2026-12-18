@@ -29,7 +29,7 @@ AI coding agent 每天都在做三类定位：
 交付形态：
 
 - **MCP server（默认）**：进程隔离，任何支持 MCP 的 agent 都能用；
-- **Rust 引擎（`karta-core`）**：宿主无关，可被 CLI、服务、其他语言嵌入。
+- **Rust 引擎（`karta-model` / `karta-index` / `karta-analysis` / `karta-view`）**：四层单向依赖、宿主无关，可被 CLI、服务、其他语言嵌入；关闭 `fs` 特性时保持纯内存/WASM 可用。
 
 ## 2. 目标与非目标
 
@@ -74,13 +74,31 @@ AI coding agent 每天都在做三类定位：
 └──────────────┬───────────────────┘
                │
 ┌──────────────▼───────────────────┐
-│ karta-core                   │
-│  model / extract / index         │
-│  query / store / view            │
+│ karta-view                       │
+│  arch / boundaries / domain      │
+│  flow / governance / export      │
+└──────────────┬───────────────────┘
+               │
+┌──────────────▼───────────────────┐
+│ karta-analysis                   │
+│  query / audit / cfg / icfg      │
+│  flow                            │
+└──────────────┬───────────────────┘
+               │
+┌──────────────▼───────────────────┐
+│ karta-index                      │
+│  extract / link / index          │
+│  manifest / session / store      │
+└──────────────┬───────────────────┘
+               │
+┌──────────────▼───────────────────┐
+│ karta-model                      │
+│  graph / hierarchy / filter      │
+│  pipeline / effects / language   │
 └──────────────┬───────────────────┘
                │ Extractor / ArtifactExtractor
 ┌──────────────▼───────────────────┐
-│ providers                        │
+│ providers（依赖 model/index/analysis）│
 │  karta-rust    (Rust)            │
 │  karta-js      (JS/TS)           │
 │  karta-python  (Python)          │
@@ -102,7 +120,10 @@ AI coding agent 每天都在做三类定位：
 | `karta-viz-server` | 默认只读的回环 HTTP Bridge、静态资源与安全源码读取；显式 `--allow-write` 的 ArchSpec 局部回写 | 任意路径写操作、非回环监听、图算法 |
 | `karta-viz-web` | 纯内存图查询/视图的 WASM 绑定 | 磁盘 I/O、文件遍历、系统时钟、`karta-artifacts`/`sqlparser` |
 | `karta-mcp` | JSON-RPC/MCP、工具调度、图服务 | 图算法、源码解析、直接依赖 `karta-artifacts` |
-| `karta-core` | 图模型、索引、查询、存储、抽取接口与 `FragmentBuilder` 纪律层、跨文件链接、视图投影 | MCP/CLI/异步运行时/宿主类型、任何语法或 SQL 解析库 |
+| `karta-model` | 宿主无关图模型、层级/清单纯数据、pipeline/effects/filter/ordered 等底层契约与工具 | 索引落盘、查询、视图、语法/SQL/TOML、MCP/CLI/异步运行时/宿主类型 |
+| `karta-index` | 文件发现、提取协议与 `FragmentBuilder` 纪律层、跨文件链接、清单/增量会话与图持久化 | 分析/视图、语法或 SQL 解析库、MCP/CLI/异步运行时/宿主类型 |
+| `karta-analysis` | 图查询、精度审计、流程发现、CFG/ICFG 与业务流程纯数据查询 | 视图投影/导出、索引落盘、语法或 SQL 解析库、MCP/CLI/异步运行时/宿主类型 |
+| `karta-view` | 只读图投影（`arch`/`boundaries`/`domain`/`flow`/`governance`）与图导出（`export`） | MCP/CLI/HTTP/异步运行时、语法或 SQL 解析库；关闭 `fs` 时禁止磁盘 I/O 与 TOML |
 | `karta-treesitter` | tree-sitter 薄原语(解析、具名子节点、1 基行号、文本、单行签名) | 任何具体语言 grammar、`Language` 枚举分支、遍历骨架或 `LangSpec` |
 | `karta-rust` | Rust 解析器(parser provider) | 图算法、落盘、查询、打印、其它语言 crate |
 | `karta-js` | JavaScript/TypeScript 解析器 | 图算法、落盘、查询、打印、其它语言 crate |
@@ -112,11 +133,15 @@ AI coding agent 每天都在做三类定位：
 | `karta-cpp` | C/C++ 解析器 | 图算法、落盘、查询、打印、其它语言 crate |
 | `karta-artifacts` | 非 AST 制品提取器（HTTP/MCP 契约、`.proto`、白名单 OpenAPI、SQL DDL/ORM/嵌入式 SQL） | 图算法、落盘、查询、打印、文件发现 |
 
-`karta-artifacts` 是**唯一**允许依赖 `sqlparser` 的 crate；`karta-core` 保持零语法解析
-库依赖，`karta-viz-web` 以 `default-features = false` 编译，依赖树里不出现
-`karta-artifacts` 或 `sqlparser`。组装层宿主 `karta-cli` 通过
-`karta_artifacts::registry()` 拿到统一的 `contracts` + `data` + `events` 注册表，不各自注册；
-`karta-mcp` 只向下依赖 `karta-core`，只消费 `karta-cli` 装配后的图。
+`karta-artifacts` 是**唯一**允许依赖 `sqlparser` 的 crate；四层引擎 crate
+（`karta-model` / `karta-index` / `karta-analysis` / `karta-view`）保持零语法解析库依赖。
+各层直接依赖真实所属 crate：语言解析器依赖 `karta-model` / `karta-index` / `karta-analysis`
+与 `karta-treesitter`，`karta-artifacts` 依赖 `karta-model` / `karta-index`，宿主 crate
+（`karta-cli` / `karta-mcp` / `karta-viz-server` / `karta-viz-web`）只从这四个引擎 crate
+按需取 API，不存在跨层通配符“迁移桥”。`karta-viz-web` 对四个引擎 crate 全部以
+`default-features = false` 编译，依赖树里不出现 `karta-artifacts` 或 `sqlparser`。组装层宿主
+`karta-cli` 通过 `karta_artifacts::registry()` 拿到统一的 `contracts` + `data` + `events`
+注册表，不各自注册；`karta-mcp` 只向下依赖四层引擎 crate，只消费 `karta-cli` 装配后的图。
 
 可视化只保留 Web/WASM/HTTP 路径，没有原生 GUI 渲染依赖。workspace 最低 Rust 为 1.88，
 日常构建使用 stable；仅 WASM 的 `build-std` 尺寸优化使用 nightly `rust-src`。
@@ -146,8 +171,8 @@ flowchart TB
   n16["karta-model"]
   n17["(root) · 孤立"]
   n18["scripts · 孤立"]
-  n14 -->|×9| n15
-  n3 -->|×215| n15
+  n14 -->|×8| n15
+  n3 -->|×212| n15
   n0 -->|×3| n3
   n0 -->|×3| n4
   n0 -->|×3| n5
@@ -157,19 +182,19 @@ flowchart TB
   n0 -->|×3| n9
   n0 -->|×3| n10
   n0 -->|×7| n11
-  n4 -->|×61| n14
+  n4 -->|×59| n14
   n4 -->|×86| n12
-  n5 -->|×75| n14
+  n5 -->|×73| n14
   n5 -->|×87| n12
   n15 -->|×192| n16
-  n6 -->|×62| n14
+  n6 -->|×61| n14
   n6 -->|×74| n12
-  n7 -->|×63| n14
+  n7 -->|×61| n14
   n7 -->|×93| n12
-  n8 -->|×52| n13
-  n9 -->|×74| n14
+  n8 -->|×49| n13
+  n9 -->|×72| n14
   n9 -->|×97| n12
-  n10 -->|×71| n14
+  n10 -->|×70| n14
   n10 -->|×84| n12
   n12 -->|×2| n16
   n13 -->|×109| n14
@@ -254,7 +279,7 @@ flowchart TB
   "nodes": [],
   "edges": [],
   "hierarchy": [
-    {"id":"pkg:crates/karta-core","label":"karta-core","kind":"package","parent":"workspace:.","root_path":"crates/karta-core"}
+    {"id":"pkg:crates/karta-model","label":"karta-model","kind":"package","parent":"workspace:.","root_path":"crates/karta-model"}
   ],
   "unresolved": [],
   "dropped": [],
@@ -375,8 +400,8 @@ pub struct UnresolvedRef {
   映射成候选文件（`a/b.rs`、`a/b/mod.rs`），候选不存在由索引丢弃；
 - 跨 crate 的 `use`（`use bevy_ecs::system::Query;`）：首段当 crate 名，按常见
   workspace 布局（`crates/<name>/src`、`<name>/src`、`src/<name>`…）给出该 crate 的
-  根文件与模块候选。**目录名与 `use` 里的写法可能只差连字符**（包名 `karta-core`
-  在 `use` 里写作 `karta_core`），所以 `-`/`_` 两种拼法都给。解析器拿不到仓库布局，
+  根文件与模块候选。**目录名与 `use` 里的写法可能只差连字符**（包名 `karta-view`
+  在 `use` 里写作 `karta_view`），所以 `-`/`_` 两种拼法都给。解析器拿不到仓库布局，
   多给的候选由索引按“文件是否存在”丢弃，所以外部库（`use serde::…`）不会落边，
   同 workspace 的 crate 之间才有；
 - 限定名解析纪律(全语言共用):`Type::method()` 的限定段**至少保留一段**,不能退化成
@@ -399,8 +424,8 @@ pub struct UnresolvedRef {
 
 每门语言一个独立 provider crate(`karta-js` / `karta-python` / `karta-go` /
 `karta-java` / `karta-cpp`),各自握有自己的 AST 遍历控制流、作用域规则、字段提取与
-导入路径映射;**彼此零依赖**,只向下依赖 `karta-core` 与薄工具层 `karta-treesitter`。
-图谱纪律(§6.2.2)不在语言之间复制,统一收敛在 `karta-core::FragmentBuilder`。
+导入路径映射;**彼此零依赖**,只向下依赖 `karta-model` / `karta-index` / `karta-analysis` 与薄工具层 `karta-treesitter`。
+图谱纪律(§6.2.2)不在语言之间复制,统一收敛在 `karta-index::extract::FragmentBuilder`。
 
 | 语言 | crate | 条目 | 作用域 | 导入→文件 |
 |---|---|---|---|
@@ -411,7 +436,7 @@ pub struct UnresolvedRef {
 | Go | `karta-go` | `function_declaration`、`method_declaration`(接收者即作用域) | 包(`package x` 是所有符号的作用域) | `import "example.com/mod/pkg/util"` → 按后缀匹配包目录(`mod/pkg/util`、`pkg/util`、`util`),不存在的丢掉 |
 | C/C++ | `karta-cpp` | `function_definition`(含 `void Foo::bar() {}`) | `class`/`struct`/`namespace` | `#include "x.h"` → 同名 `.h` + **同名实现文件**(`.cpp`/`.cc`/`.cxx`) |
 
-#### 6.2.2 引擎无关纪律层(`karta-core::extract::builder`)
+#### 6.2.2 引擎无关纪律层(`karta-index::extract::FragmentBuilder`)
 
 稳定 ID 拼装、作用域栈、本文件符号登记、词法消歧与限定路径收窄、定义感知的内建过滤、
 统一产出 `FileFragment` 全部收敛为 `FragmentBuilder`(见 §6.1)。语言 crate 只调用三个原语:
@@ -645,7 +670,7 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 `pom.xml`、`settings.gradle[.kts]`、`pyproject.toml`、`tsconfig.json` 与 `compile_commands.json`。
 `karta-artifacts::StaticManifestProvider` 安全读盘后交给纯函数解析，支持 workspace 成员、依赖作用域、
 本地 path/replace 对齐与包入口；不执行 `cargo metadata`、`npm`、`go list`、`mvn` 等构建命令。
-核心只消费 `ManifestModel`，因此 `karta-core` 不反向依赖 `toml`/`serde_json` 清单实现或制品 crate。
+索引层只消费模型层的 `ManifestModel` 纯数据，因此 `karta-model` / `karta-index` / `karta-analysis` / `karta-view` 不反向依赖制品 crate 或 `toml` 清单实现；`toml` 仅用于 `karta-artifacts` 的清单解析与 `karta-view` 开启 `fs` 时的 `karta.arch.toml` 读写。
 内部包依赖生成 `ManifestDep`，文件层级与入口随图持久化；外部依赖不猜边。
 
 ```json
@@ -961,9 +986,9 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 - 所有输出排序稳定；
 - 不返回整张图；不做无界字符串拼接。
 
-### 9.8 视图投影（`karta-core::view`）
+### 9.8 视图投影（`karta-view`）
 
-- 视图层是同步纯数据投影，不依赖 HTTP、MCP、异步运行时或图形库；主要视图包括
+- 视图层位于 `karta-view`，按 `arch` / `boundaries` / `domain` / `flow` / `governance` 五个二级子域与 `export` 导出子域组织（共享叶子原语在 `domain/shared`）；它是同步纯数据投影，不依赖 HTTP、MCP、异步运行时或图形库；主要视图包括
   `architecture_view`、`business_flow_view`、`domain_model_view`、`butterfly_view`、`trace_paths`、
   `dsm_view`、`treemap_view`、`contracts_view`、`data_model_view`、`cluster_view`/`reflexion_view`。
   旧 `entry_flow_view` 只保留为摘要/导出内部投影，不再是 Bridge、MCP、WASM 或前端的平行协议；
@@ -973,7 +998,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   逐级展开也无从谈起）。「有没有依赖」按完整依赖图判定，作用域投影滤掉的跨作用域边
   与文件内部符号互调都算数：只含一个源文件的子目录不会因为同文件调用不成文件对、
   跨 crate 边又落在作用域外，就被整块收进 `isolated_groups`。顶层 `src/` 只作源码根，
-  投影时省略该层但保留 `tests/`、`view/` 等真实目录；纯 `mod` 父入口声明边不参与文件级
+  投影时省略该层但保留 `tests/` 与各子域目录等真实目录；纯 `mod` 父入口声明边不参与文件级
   SCC，若同时存在真实调用/引用仍如实标环；
 - **统一逐级一层展开**（没有全量展开模式）：`expanded_containers` 只对命中的分组/目录
   生效，每个容器只产出直属文件与一级子目录，节点上的必填 `direct_child_count`
@@ -1069,7 +1094,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - 每文件保留五信号贡献、置信度/margin/熵、主/次角色和精确 `file:line` 泄露证据；域级输出
     异味与 Martin 不稳定性。V-measure、homogeneity/completeness、Eaddy DoS/DoF 和目录纯度
     与 Alluvial 共用同一列联表；
-  - `crates/karta-core/tests/domain_eval.rs` 以纯 Rust MoJoFM（含/剔除 Dock）、c2c@33/50/66、
+  - `crates/karta-view/tests/domain_eval.rs` 以纯 Rust MoJoFM（含/剔除 Dock）、c2c@33/50/66、
     ARI 和 false-strip rate 执行 L0–L6 回归；技术分层 L2 的 MoJoFM/ARI 必须 ≥0.85，高扇入
     核心业务实体误剥离率必须为 0；
   - MDL 仅对完整分配表折叠 ≥85% 主导目录，少量人工改派只生成精确 pin；`arch_init_draft`
@@ -1163,7 +1188,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   协议/健康态/scope/路径前缀/端点预算、DataModel 的模式/焦点表/scope/仅共写/外键跳数/表预算；
   不保存坐标，旧 JSON 缺字段取默认值。Web 默认开启传递约简；
 
-### 9.9 工程图导出（`karta-core::export`）
+### 9.9 工程图导出（`karta-view::export`）
 
 - 导出器只消费**已算好的视图投影**（[`ViewSnapshot`] 11 个变体），把它归一化成一份中间图
   `Diagram`（节点/分组/边/时序消息 + 形状 + 告警标记），再由 `mermaid`/`d2`/`likec4`
@@ -1291,7 +1316,7 @@ client → tools/call {name, arguments}
   PUT 的 403/428/412/400/200 状态机见 `docs/protocol.md` §5；
   `/api/export` 只读返回 `{content, format, view, truncated, node_count, edge_count, hints}`，
   非法 `view`/`format` 或 `path` 视图缺 `focus`/`to` 一律 400；
-  参数、过滤与预算直接适配 `karta-core` 查询，不在服务层实现图算法。
+  参数、过滤与预算直接适配 `karta-analysis` 查询，不在服务层实现图算法。
   `/api/view/contracts` 接受 `protocols`/`health`/`scope`/`path_prefix`/`limit`（默认 100），
   `/api/view/data` 接受 `mode=ownership|erd`/`focus_table`/`scope`/`shared_writes_only`/`erd_hops`/`limit`
   （默认 `ownership`/1/80），非法枚举值返回 400，越界预算由核心确定性收敛；
@@ -1302,9 +1327,10 @@ client → tools/call {name, arguments}
 - `/api/source` 拒绝绝对路径、任何 `..` 与盘符前缀，并对候选路径执行 `canonicalize`
   和 `starts_with(root)`；符号链接逃逸同样拒绝。每次最多返回 200 行；
 - 非 Git 工作区的 `/api/git-diff` 返回 `{"files":[],"available":false}`，不是 500；
-- `karta-core` 默认特性为 `fs`。`viz-web` 使用 `default-features=false`，清单与状态
-  类型仍可序列化，但索引、磁盘加载和源码精度审计不编译；`ignore`、`toml`、`toml_edit`
-  都是 `fs` 可选依赖，WASM 不编译它们；
+- 四层引擎 crate 默认特性均为 `fs`；`karta-viz-web` 对 `karta-model` / `karta-index` /
+  `karta-analysis` / `karta-view` 全部使用 `default-features = false`。清单与状态类型仍可
+  序列化，但文件发现/索引、增量会话、磁盘加载、`karta.arch.toml` 解析和源码精度审计都不
+  编译；`ignore`、`toml`、`toml_edit` 都是 `fs` 可选依赖，WASM 不编译它们；
 - `VizEngine` 接收 `graph.json` 与可选清单，输出查询/视图 JSON 字符串，含 `contracts()`、
   `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)`、
   `domains()`、`alignment()`、可选 spec 的 `treemap()`、`preview_mdl_patch()`、
@@ -1563,7 +1589,7 @@ max_file_bytes = 1048576
   SCC 摘要、六语言 CFG/洋葱拆分、懒 ICFG、调用上下文、逐路径事务回滚、CDG/DNF/早退锚点和快照降级；
   DomainModel 验证字段、作用域、角色、降噪和旧图降级，Contracts 验证协议/健康态/过滤/预算与占位节点语义，
   DataModel 验证四种所有权状态、双风险共存、ERD 切片与预算，综合夹具比较各视图 JSON；
-- **流程黄金门禁**：`karta-core/tests/flow_engine.rs` 覆盖核心算法；`karta-cli/tests/flow_golden.rs`
+- **流程黄金门禁**：`karta-view/tests/flow_engine.rs` 覆盖核心算法；`karta-cli/tests/flow_golden.rs`
   用真实解析器跑 TS + Axum/Gin/Spring/FastAPI 双场景，断言全终态、隐性写、提交/回滚和一致性风险；
   `flowSwimlaneLayout.test.ts` 直接调用真实 elkjs，硬性检查零重叠、泳道带、主干方向、早退距离与边包络；
 - **解析器夹具**：`karta-rust/src/tests.rs` 与 `karta-{js,python,go,java,cpp}/src/tests.rs`，
@@ -1683,7 +1709,7 @@ max_file_bytes = 1048576
 
 1. **trait 方法解析**：v1 只按名字 + impl 块匹配；是否需要更精确的 receiver 类型推断？
 2. **宏**：`macro_rules!` 生成的项是否展开？v1 不展开，可能漏边。
-3. ~~**内容 hash**：用 `blake3` 还是 `sha2`？~~ 已定：`karta-core` 内置 64 位
+3. ~~**内容 hash**：用 `blake3` 还是 `sha2`？~~ 已定：`karta-index` 内置 64 位
    FNV-1a。它只用于"内容变没变"，碰撞概率与文件规模无关，不值得为此引入加密哈希
    依赖；若将来要做跨机器缓存共享，再换 `blake3`。
 4. **存储格式**：JSON 便于调试；10 万节点以上是否换二进制（postcard/bincode）？
@@ -1699,18 +1725,18 @@ max_file_bytes = 1048576
 | `serde`/`serde_json` | 图/清单/协议序列化 | 核心依赖 |
 | `thiserror` | 错误类型 | 核心依赖 |
 | `ignore` | `.gitignore` 感知的文件遍历 | 仅核心 `fs` 特性；WASM 不编译 |
-| `toml` 0.9 | `karta.arch.toml` 与 Cargo/Python 清单解析 | MIT/Apache-2.0；仅核心 `fs` 特性与 `karta-artifacts`/宿主 crate；**不进** `karta-viz-web` 依赖树 |
-| `toml_edit` 0.22（当前锁定 0.22.27） | ArchSpec v2 保真局部补丁与 Unified Diff 前的文档编辑 | MIT/Apache-2.0；`default-features=false` + `parse/display`，仅核心 `fs`；MSRV 1.88 兼容，**不进** WASM；SHA-256 为纯 Rust 自实现，无新增哈希 crate |
-| `oxc_resolver` 11.23.0 | TS paths/extends/references、package exports 与扩展名回溯 | MIT；**仅** `karta-artifacts`，使用纯内存 `FileSystem`，不执行构建、不读源码内容、不进 core/WASM；11.24+ 的更高 MSRV 不引入 |
+| `toml` 0.9 | `karta.arch.toml` 与 Cargo/Python 清单解析 | MIT/Apache-2.0；仅 `karta-view` 的 `fs` 特性、`karta-artifacts` 清单解析与宿主 crate 使用；**不进** `karta-viz-web` 依赖树 |
+| `toml_edit` 0.22（当前锁定 0.22.27） | ArchSpec v2 保真局部补丁与 Unified Diff 前的文档编辑 | MIT/Apache-2.0；`default-features=false` + `parse/display`，仅 `karta-view` 的 `fs`；MSRV 1.88 兼容，**不进** WASM；SHA-256 为纯 Rust 自实现，无新增哈希 crate |
+| `oxc_resolver` 11.23.0 | TS paths/extends/references、package exports 与扩展名回溯 | MIT；**仅** `karta-artifacts`，使用纯内存 `FileSystem`，不执行构建、不读源码内容、不进四层引擎/WASM；11.24+ 的更高 MSRV 不引入 |
 | `tiny_http` 0.12 | 同步只读本地 HTTP Bridge | MIT/Apache-2.0；仅 `karta-viz-server` |
 | `wasm-bindgen` 0.2.120 | `VizEngine` WASM 绑定 | MIT/Apache-2.0；仅 `karta-viz-web` |
-| `tree-sitter` | 语法树运行期 | `karta-treesitter` 与各语言 crate；**不进** `karta-core` / `karta-viz-web` |
+| `tree-sitter` | 语法树运行期 | `karta-treesitter` 与各语言 crate；**不进**四层引擎 crate 或 `karta-viz-web` |
 | `tree-sitter-rust` | Rust 语法树 | 仅 `karta-rust` |
 | `tree-sitter-javascript` / `-typescript` | JS/TS 语法树 | 仅 `karta-js` |
 | `tree-sitter-python` / `-go` / `-java` / `-cpp` | 各语言语法树 | 分别仅 `karta-python` / `karta-go` / `karta-java` / `karta-cpp` |
-| `sqlparser` 0.58.0 | `.sql` DDL/迁移与源码嵌入式 SQL 的 AST 解析 | **Apache-2.0**；`default-features=false` + `features=["std"]`（serde/bigdecimal/visitor/recursive-protection 全关）；**仅** `karta-artifacts` 依赖，`karta-core` 与 `karta-viz-web` 的依赖树里没有它 |
+| `sqlparser` 0.58.0 | `.sql` DDL/迁移与源码嵌入式 SQL 的 AST 解析 | **Apache-2.0**；`default-features=false` + `features=["std"]`（serde/bigdecimal/visitor/recursive-protection 全关）；**仅** `karta-artifacts` 依赖，四层引擎 crate 与 `karta-viz-web` 的依赖树里没有它 |
 | `clap` | CLI 参数 | 仅 CLI |
-| `notify` 8 | `karta mcp` 的原生 OS 文件事件（inotify / ReadDirectoryChangesW / FSEvents） | CC0-1.0 或 Artistic-2.0；**仅** `karta-cli` 依赖，`karta-core` / `karta-mcp` / `karta-viz-web` 的依赖树里没有它；不可用时查询期自动升级全量对账，不阻断启动 |
+| `notify` 8 | `karta mcp` 的原生 OS 文件事件（inotify / ReadDirectoryChangesW / FSEvents） | CC0-1.0 或 Artistic-2.0；**仅** `karta-cli` 依赖，四层引擎 crate / `karta-mcp` / `karta-viz-web` 的依赖树里没有它；不可用时查询期自动升级全量对账，不阻断启动 |
 | `tempfile` | 测试临时目录 | 仅 dev |
 | `react` / `react-dom` | Web 工作台组件 | MIT；仅 `web/` |
 | `@xyflow/react` | 富节点关系图与交互 | MIT；仅 `web/` |

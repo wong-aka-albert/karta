@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const viewsDir = fileURLToPath(new URL("./views", import.meta.url));
 const stylesEntry = fileURLToPath(new URL("./styles.css", import.meta.url));
 
-/** 13 个用户可见视图文件：全部必须直接使用共享 ViewShell。 */
+/** 12 个用户可见视图文件：全部必须直接使用共享 ViewShell。 */
 const VIEW_FILES = [
   "ArchView.tsx",
   "DsmView.tsx",
@@ -18,7 +18,6 @@ const VIEW_FILES = [
   "TreemapView.tsx",
   "DomainAlignmentView.tsx",
   "ReflexionView.tsx",
-  "DomainView.tsx",
   "FlowView.tsx",
 ];
 
@@ -28,7 +27,7 @@ function stripComments(source: string): string {
 }
 
 describe("工作台布局契约：静态守门", () => {
-  it("13 个视图全部直接渲染唯一 ViewShell", () => {
+  it("12 个视图全部直接渲染唯一 ViewShell", () => {
     for (const file of VIEW_FILES) {
       const source = stripComments(readFileSync(`${viewsDir}/${file}`, "utf8"));
       expect(source, `${file} 必须使用共享 ViewShell`).toContain("<ViewShell");

@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use karta_view::{
-    AnalysisMode, BusinessFlowView, CfgExtractorRegistry, ExtractorRegistry, FlowOptions, Graph,
-    IcfgBuildOptions, IndexOptions, Language, NodeKind, PipelineSlot, Relation, Result,
-    SourceReader, SourceSlice, build_business_icfg, business_flow_view_from_icfg,
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, CfgExtractorRegistry, IcfgBuildOptions, SourceReader, SourceSlice,
+    build_business_icfg,
 };
+use karta_index::{ExtractorRegistry, IndexOptions};
+use karta_model::{Graph, Language, NodeKind, PipelineSlot, Relation, Result};
+use karta_view::{BusinessFlowView, business_flow_view_from_icfg};
 use tempfile::TempDir;
 
 const USER_ENDPOINT: &str = "endpoint:http:GET:/api/users/{param}";
@@ -326,7 +329,7 @@ impl Project {
             &options,
             &self.cfg,
             &Reader { root: &self.root },
-            &karta_view::LazyCfgCache::default(),
+            &karta_analysis::LazyCfgCache::default(),
         );
         business_flow_view_from_icfg(
             &self.graph,
@@ -389,11 +392,11 @@ fn assert_user_outcomes(view: &BusinessFlowView) {
                 && row
                     .effects
                     .iter()
-                    .any(|effect| effect.kind == karta_view::EffectKind::CacheRead)
+                    .any(|effect| effect.kind == karta_model::EffectKind::CacheRead)
                 && row.effects.iter().all(|effect| {
                     !matches!(
                         effect.kind,
-                        karta_view::EffectKind::CacheWrite | karta_view::EffectKind::EventEmit
+                        karta_model::EffectKind::CacheWrite | karta_model::EffectKind::EventEmit
                     )
                 })
         }),
@@ -405,11 +408,11 @@ fn assert_user_outcomes(view: &BusinessFlowView) {
                 && row
                     .effects
                     .iter()
-                    .any(|effect| effect.kind == karta_view::EffectKind::CacheWrite)
+                    .any(|effect| effect.kind == karta_model::EffectKind::CacheWrite)
                 && row
                     .effects
                     .iter()
-                    .any(|effect| effect.kind == karta_view::EffectKind::EventEmit)
+                    .any(|effect| effect.kind == karta_model::EffectKind::EventEmit)
         }),
         "DB success must expose both implicit writes"
     );
@@ -421,13 +424,13 @@ fn assert_user_outcomes(view: &BusinessFlowView) {
     assert!(
         effects
             .iter()
-            .any(|effect| effect.kind == karta_view::EffectKind::CacheWrite),
+            .any(|effect| effect.kind == karta_model::EffectKind::CacheWrite),
         "missing implicit cache write"
     );
     assert!(
         effects
             .iter()
-            .any(|effect| effect.kind == karta_view::EffectKind::EventEmit),
+            .any(|effect| effect.kind == karta_model::EffectKind::EventEmit),
         "missing audit event"
     );
     assert!(
@@ -441,8 +444,8 @@ fn assert_order_rollback(orders: &BusinessFlowView) {
         orders.outcomes.iter().any(|row| {
             !row.is_early_exit
                 && row.effects.iter().any(|effect| {
-                    effect.kind == karta_view::EffectKind::DbWrite
-                        && effect.status == karta_view::EffectStatus::Committed
+                    effect.kind == karta_model::EffectKind::DbWrite
+                        && effect.status == karta_analysis::EffectStatus::Committed
                 })
         }),
         "normal path must commit DB: {:#?}",
@@ -452,11 +455,11 @@ fn assert_order_rollback(orders: &BusinessFlowView) {
         orders.outcomes.iter().any(|row| {
             row.is_early_exit
                 && row.effects.iter().any(|effect| {
-                    effect.kind == karta_view::EffectKind::DbWrite
-                        && effect.status == karta_view::EffectStatus::RolledBack
+                    effect.kind == karta_model::EffectKind::DbWrite
+                        && effect.status == karta_analysis::EffectStatus::RolledBack
                 })
                 && row.effects.iter().any(|effect| {
-                    effect.kind == karta_view::EffectKind::EventEmit
+                    effect.kind == karta_model::EffectKind::EventEmit
                         && effect.consistency_risk.is_some()
                 })
         }),
@@ -606,8 +609,8 @@ fn golden_spring_pipeline_advice_di_and_exception_mapping() {
         checked.outcomes.iter().any(|row| {
             row.is_early_exit
                 && row.effects.iter().any(|effect| {
-                    effect.kind == karta_view::EffectKind::DbWrite
-                        && effect.status == karta_view::EffectStatus::Committed
+                    effect.kind == karta_model::EffectKind::DbWrite
+                        && effect.status == karta_analysis::EffectStatus::Committed
                         && effect.consistency_risk.is_some()
                 })
         }),
@@ -666,15 +669,18 @@ fn golden_entry_discovery_prioritizes_http_for_every_backend() {
         ("app.py", FASTAPI),
     ] {
         let project = project(path, source);
-        let candidates =
-            karta_view::discover_entry_points(&project.graph, &FlowOptions::default().filters, 15);
+        let candidates = karta_analysis::flow::discover_entry_points(
+            &project.graph,
+            &FlowOptions::default().filters,
+            15,
+        );
         assert_eq!(
             candidates.first().map(|entry| entry.kind),
             Some(NodeKind::ApiEndpoint)
         );
         assert_eq!(
             candidates.first().map(|entry| entry.entry_kind),
-            Some(karta_view::EntryKind::HttpEndpoint)
+            Some(karta_model::EntryKind::HttpEndpoint)
         );
     }
 }

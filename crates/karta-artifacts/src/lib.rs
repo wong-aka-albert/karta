@@ -49,10 +49,11 @@ mod tests;
 use std::path::Path;
 
 use karta_index::{
-    ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ExtractorRegistry, FileFragment, Graph,
-    IndexCache, IndexManifest, IndexOptions, IndexResult, KartaError, Result, SourceFile,
+    ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ExtractorRegistry, FileFragment,
+    IndexCache, IndexManifest, IndexOptions, IndexResult, SourceFile,
     build_index_cached_with_artifacts_and_manifests,
 };
+use karta_model::{Graph, KartaError, Result};
 
 pub use data::data::DataExtractor;
 pub use events::events::EventExtractor;

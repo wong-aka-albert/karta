@@ -5,11 +5,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use karta_analysis::flow::{FlowOptions, entry_flow_view};
+use karta_analysis::{QueryOptions, trace_paths};
+use karta_index::{GraphFile, IndexManifest};
+use karta_model::{EdgeScope, NodeKind, Relation};
 use karta_view::{
-    ArchOptions, ButterflyOptions, DomainOptions, DsmOptions, EdgeScope, FlowOptions, GraphFile,
-    IndexManifest, NodeKind, QueryOptions, Relation, TreemapOptions, architecture_view,
-    audit_overlay, butterfly_view, domain_model_view, dsm_view, entry_flow_view, impact_overlay,
-    trace_paths, treemap_view,
+    ArchOptions, ButterflyOptions, DomainOptions, DsmOptions, TreemapOptions, architecture_view,
+    audit_overlay, butterfly_view, domain_model_view, dsm_view, impact_overlay, treemap_view,
 };
 
 fn check_time(name: &str, started: Instant) {

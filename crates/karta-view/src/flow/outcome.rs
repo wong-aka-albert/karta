@@ -223,9 +223,9 @@ fn effect_signature(effects: &[FlowEffect]) -> String {
         .filter(|effect| {
             !matches!(
                 effect.kind,
-                crate::EffectKind::TxBegin
-                    | crate::EffectKind::TxCommit
-                    | crate::EffectKind::TxSavepoint
+                karta_model::pipeline::EffectKind::TxBegin
+                    | karta_model::pipeline::EffectKind::TxCommit
+                    | karta_model::pipeline::EffectKind::TxSavepoint
             )
         })
         .map(|effect| {
@@ -783,8 +783,9 @@ fn side_effect_slice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EffectKind, EffectModality};
     use karta_analysis::icfg::{EffectStatus, FlowLaneKind, IcfgNode};
+    use karta_model::effects::EffectModality;
+    use karta_model::pipeline::EffectKind;
 
     fn node(id: &str, kind: IcfgNodeKind, predicate: Option<&str>) -> IcfgNode {
         IcfgNode {

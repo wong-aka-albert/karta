@@ -34,12 +34,6 @@ describe("View Recipe URL 持久化", () => {
     recipe.flowIncludeCallers = false;
     recipe.flowShowPure = true;
     recipe.flowMode = "decision_tree";
-    recipe.domainScope = "crates/karta-core";
-    recipe.domainLimit = 120;
-    recipe.domainHideTests = false;
-    recipe.hideIsolated = false;
-    recipe.hideScaffolding = false;
-    recipe.includeSignatureRefs = true;
     recipe.archScope = "crates/karta-core";
     recipe.dsmScope = "crates/karta-viz-server";
     recipe.dsmGranularity = "directory";
@@ -108,19 +102,17 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.filters.relations).toEqual(["calls"]);
     expect(decoded.flowDepth).toBe(defaultRecipe().flowDepth);
     expect(decoded.flowHideTests).toBe(true);
-    expect(decoded.domainLimit).toBe(36);
-    expect("domainId" in decoded).toBe(false);
-    expect(decoded.hideScaffolding).toBe(true);
     expect(parseRecipe("").view).toBe("architecture");
     expect(parseRecipe("v=flow").flowMode).toBe("swimlane");
     expect(parseRecipe("v=flow").flowIncludeCallers).toBe(true);
     expect(parseRecipe("v=flow").flowShowPure).toBe(false);
-    expect(parseRecipe("v=domain").domainScope).toBeNull();
-    // 旧业务域 L3 深链参数不再进入 recipe/URL；目录 scope 仍保留给 ArchView 兜底。
-    const legacy = parseRecipe("v=domain&domain_id=order&domain_scope=");
-    expect(legacy.domainScope).toBeNull();
+    // 旧版领域类型模型已下线：旧 `v=domain` 深链回退默认物理架构，旧参数不再进入配方或 URL。
+    const legacy = parseRecipe("v=domain&domain_id=order&domain_scope=src/order");
+    expect(legacy.view).toBe("architecture");
     expect("domainId" in legacy).toBe(false);
-    expect(serializeRecipe({ ...legacy, domainId: "order" } as ViewRecipe)).not.toContain("domain_id");
+    expect("domainScope" in legacy).toBe(false);
+    expect(serializeRecipe(legacy)).not.toContain("domain_id");
+    expect(serializeRecipe(legacy)).not.toContain("domain_scope");
   });
 
   it("contracts 视图的协议/健康态/作用域/前缀/预算完整往返", () => {
@@ -188,7 +180,7 @@ describe("View Recipe URL 持久化", () => {
   });
 
   it("旧 7 个视图值全部保持可解析，非法协议/健康态被过滤并收敛预算", () => {
-    for (const view of ["architecture", "dsm", "treemap", "flow", "butterfly", "path", "domain"]) {
+    for (const view of ["architecture", "dsm", "treemap", "flow", "butterfly", "path"]) {
       expect(parseRecipe(`v=${view}`).view).toBe(view);
     }
     const decoded = parseRecipe(
@@ -298,8 +290,8 @@ describe("架构/DSM 作用域与矩阵上限的 URL 往返", () => {
   });
 });
 
-describe("v1 URL 协议：13 个子形态与三工作台", () => {
-  /** 13 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
+describe("v1 URL 协议：12 个子形态与三工作台", () => {
+  /** 12 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
   const VIEW_WORKBENCH: ReadonlyArray<[string, string]> = [
     ["architecture", "dependencies"],
     ["dsm", "dependencies"],
@@ -312,12 +304,11 @@ describe("v1 URL 协议：13 个子形态与三工作台", () => {
     ["treemap", "domains"],
     ["alignment", "domains"],
     ["reflexion", "domains"],
-    ["domain", "domains"],
     ["flow", "flow"],
   ];
 
-  it("13 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
-    expect(VIEW_WORKBENCH).toHaveLength(13);
+  it("12 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
+    expect(VIEW_WORKBENCH).toHaveLength(12);
     for (const [view, workbench] of VIEW_WORKBENCH) {
       const parsed = parseRecipe(`#v=${view}`);
       expect(parsed.view).toBe(view);
@@ -340,7 +331,6 @@ describe("v1 URL 协议：13 个子形态与三工作台", () => {
       ["#v=domain_governance&treemap_mode=logical", "domain_governance", "domains"],
       ["#v=alignment&treemap_mode=logical", "alignment", "domains"],
       ["#v=reflexion&reflexion_mode=reflect", "reflexion", "domains"],
-      ["#v=domain&domain_scope=crates%2Fcore", "domain", "domains"],
       ["#v=treemap&audit=1", "treemap", "domains"],
       ["#v=flow&lane=file&flow_mode=topology", "flow", "flow"],
     ];

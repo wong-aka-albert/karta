@@ -1,6 +1,6 @@
 //! Phase 2 的性能红线:局部重链**不得**重建全图候选表(`Linker::new`)。
 //!
-//! 这条断言依赖进程内的全局计数([`karta_view::link::linker_build_count`]),所以本文件
+//! 这条断言依赖进程内的全局计数([`karta_index::link::linker_build_count`]),所以本文件
 //! 只放**一个**测试函数、按阶段顺序测量增量:同一个测试二进制里没有别的用例并发调用
 //! `Linker::new`,差值才可信(测试内的参照构建会先测基线与自身增量)。
 
@@ -10,18 +10,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use karta_view::Relation;
-use karta_view::extract::{
-    ArtifactRegistry, Extractor, ExtractorRegistry, FileFragment, Language, ModuleResolution,
-    SourceFile, UnresolvedRef,
+use karta_index::link::linker_build_count;
+use karta_index::session::IncrementalSession;
+use karta_index::{
+    ArtifactRegistry, Extractor, ExtractorRegistry, FileFragment, ModuleResolution, SourceFile,
+    UnresolvedRef,
 };
-use karta_view::graph::{Confidence, Edge, Node, NodeKind, Provenance};
-use karta_view::hierarchy::ManifestModel;
-use karta_view::index::{
+use karta_index::{
     IndexOptions, ManifestProvider, build_index_cached_with_artifacts_and_manifests,
 };
-use karta_view::link::linker_build_count;
-use karta_view::session::IncrementalSession;
+use karta_model::Language;
+use karta_model::Relation;
+use karta_model::hierarchy::ManifestModel;
+use karta_model::{Confidence, Edge, Node, NodeKind, Provenance};
 
 //--------------------------------------------------------------- 迷你解析器
 
@@ -33,7 +34,7 @@ impl Extractor for MiniRust {
         Language::Rust
     }
 
-    fn extract(&self, file: &SourceFile<'_>) -> karta_view::Result<FileFragment> {
+    fn extract(&self, file: &SourceFile<'_>) -> karta_model::Result<FileFragment> {
         let mut fragment = FileFragment::default();
         let file_node = format!("file:{}", file.path);
         let mut current: Option<String> = None;
@@ -114,7 +115,7 @@ impl ManifestProvider for CountingProvider {
         "counting-linker-test"
     }
 
-    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_view::Result<ManifestModel> {
+    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_model::Result<ManifestModel> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(ManifestModel::default())
     }
@@ -125,7 +126,7 @@ impl ManifestProvider for CountingProvider {
         _manifests: &[PathBuf],
         _source_files: &[PathBuf],
         imports: &[UnresolvedRef],
-    ) -> karta_view::Result<Vec<ModuleResolution>> {
+    ) -> karta_model::Result<Vec<ModuleResolution>> {
         self.resolves.fetch_add(1, Ordering::SeqCst);
         Ok(imports
             .iter()
@@ -217,7 +218,7 @@ fn reference(root: &Path) -> BTreeMap<String, String> {
         &registry(),
         &ArtifactRegistry::new(),
         None,
-        &karta_view::IndexCache::default(),
+        &karta_index::IndexCache::default(),
     )
     .expect("全量构建");
     let mut edges: Vec<String> = result
@@ -247,7 +248,7 @@ fn reference(root: &Path) -> BTreeMap<String, String> {
     described
 }
 
-fn session_semantics(sync: &karta_view::session::SessionSync) -> BTreeMap<String, String> {
+fn session_semantics(sync: &karta_index::session::SessionSync) -> BTreeMap<String, String> {
     let mut edges: Vec<String> = sync
         .graph
         .edges()

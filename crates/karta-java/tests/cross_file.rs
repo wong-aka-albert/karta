@@ -4,17 +4,18 @@
 //! 夹具刻意只放 Java 文件:本 crate 只注册 `JavaExtractor`,跨语言隔离由宿主的
 //! 注册表保证。
 //!
-//! 注意:`karta_analysis::link::accepts` 规定**无限定**的 `calls` 引用只匹配自由函数,
+//! 注意:`karta_index::link::accepts` 规定**无限定**的 `calls` 引用只匹配自由函数,
 //! 方法必须靠限定路径(`Helper.run()`)收窄,所以同包跨文件的可解析目标是类型引用
 //! (`new Handler()`),而不是裸方法调用。
 
 use std::fs;
 
-use karta_analysis::{
-    Confidence, EdgeScope, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions,
-    IndexResult, Relation, build_index_cached, display_path,
+use karta_index::{
+    ExtractorRegistry, GraphFile, IndexCache, IndexOptions, IndexResult, build_index_cached,
+    display_path,
 };
 use karta_java::JavaExtractor;
+use karta_model::{Confidence, EdgeScope, Graph, Relation};
 
 /// 建一个 Java 工作区:一个跨包静态调用、一个同包跨文件调用。
 fn workspace() -> tempfile::TempDir {

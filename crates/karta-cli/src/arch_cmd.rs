@@ -17,11 +17,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use karta_index::{GraphFile, display_path};
+use karta_model::filter::FilterOptions;
 use karta_view::{
-    ARCH_SPEC_FILE, ArchBaseline, ArchInitOptions, BaselineDiff, ClusterOptions, FilterOptions,
-    GraphFile, ReflexionEdge, ReflexionOptions, ReflexionState, ReflexionView, arch_init_draft,
-    compare_baseline, display_path, find_arch_spec, load_arch_baseline, load_arch_spec,
-    reflexion_to_sarif, reflexion_view, save_arch_baseline_atomic,
+    ARCH_SPEC_FILE, ArchBaseline, ArchInitOptions, BaselineDiff, ClusterOptions, ReflexionEdge,
+    ReflexionOptions, ReflexionState, ReflexionView, arch_init_draft, compare_baseline,
+    find_arch_spec, load_arch_baseline, load_arch_spec, reflexion_to_sarif, reflexion_view,
+    save_arch_baseline_atomic,
 };
 
 use crate::CliExitError;
@@ -585,7 +587,7 @@ fn arch_init(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_view::{Confidence, Edge, Graph, Node, NodeKind, Relation};
+    use karta_model::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 
     /// 一个 `web → core` 违规的已索引工作区(含规则文件)。
     struct Fixture {

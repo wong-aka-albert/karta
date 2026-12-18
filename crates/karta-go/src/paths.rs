@@ -4,10 +4,10 @@
 //! `go.mod` 才知道,而解析器**不碰磁盘**:所以把路径的所有后缀都作为包目录候选交出去,
 //! 由索引阶段按「工作区里真实存在的目录」筛选与去重。
 //!
-//! 候选一律以 `/` 结尾 —— [`karta_analysis::FragmentBuilder::push_file_import`] 原样拼接
-//! `file:<target>`,由 `karta_analysis::index` 识别尾斜杠并归一化成 `dir:<path>` 包节点。
+//! 候选一律以 `/` 结尾 —— [`karta_index::FragmentBuilder::push_file_import`] 原样拼接
+//! `file:<target>`,由 `karta_index::index` 识别尾斜杠并归一化成 `dir:<path>` 包节点。
 
-use karta_analysis::strip_quotes;
+use karta_index::strip_quotes;
 
 /// `import "example.com/mod/pkg/util"` → 包目录候选(按后缀,越长越精确)。
 ///

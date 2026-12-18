@@ -64,9 +64,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use karta_index::{
-    EffectKind, FileFragment, FlowFileFacts, Language, MayThrowFact, NodeKind, RawEffect,
-    SourceFile, StateScope, TxPropagation, canonical_event_topic, canonical_table_name,
-    event_channel_id,
+    FileFragment, SourceFile, canonical_event_topic, canonical_table_name, event_channel_id,
+};
+use karta_model::{
+    EffectKind, FlowFileFacts, Language, MayThrowFact, NodeKind, RawEffect, StateScope,
+    TxPropagation,
 };
 
 use super::cache::{self};
@@ -759,7 +761,7 @@ struct FnIndex {
 }
 
 impl FnIndex {
-    fn build(language: Language, nodes: &[karta_index::Node]) -> Self {
+    fn build(language: Language, nodes: &[karta_model::Node]) -> Self {
         let mut spans: Vec<FnSpan> = nodes
             .iter()
             .filter(|node| matches!(node.kind, NodeKind::Function | NodeKind::Method))
@@ -805,7 +807,7 @@ impl FnIndex {
 }
 
 /// 从一个 AST 节点还原函数作用域与形参。
-fn build_span(language: Language, node: &karta_index::Node) -> FnSpan {
+fn build_span(language: Language, node: &karta_model::Node) -> FnSpan {
     let mut span = FnSpan {
         id: node.id.clone(),
         start: node.line,
@@ -4416,7 +4418,7 @@ fn declares_type(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_index::Node;
+    use karta_model::Node;
 
     fn node(id: &str, kind: NodeKind, line: u32, end_line: u32, signature: &str) -> Node {
         Node {

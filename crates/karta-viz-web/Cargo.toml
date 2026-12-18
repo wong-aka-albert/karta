@@ -10,6 +10,9 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+karta-model = { path = "../karta-model", default-features = false }
+karta-index = { path = "../karta-index", default-features = false }
+karta-analysis = { path = "../karta-analysis", default-features = false }
 karta-view = { path = "../karta-view", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }

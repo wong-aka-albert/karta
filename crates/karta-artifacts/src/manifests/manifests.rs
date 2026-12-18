@@ -60,8 +60,8 @@
 //!
 //! ## 消费的 `karta-index`/`karta-model` 契约
 //!
-//! - `karta_index::graph::EdgeScope`;
-//! - `karta_index::hierarchy::{PackageDescriptor, ManifestDependency, ManifestModel}`;
+//! - `karta_model::graph::EdgeScope`;
+//! - `karta_model::hierarchy::{PackageDescriptor, ManifestDependency, ManifestModel}`;
 //! - `karta_index::index::ManifestProvider`(`fs` 特性)。
 //!
 //! 本模块只把清单事实翻译成这三组纯数据,不做图遍历、不做落盘、不改任何 core 类型;
@@ -71,10 +71,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use karta_index::graph::EdgeScope;
-use karta_index::hierarchy::{ManifestDependency, ManifestModel, PackageDescriptor};
+use karta_index::ManifestFileKind;
 use karta_index::index::ManifestProvider;
-use karta_index::{KartaError, ManifestFileKind, Result};
+use karta_model::graph::EdgeScope;
+use karta_model::hierarchy::{ManifestDependency, ManifestModel, PackageDescriptor};
+use karta_model::{KartaError, Result};
 
 /// 提供者注册名(参与增量缓存口径,改名会触发全量重建)。
 pub const PROVIDER_NAME: &str = "manifests";
@@ -93,7 +94,7 @@ pub fn is_manifest_path(path: &str) -> bool {
     ManifestFileKind::from_path(path).is_some()
 }
 
-/// 清单种类对应的语言短名(与 [`karta_index::Language::as_str`] 同一口径)。
+/// 清单种类对应的语言短名(与 [`karta_model::Language::as_str`] 同一口径)。
 ///
 /// `package.json` 的 TS/JS 之分要看 `devDependencies`/`types` 字段,解析时单独推断;
 /// `tsconfig.json`(Step 4 的路径解析上下文)与编译数据库不产出包,故为 `None`。
@@ -746,9 +747,9 @@ impl ManifestProvider for StaticManifestProvider {
         let mut output = Vec::new();
         for resolution in resolved {
             let provenance = if resolution.is_cpp_importer() {
-                karta_index::Provenance::ExactCompiler
+                karta_model::Provenance::ExactCompiler
             } else {
-                karta_index::Provenance::StaticNormalized
+                karta_model::Provenance::StaticNormalized
             };
             let importer = format!("file:{}", resolution.importer);
             for target in resolution.targets {

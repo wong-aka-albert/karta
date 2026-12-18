@@ -21,7 +21,7 @@ use karta_model::pipeline::{DiBinding, EffectKind, FlowFileFacts, RawEffect, TxP
 
 /// 源码供应接口；Native 在宿主实现，WASM 不实现磁盘读取。
 pub trait SourceReader: Send + Sync {
-    fn read_source(&self, rel_path: &str) -> crate::Result<Option<SourceSlice>>;
+    fn read_source(&self, rel_path: &str) -> karta_model::Result<Option<SourceSlice>>;
 }
 
 /// 一次按需读取的源码切片。
@@ -29,7 +29,7 @@ pub trait SourceReader: Send + Sync {
 pub struct SourceSlice {
     pub path: String,
     pub hash: String,
-    pub language: crate::Language,
+    pub language: karta_model::Language,
     pub source: String,
 }
 
@@ -400,7 +400,7 @@ pub fn resolve_dispatch(
                 !node.is_test_heuristic()
                     && matches!(
                         node.kind,
-                        crate::NodeKind::Function | crate::NodeKind::Method
+                        karta_model::NodeKind::Function | karta_model::NodeKind::Method
                     )
                     && node.label == method
                     && symbol_in_scope(&node.id, &binding.implementation)
@@ -509,8 +509,8 @@ pub fn build_summary_icfg(graph: &Graph, entry: &str, options: &FlowOptions) -> 
             .any(|edge| edge.relation == Relation::CallsEndpoint && edge.dst == entry);
         let lane = if is_client {
             FlowLaneKind::Client
-        } else if node.kind == crate::NodeKind::DbTable
-            || node.kind == crate::NodeKind::EventChannel
+        } else if node.kind == karta_model::NodeKind::DbTable
+            || node.kind == karta_model::NodeKind::EventChannel
         {
             FlowLaneKind::DataCache
         } else {
@@ -660,7 +660,7 @@ impl IcfgBuilder<'_> {
     fn build(&mut self, entry: &str) -> BusinessIcfg {
         let roots: Vec<String> = match self.graph.node(entry).map(|node| node.kind) {
             Some(NodeKind::ApiEndpoint) => {
-                let mut edges: Vec<&crate::Edge> = self
+                let mut edges: Vec<&karta_model::Edge> = self
                     .graph
                     .out_edges(entry)
                     .filter(|edge| edge.relation == Relation::HandledBy)
@@ -742,7 +742,7 @@ impl IcfgBuilder<'_> {
                 break;
             }
             let has_children = self.graph.out_edges(&fn_id).any(|edge| {
-                edge.relation == Relation::Calls && edge.scope == crate::EdgeScope::Production
+                edge.relation == Relation::Calls && edge.scope == karta_model::EdgeScope::Production
             });
             let must_truncate = depth >= max_depth && has_children;
             let summary_pure = self
@@ -776,12 +776,12 @@ impl IcfgBuilder<'_> {
             if must_truncate || summary_pure {
                 continue;
             }
-            let mut children: Vec<&crate::Edge> = self
+            let mut children: Vec<&karta_model::Edge> = self
                 .graph
                 .out_edges(&fn_id)
                 .filter(|edge| {
                     edge.relation == Relation::Calls
-                        && edge.scope == crate::EdgeScope::Production
+                        && edge.scope == karta_model::EdgeScope::Production
                         && self.edge_in_focused_scope(&edge.src, edge.line)
                         && self.graph.node(&edge.dst).is_some_and(|node| {
                             matches!(node.kind, NodeKind::Function | NodeKind::Method)
@@ -853,7 +853,7 @@ impl IcfgBuilder<'_> {
                 .node(entry)
                 .is_some_and(|node| node.kind == NodeKind::ApiEndpoint)
         {
-            let mut callers: Vec<&crate::Edge> = self
+            let mut callers: Vec<&karta_model::Edge> = self
                 .graph
                 .in_edges(entry)
                 .filter(|edge| edge.relation == Relation::CallsEndpoint)
@@ -1469,12 +1469,12 @@ impl IcfgBuilder<'_> {
     /// 目标函数的所有已加载调用点是否都是同类自调用。
     fn only_self_invoked(&self, fn_id: &str, bindings: &[&DiBinding]) -> bool {
         let loaded: BTreeSet<&str> = self.fragments.keys().map(String::as_str).collect();
-        let mut callers: Vec<&crate::Edge> = self
+        let mut callers: Vec<&karta_model::Edge> = self
             .graph
             .in_edges(fn_id)
             .filter(|edge| {
                 edge.relation == Relation::Calls
-                    && edge.scope == crate::EdgeScope::Production
+                    && edge.scope == karta_model::EdgeScope::Production
                     && loaded.contains(edge.src.as_str())
             })
             .collect();
@@ -1494,7 +1494,7 @@ impl IcfgBuilder<'_> {
     ///
     /// 旧实现用「callee 能否传递到达 caller」判递归，互递归 `A ⇄ B` 会让
     /// `A → B` 与 `B → A` 双向都变成 `BackEdge`，`B` 一次都不进入。
-    fn recursive_call_edges(&self, edges: &[crate::Edge]) -> BTreeSet<(String, String, u32)> {
+    fn recursive_call_edges(&self, edges: &[karta_model::Edge]) -> BTreeSet<(String, String, u32)> {
         let mut outgoing: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
         for edge in edges {
             outgoing
@@ -1553,7 +1553,7 @@ impl IcfgBuilder<'_> {
     fn locate_callsite(
         &self,
         icfg: &BusinessIcfg,
-        edge: &crate::Edge,
+        edge: &karta_model::Edge,
         target: &Node,
         claimed: &BTreeMap<String, BTreeSet<String>>,
     ) -> Option<String> {
@@ -1696,13 +1696,13 @@ impl IcfgBuilder<'_> {
 
     fn wire_calls(&mut self, icfg: &mut BusinessIcfg) {
         let loaded: BTreeSet<String> = self.fragments.keys().cloned().collect();
-        let mut edges: Vec<crate::Edge> = self
+        let mut edges: Vec<karta_model::Edge> = self
             .graph
             .edges()
             .iter()
             .filter(|edge| {
                 edge.relation == Relation::Calls
-                    && edge.scope == crate::EdgeScope::Production
+                    && edge.scope == karta_model::EdgeScope::Production
                     && loaded.contains(&edge.src)
                     && loaded.contains(&edge.dst)
                     && self.edge_in_focused_scope(&edge.src, edge.line)

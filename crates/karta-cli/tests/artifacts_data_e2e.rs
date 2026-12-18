@@ -14,9 +14,10 @@
 
 use std::collections::BTreeSet;
 
-use karta_view::{
-    AuditOptions, ExtractorRegistry, Graph, IndexOptions, NodeKind, Relation, audit, group_of,
-};
+use karta_analysis::{AuditOptions, audit};
+use karta_index::{ExtractorRegistry, IndexOptions};
+use karta_model::hierarchy::group_of;
+use karta_model::{Graph, NodeKind, Relation};
 use tempfile::TempDir;
 
 /// 生产同款语言注册表。
@@ -298,7 +299,7 @@ fn index_fixture() -> (TempDir, Graph, String) {
 }
 
 /// 一条边的紧凑表示(位置可选为空)。
-fn edge_tuple(edge: &karta_view::Edge) -> (String, String, &'static str, String, u32) {
+fn edge_tuple(edge: &karta_model::Edge) -> (String, String, &'static str, String, u32) {
     (
         edge.src.clone(),
         edge.dst.clone(),

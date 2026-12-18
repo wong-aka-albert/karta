@@ -288,7 +288,7 @@ export function DataEmptyPanel({
           >重置筛选</button>
         )}
         <Button variant="primary" onClick={() => onView("contracts")}>查看接口契约</Button>
-        <button type="button" className="type-lens-toggle" onClick={() => onView("domain")}>查看领域模型</button>
+        <button type="button" className="type-lens-toggle" onClick={() => onView("domain_governance")}>查看业务域边界</button>
       </div>
     </div>
   );

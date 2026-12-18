@@ -27,9 +27,9 @@ use std::collections::BTreeSet;
 
 use karta_index::route::{RouteTrie, Segments};
 use karta_index::{
-    Confidence, Edge, FileFragment, Mount, Node, NodeKind, Provenance, Relation, UnresolvedRef,
-    canonical_node, http_endpoint_id, normalize_http_method,
+    FileFragment, Mount, UnresolvedRef, canonical_node, http_endpoint_id, normalize_http_method,
 };
+use karta_model::{Confidence, Edge, Node, NodeKind, Provenance, Relation};
 
 /// 源码静态事实的精度档位:路由注册表、字面量路径/主题、嵌入式 SQL 用法。
 ///
@@ -505,7 +505,7 @@ impl<'a> Builder<'a> {
             nodes: self.nodes,
             edges: self.edges,
             unresolved: self.unresolved,
-            flow_facts: karta_index::FlowFileFacts::default(),
+            flow_facts: karta_model::FlowFileFacts::default(),
             mounts: self.mounts,
         }
     }

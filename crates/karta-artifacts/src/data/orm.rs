@@ -21,7 +21,8 @@
 
 use std::collections::BTreeSet;
 
-use karta_index::{FileFragment, Node, NodeKind, canonical_table_name, table_id};
+use karta_index::{FileFragment, canonical_table_name, table_id};
+use karta_model::{Node, NodeKind};
 
 use crate::support::builder::Builder;
 use crate::support::text;
@@ -950,7 +951,7 @@ mod tests {
     }
 
     fn diesel_fragment(source: &str) -> FileFragment {
-        let literals = super::super::embedded::literals(karta_index::Language::Rust, source);
+        let literals = super::super::embedded::literals(karta_model::Language::Rust, source);
         let code = blank(source, &literals);
         let mut builder = Builder::new("src/schema.rs", &[]);
         diesel::scan(&code, &mut builder);
@@ -983,7 +984,7 @@ diesel::joinable!(orders -> users (user_id));
         let foreign = fragment
             .unresolved
             .iter()
-            .find(|reference| reference.relation == karta_index::Relation::ForeignKey)
+            .find(|reference| reference.relation == karta_model::Relation::ForeignKey)
             .expect("joinable 外键");
         assert_eq!(foreign.src, "table:orders");
         assert_eq!(foreign.name, "table:users");
@@ -1012,7 +1013,7 @@ pub fn load_config(path: &str) -> Config {
         let writes: Vec<&str> = fragment
             .unresolved
             .iter()
-            .filter(|reference| reference.relation == karta_index::Relation::WritesTable)
+            .filter(|reference| reference.relation == karta_model::Relation::WritesTable)
             .map(|reference| reference.name.as_str())
             .collect();
         assert_eq!(
@@ -1023,14 +1024,14 @@ pub fn load_config(path: &str) -> Config {
         let reads: Vec<&str> = fragment
             .unresolved
             .iter()
-            .filter(|reference| reference.relation == karta_index::Relation::ReadsTable)
+            .filter(|reference| reference.relation == karta_model::Relation::ReadsTable)
             .map(|reference| reference.name.as_str())
             .collect();
         assert_eq!(reads, vec!["table:users"]);
         let write = fragment
             .unresolved
             .iter()
-            .find(|reference| reference.relation == karta_index::Relation::WritesTable)
+            .find(|reference| reference.relation == karta_model::Relation::WritesTable)
             .expect("写表");
         assert_eq!(write.line, 5);
         // 单元测试构造器没有 AST 节点,owner 退化为文件节点。
@@ -1059,14 +1060,14 @@ pub fn sync(conn: &mut PgConnection) -> QueryResult<usize> {
         let writes: Vec<&str> = fragment
             .unresolved
             .iter()
-            .filter(|reference| reference.relation == karta_index::Relation::WritesTable)
+            .filter(|reference| reference.relation == karta_model::Relation::WritesTable)
             .map(|reference| reference.name.as_str())
             .collect();
         assert_eq!(writes, vec!["table:users"]);
         let reads: Vec<&str> = fragment
             .unresolved
             .iter()
-            .filter(|reference| reference.relation == karta_index::Relation::ReadsTable)
+            .filter(|reference| reference.relation == karta_model::Relation::ReadsTable)
             .map(|reference| reference.name.as_str())
             .collect();
         assert_eq!(reads, vec!["table:users"]);
@@ -1120,7 +1121,7 @@ model Post {
         let foreign = fragment
             .unresolved
             .iter()
-            .find(|reference| reference.relation == karta_index::Relation::ForeignKey)
+            .find(|reference| reference.relation == karta_model::Relation::ForeignKey)
             .expect("Post -> User");
         assert_eq!(foreign.src, "table:post");
         assert_eq!(foreign.name, "table:users");
@@ -1199,7 +1200,7 @@ class Order(Base):
         let foreign: Vec<(&str, &str, u32)> = fragment
             .unresolved
             .iter()
-            .filter(|reference| reference.relation == karta_index::Relation::ForeignKey)
+            .filter(|reference| reference.relation == karta_model::Relation::ForeignKey)
             .map(|reference| {
                 (
                     reference.src.as_str(),

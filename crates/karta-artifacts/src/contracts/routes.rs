@@ -17,10 +17,11 @@
 //! - YAML、OpenAPI、`$ref`、运行时注册表、宏生成的路由一律不看。
 //!
 //! 精度:路由注册表 + 处理函数是源码静态归一化事实,`handled_by` 标
-//! [`karta_index::Provenance::StaticNormalized`];只能靠跨文件同名解析的具名 handler
+//! [`karta_model::Provenance::StaticNormalized`];只能靠跨文件同名解析的具名 handler
 //! 保持默认的启发式档位,不抬精度。
 
-use karta_index::{Language, SourceFile};
+use karta_index::SourceFile;
+use karta_model::Language;
 
 use super::prefix::{Prefix, Prefixes};
 use crate::support::builder::{Builder, Handler};

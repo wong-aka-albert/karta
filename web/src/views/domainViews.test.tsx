@@ -19,7 +19,6 @@ import type {
 import { defaultRecipe } from "../state/recipe";
 import { DomainAlignmentView } from "./DomainAlignmentView";
 import { DomainGovernanceView, domainMiniMapNodeColor } from "./DomainGovernanceView";
-import { DomainView } from "./DomainView";
 import { TreemapView } from "./TreemapView";
 import { DomainAuditQueue } from "../components/DomainAuditQueue";
 
@@ -156,26 +155,6 @@ describe("形态 1：业务域边界缩略图配色", () => {
     expect(color("domainFile", { file: file({ boundary_role: "exported_api" }) })).toBe("var(--sem-trait)");
     expect(color("domainFile", { file: file({ boundary_role: "internal" }) })).toBe("var(--sem-struct)");
     expect(color("domainFile", { file: file({ boundary_role: "data_access" }) })).toBe("var(--sem-mod)");
-  });
-});
-
-describe("旧版 DomainView 仅保留目录兜底（不再有业务域 L3 面包屑/平行切换）", () => {
-  it("目录 scope 兜底只显示当前目录作用域，不出现 全部域 / 类型模型 三段式", () => {
-    const recipe = { ...defaultRecipe(), view: "domain" as const, domainScope: "src/order" };
-    const html = renderToStaticMarkup(
-      <DomainView
-        client={fakeClient()}
-        recipe={recipe}
-        onNode={noop}
-        onEdge={noop}
-      />,
-    );
-    expect(html.startsWith('<section class="view-shell domain-view"')).toBe(true);
-    expect(html).toContain("view-context-path");
-    expect(html).not.toContain("全部域");
-    expect(html).not.toContain("类型模型");
-    expect(html).not.toContain("domain-layer-switch");
-    expect(html).not.toContain("onBackDomain");
   });
 });
 

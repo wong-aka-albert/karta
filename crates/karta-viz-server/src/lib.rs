@@ -31,7 +31,7 @@
 //! - [`WorkspaceSourceReader`] 把「工作区相对路径 → 源码切片」收敛成唯一安全入口
 //!   (规范化 + 根包含校验 + 单文件上限 + FNV-1a 内容戳);`GET /api/view/flow` 的完整
 //!   ICFG 与源码过期检测都只经它读盘;
-//! - `Bridge` 可选持有 [`karta_view::CfgExtractorRegistry`] + [`karta_view::LazyCfgCache`]
+//! - `Bridge` 可选持有 [`karta_analysis::CfgExtractorRegistry`] + [`karta_analysis::LazyCfgCache`]
 //!   (宿主经 [`Bridge::with_cfg_extractors`] 注入),把业务流视图从纯摘要降级升级到
 //!   `full_icfg`;CFG 缓存以源码内容戳为键,换代时再整体清空,旧代的图内摘要不会复活;
 //! - 图文件旁的 `flow-snapshots.json` 随代装载为 [`karta_view::FlowSnapshotBundle`],

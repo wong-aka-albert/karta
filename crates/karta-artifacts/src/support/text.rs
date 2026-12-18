@@ -19,7 +19,7 @@
 //! `*_in(language, …)`:`if n // 2:` 这类 Python 整除运算若按 `//` 注释截断,
 //! 同一行的调用点会整条丢失、参数切分直接返回 `None`。
 
-use karta_index::Language;
+use karta_model::Language;
 
 /// 行注释口径:哪些标记开始一段行注释。
 ///

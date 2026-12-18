@@ -67,7 +67,7 @@ import { useElkLayout } from "../layout/useElkLayout";
 import type { LayoutEdgeRoute } from "../layout/types";
 import type { ViewRecipe } from "../state/recipe";
 import { analyzeDomainCycles } from "./domainCycles";
-import { domainRoleLabel } from "./DomainView";
+import { domainRoleLabel } from "../shared/domainRole";
 import {
   DOMAIN_DOCK_HINT,
   DOMAIN_LEAK_HINT,

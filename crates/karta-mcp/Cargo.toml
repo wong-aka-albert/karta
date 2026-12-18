@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+karta-model = { path = "../karta-model" }
+karta-index = { path = "../karta-index" }
+karta-analysis = { path = "../karta-analysis" }
 karta-view = { path = "../karta-view" }
 serde = { workspace = true }
 serde_json = { workspace = true }

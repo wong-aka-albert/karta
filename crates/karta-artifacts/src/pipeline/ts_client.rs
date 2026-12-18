@@ -20,7 +20,8 @@
 
 use std::collections::BTreeMap;
 
-use karta_index::{ClientInterceptorFact, FileFragment, FlowFileFacts, PipelineSlot, SourceFile};
+use karta_index::{FileFragment, SourceFile};
+use karta_model::{ClientInterceptorFact, FlowFileFacts, PipelineSlot};
 
 use super::common::{
     CodeStyle, code_only, is_rejected_status, is_test_path, owner_node, status_from_number,
@@ -195,7 +196,7 @@ fn emit_fetch_guards(file: &SourceFile<'_>, existing: &FileFragment, facts: &mut
         if node.file != file.path
             || !matches!(
                 node.kind,
-                karta_index::NodeKind::Function | karta_index::NodeKind::Method
+                karta_model::NodeKind::Function | karta_model::NodeKind::Method
             )
         {
             continue;

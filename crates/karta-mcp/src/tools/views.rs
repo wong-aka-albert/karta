@@ -26,18 +26,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
+use karta_index::GraphFile;
+use karta_model::Relation;
+use karta_model::filter::FilterOptions;
 use karta_view::{
     ArchOptions, BusinessFlowView, ClusterOptions, ContractHealth, ContractOptions,
     ContractPartyNode, ContractProtocol, ContractSide, ContributingOptions, DataModelEdge,
     DataModelOptions, DataModelView, DataPartyNode, DataTableNode, DataViewMode,
     DomainEngineOptions, DomainOptions, EventBroker, EventChannelHealth, EventSide, EventsOptions,
-    ExportFormat, ExportRequest, ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity,
-    FlowOptions, GraphFile, HierarchyTreeMode, ProposedCheckRequest, ProposedVerdict,
-    ReflexionOptions, ReflexionState, Relation, architecture_view_with_spec, business_flow_view,
-    check_proposed_dependency, cluster_view, compute_domains_with_spec, contracts_view,
-    contributing_view_with_spec, data_model_view, decision_tree_text, domain_model_view,
-    events_view, export_view, find_arch_spec, is_business_entry_kind, load_arch_spec,
-    reflexion_view,
+    ExportFormat, ExportRequest, ExportView, ExportViewOptions, HierarchyTreeMode,
+    ProposedCheckRequest, ProposedVerdict, ReflexionOptions, ReflexionState,
+    architecture_view_with_spec, business_flow_view, check_proposed_dependency, cluster_view,
+    compute_domains_with_spec, contracts_view, contributing_view_with_spec, data_model_view,
+    decision_tree_text, domain_model_view, events_view, export_view, find_arch_spec,
+    is_business_entry_kind, load_arch_spec, reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -172,7 +175,7 @@ pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
         .iter()
         .take(limit)
         .map(|edge| {
-            let samples: Vec<&karta_view::PathEdge> =
+            let samples: Vec<&karta_analysis::PathEdge> =
                 edge.sample_callsites.iter().take(3).collect();
             json!({
                 "src": edge.src,
@@ -300,7 +303,7 @@ fn flow_options_from_args(args: &Value) -> Result<FlowOptions, ToolError> {
 }
 
 /// 一条副作用 → 紧凑单值 token(`kind:resource:status`),不倾倒完整结构。
-fn effect_token(effect: &karta_view::FlowEffect) -> String {
+fn effect_token(effect: &karta_analysis::FlowEffect) -> String {
     // 复用 core 的 serde snake_case token,避免在本层重抄一份枚举映射。
     let value = serde_json::to_value(effect).unwrap_or(Value::Null);
     let kind = value["kind"].as_str().unwrap_or("state_mut");
@@ -316,7 +319,7 @@ fn effect_token(effect: &karta_view::FlowEffect) -> String {
     token
 }
 
-fn effect_tokens(effects: &[karta_view::FlowEffect], max: usize) -> Vec<String> {
+fn effect_tokens(effects: &[karta_analysis::FlowEffect], max: usize) -> Vec<String> {
     effects.iter().take(max).map(effect_token).collect()
 }
 
@@ -377,10 +380,10 @@ fn side_effect_rows(view: &BusinessFlowView) -> Vec<Value> {
             !node.effects.is_empty()
                 || matches!(
                     node.kind,
-                    karta_view::IcfgNodeKind::EarlyExit
-                        | karta_view::IcfgNodeKind::NormalExit
-                        | karta_view::IcfgNodeKind::ExceptionExit
-                        | karta_view::IcfgNodeKind::Truncated
+                    karta_analysis::IcfgNodeKind::EarlyExit
+                        | karta_analysis::IcfgNodeKind::NormalExit
+                        | karta_analysis::IcfgNodeKind::ExceptionExit
+                        | karta_analysis::IcfgNodeKind::Truncated
                 )
         })
         .take(MAX_SIDE_EFFECT_NODES)

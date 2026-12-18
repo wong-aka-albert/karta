@@ -21,9 +21,10 @@
 use std::collections::BTreeMap;
 
 use karta_index::{
-    ArtifactExtractor, ArtifactFileKind, FileFragment, KartaError, Language, NodeKind, Relation,
-    Result, SourceFile, canonical_event_broker, canonical_event_topic, event_channel_id,
+    ArtifactExtractor, ArtifactFileKind, FileFragment, SourceFile, canonical_event_broker,
+    canonical_event_topic, event_channel_id,
 };
+use karta_model::{KartaError, Language, NodeKind, Relation, Result};
 use serde_json::Value;
 
 use crate::support::builder::{Builder, Handler};

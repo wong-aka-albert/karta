@@ -67,7 +67,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use karta_index::{KartaError, ManifestFileKind, Result};
+use karta_index::ManifestFileKind;
+use karta_model::{KartaError, Result};
 use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
 };

@@ -75,7 +75,7 @@ describe("数据模型视图", () => {
     expect(html).toContain("SQLAlchemy");
     expect(html).toContain("嵌入式 SQL");
     expect(html).toContain("查看接口契约");
-    expect(html).toContain("查看领域模型");
+    expect(html).toContain("查看业务域边界");
     // 完全没有数据源时重置筛选没有意义，因此不渲染。
     expect(html).not.toContain("重置筛选");
     expect(html).not.toContain("react-flow");

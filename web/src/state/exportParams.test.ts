@@ -20,7 +20,6 @@ describe("导出参数与 Markdown 围栏", () => {
     recipe.from = "src/a.rs::run";
     recipe.to = "src/b.rs::step";
     recipe.pathDepth = 3;
-    recipe.domainScope = "ignored";
     expect(exportParams(recipe, "d2")).toEqual({
       view: "path",
       format: "d2",

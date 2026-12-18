@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use karta_model::graph::Graph;
 use karta_model::io_util::{display_path, now_ms};
+use karta_model::{KartaError, Result};
 
 /// 解析器语义版本；抽取规则变化时递增。
 pub const EXTRACTOR_VERSION: u32 = 13;
@@ -234,11 +235,11 @@ impl IndexManifest {
 
     /// 从磁盘加载。
     #[cfg(feature = "fs")]
-    pub fn load(path: &Path) -> crate::Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)?;
         let manifest: Self = serde_json::from_str(&text)?;
         if manifest.schema != MANIFEST_SCHEMA_VERSION {
-            return Err(crate::KartaError::Unsupported(format!(
+            return Err(KartaError::Unsupported(format!(
                 "清单 schema {} 与本版本 {} 不一致",
                 manifest.schema, MANIFEST_SCHEMA_VERSION
             )));
@@ -248,7 +249,7 @@ impl IndexManifest {
 
     /// 原子写盘。
     #[cfg(feature = "fs")]
-    pub fn save_atomic(&self, path: &Path) -> crate::Result<()> {
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
         karta_model::io_util::write_json_atomic(path, self)
     }
 

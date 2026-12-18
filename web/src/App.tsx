@@ -34,7 +34,7 @@ import {
   targetViewForCategory,
   type ViewCategory,
 } from "./state/navCategories";
-import { defaultRecipe, normalizeRecipe, normalizeScopeToken, type ViewRecipe } from "./state/recipe";
+import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
 import { ArchView, inspectorFromArch, type PendingExpansion } from "./views/ArchView";
 import { pickAutoExpandGroup } from "./views/archAutoExpand";
@@ -62,7 +62,6 @@ const LEFT_PANEL_MIN_WIDTH = 220;
 const LEFT_PANEL_MAX_WIDTH = 420;
 
 const FlowView = lazy(() => import("./views/FlowView").then((module) => ({ default: module.FlowView })));
-const DomainView = lazy(() => import("./views/DomainView").then((module) => ({ default: module.DomainView })));
 const DomainGovernanceView = lazy(() =>
   import("./views/DomainGovernanceView").then((module) => ({ default: module.DomainGovernanceView })));
 const DomainAlignmentView = lazy(() =>
@@ -290,7 +289,6 @@ function Workbench({ client }: { client: DataClient }) {
       // 离开「业务领域与治理」工作台时丢掉文件级投影：审计队列不能展示别的过滤口径下的旧结论。
       if (categoryOfView(view) !== "domains") setDomainProjection(null);
     }
-    // 旧版类型模型不再绑定业务域：离开该兜底视图不携带任何业务域下钻状态。
     commit({ ...recipe, view });
   };
   /** 顶栏工作台只切换「形态」：`v=` 保存的始终是子形态 ID，不写工作台 ID。 */
@@ -391,15 +389,6 @@ function Workbench({ client }: { client: DataClient }) {
         view: emptyContributing(edge.src, edge.dst),
       });
       openInspector();
-    });
-  };
-  /** ArchView 目录/包级兜底入口：无业务域配置也可查看该目录的类型模型。 */
-  const openDirectoryTypeModel = (scope: string | null) => {
-    commit({
-      ...recipe,
-      view: "domain",
-      domainScope: normalizeScopeToken(scope),
-      focus: null,
     });
   };
   /**
@@ -517,8 +506,7 @@ function Workbench({ client }: { client: DataClient }) {
     if (recipe.view === "flow") {
       commit({ ...recipe, view: "flow", focus: hit.id });
     } else if (
-      recipe.view !== "domain"
-      && recipe.view !== "domain_governance"
+      recipe.view !== "domain_governance"
       && recipe.view !== "alignment"
       && recipe.view !== "contracts"
       && recipe.view !== "data_model"
@@ -742,7 +730,6 @@ function Workbench({ client }: { client: DataClient }) {
                 onForceExpand={forceExpand}
                 onDismissExpansion={() => setPendingExpansion(null)}
                 onOpenInDsm={openInDsm}
-                onOpenTypeModel={openDirectoryTypeModel}
                 onEdge={chooseArchEdge}
               />
             )}
@@ -752,16 +739,6 @@ function Workbench({ client }: { client: DataClient }) {
                   client={client}
                   recipe={recipe}
                   onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "domain" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载领域模型…</div>}>
-                <DomainView
-                  client={client}
-                  recipe={recipe}
                   onNode={chooseNode}
                   onEdge={chooseEdge}
                 />

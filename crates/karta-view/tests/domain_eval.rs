@@ -10,10 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use karta_index::GraphFile;
+use karta_model::{
+    CochangePair, CochangeSnapshot, Confidence, Edge, EdgeScope, Graph, Node, NodeKind, Relation,
+};
 use karta_view::{
-    ArchOptions, CochangePair, CochangeSnapshot, Confidence, DomainAssignment, DomainBoundaryRole,
-    DomainEngineOptions, DomainFile, DomainGovernanceView, DomainSignalKind, Edge, EdgeScope,
-    Graph, GraphFile, HierarchyTreeMode, Node, NodeKind, Relation, TreemapMode, TreemapOptions,
+    ArchOptions, DomainAssignment, DomainBoundaryRole, DomainEngineOptions, DomainFile,
+    DomainGovernanceView, DomainSignalKind, HierarchyTreeMode, TreemapMode, TreemapOptions,
     architecture_view, compress_full_assignments, compute_domains, compute_domains_with_spec,
     domain_alignment_view, human_patch, parse_arch_spec, preview_arch_patch,
     treemap_view_with_domains, v_measure_from_contingency,

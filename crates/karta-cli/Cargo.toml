@@ -22,6 +22,9 @@ lang-java = ["dep:karta-java"]
 lang-cpp = ["dep:karta-cpp"]
 
 [dependencies]
+karta-model = { path = "../karta-model" }
+karta-index = { path = "../karta-index" }
+karta-analysis = { path = "../karta-analysis" }
 karta-view = { path = "../karta-view" }
 karta-artifacts = { path = "../karta-artifacts" }
 karta-mcp = { path = "../karta-mcp" }

@@ -26,7 +26,7 @@
 //! - 未知命令/含参数的命令文本一律返回 `None`,宁可漏报也不把 `get(key)` 之外的
 //!   任意方法当成缓存命令。
 
-use karta_index::EffectKind;
+use karta_model::EffectKind;
 
 /// 缓存命令的三种语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

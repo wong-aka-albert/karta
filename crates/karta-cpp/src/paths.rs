@@ -6,7 +6,7 @@
 //! - 头文件 ↔ 实现文件配对表(`x.h` → `x.cpp`/`x.cc`/`x.c`/…),C++ 的调用通常写在
 //!   头文件里、定义在实现文件里,少了这条候选就会把同名函数判成多义。
 //!
-//! `strip_quotes` / `dir_of` 复用 [`karta_analysis`](karta_analysis::strip_quotes) 的纪律层实现。
+//! `strip_quotes` / `dir_of` 复用 [`karta_analysis`](karta_index::strip_quotes) 的纪律层实现。
 //!
 //! 纪律:
 //! - 候选不存在时由索引统一丢弃,所以这里可以宽容地多给几个;
@@ -17,7 +17,7 @@
 //! - 尖括号形式**不展开源码根**:那要靠 `compile_commands.json` 的 `-I`/`-isystem` 表,
 //!   单文件解析只保留原始说明符(索引阶段用它拼搜索路径),绝不按相对路径猜。
 
-use karta_analysis::{dir_of, strip_quotes};
+use karta_index::{dir_of, strip_quotes};
 
 /// 头文件后缀 → 可能的实现文件后缀(C++ 的「调用→头文件→实现」常规路径)。
 const IMPLEMENTATIONS: [(&str, &str); 12] = [

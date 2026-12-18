@@ -7,16 +7,16 @@
 //!
 //! 位置:`karta-index` 只定义 [`Extractor`] 接口,不绑定任何语法;本 crate 是
 //! "parser provider" 层,依赖 `karta-analysis`/`karta-index`/`karta-model` 与 tree-sitter,由宿主(CLI/MCP)在启动时注册进
-//! [`karta_analysis::ExtractorRegistry`]。
+//! [`karta_index::ExtractorRegistry`]。
 //!
 //! 抽取范围(v1,见 `docs/design.md` §6.2):
 //! - 节点:`fn`/方法、`struct`/`enum`/`trait`/`type`/`const`/`static`/`macro_rules!`、内联 `mod`;
 //! - `EXTRACTED` 边:`contains`、同文件 `calls`、同文件类型 `references`、`implements`、`inherits`、
 //!   文件级 `imports`;
 //! - 使用场景:`#[cfg(test)]` / `#[test]` 作用域内发出的引用边与未解析引用标
-//!   [`karta_analysis::EdgeScope::Test`](`docs/phase1-deps-plan.md` Step 4);
+//!   [`karta_model::EdgeScope::Test`](`docs/phase1-deps-plan.md` Step 4);
 //!   测试路径文件(`tests/`、`*_test.rs`)仍由核心 `hide_tests` 的路径启发式兜底;
-//! - 跨文件目标只记名字([`karta_analysis::UnresolvedRef`]),由图合并后的链接阶段
+//! - 跨文件目标只记名字([`karta_index::UnresolvedRef`]),由图合并后的链接阶段
 //!   落成 `INFERRED` 边;多义一律丢弃。
 //!
 //! 不做:宏展开、trait 动态派发、泛型实例化、`#[cfg]` 求值(只判 `test` 是否被必然要求)、
@@ -31,10 +31,9 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use karta_analysis::{
-    BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, KartaError, Language, Result,
-    SourceFile,
-};
+use karta_analysis::{BusinessCfg, CfgExtractor, FnCfgTarget};
+use karta_index::{Extractor, FileFragment, SourceFile};
+use karta_model::{KartaError, Language, Result};
 use tree_sitter::Parser;
 
 /// Rust 解析器。

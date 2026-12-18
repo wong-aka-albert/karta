@@ -27,9 +27,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_index::{
-    DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, MiddlewareScope, Node, PipelineSlot,
-    SourceFile, http_endpoint_id,
+use karta_index::{FileFragment, SourceFile, http_endpoint_id};
+use karta_model::{
+    DiBinding, ExceptionMapping, FlowFileFacts, MiddlewareScope, Node, PipelineSlot,
 };
 
 use super::common::{

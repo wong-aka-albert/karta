@@ -443,6 +443,7 @@ name = "karta-artifacts"
 version = "0.1.0"
 dependencies = [
  "karta-index",
+ "karta-model",
  "oxc_resolver",
  "serde_json",
  "sqlparser",
@@ -455,12 +456,15 @@ name = "karta-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "karta-analysis",
  "karta-artifacts",
  "karta-cpp",
  "karta-go",
+ "karta-index",
  "karta-java",
  "karta-js",
  "karta-mcp",
+ "karta-model",
  "karta-python",
  "karta-rust",
  "karta-view",
@@ -475,6 +479,8 @@ name = "karta-cpp"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-cpp",
@@ -485,6 +491,8 @@ name = "karta-go"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-go",
@@ -507,6 +515,8 @@ name = "karta-java"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-java",
@@ -517,6 +527,8 @@ name = "karta-js"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-javascript",
@@ -527,6 +539,9 @@ dependencies = [
 name = "karta-mcp"
 version = "0.1.0"
 dependencies = [
+ "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-view",
  "serde",
  "serde_json",
@@ -548,6 +563,8 @@ name = "karta-python"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-python",
@@ -558,6 +575,8 @@ name = "karta-rust"
 version = "0.1.0"
 dependencies = [
  "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-treesitter",
  "serde_json",
  "tempfile",
@@ -591,6 +610,9 @@ dependencies = [
 name = "karta-viz-server"
 version = "0.1.0"
 dependencies = [
+ "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-view",
  "serde",
  "serde_json",
@@ -603,6 +625,9 @@ dependencies = [
 name = "karta-viz-web"
 version = "0.1.0"
 dependencies = [
+ "karta-analysis",
+ "karta-index",
+ "karta-model",
  "karta-view",
  "serde",
  "serde_json",

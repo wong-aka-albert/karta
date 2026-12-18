@@ -12,11 +12,12 @@
 use std::collections::BTreeSet;
 
 use karta_artifacts::{ContractExtractor, registry};
-use karta_mcp::tools;
-use karta_view::{
-    ArtifactExtractor, Extractor, ExtractorRegistry, IndexOptions, Language, NodeKind, SourceFile,
+use karta_index::{
+    ArtifactExtractor, Extractor, ExtractorRegistry, IndexOptions, SourceFile,
     build_index_with_artifacts,
 };
+use karta_mcp::tools;
+use karta_model::{Language, NodeKind};
 
 const MCP_TOOLS_RS: &str = include_str!("../../karta-mcp/src/tools.rs");
 
@@ -101,10 +102,10 @@ fn mcp_definitions_match_discovered_tool_contracts() {
         .iter()
         .filter(|node| node.kind == NodeKind::ApiEndpoint)
     {
-        let handled: Vec<&karta_view::Edge> = fragment
+        let handled: Vec<&karta_model::Edge> = fragment
             .edges
             .iter()
-            .filter(|edge| edge.src == node.id && edge.relation == karta_view::Relation::HandledBy)
+            .filter(|edge| edge.src == node.id && edge.relation == karta_model::Relation::HandledBy)
             .collect();
         assert_eq!(handled.len(), 1, "{} 应有一条 handled_by", node.id);
         let handler = parsed
@@ -136,7 +137,7 @@ fn mcp_definitions_match_discovered_tool_contracts() {
     let handled = fragment
         .edges
         .iter()
-        .find(|edge| edge.src == trace.id && edge.relation == karta_view::Relation::HandledBy)
+        .find(|edge| edge.src == trace.id && edge.relation == karta_model::Relation::HandledBy)
         .expect("trace_path 的 handled_by");
     assert!(
         handled.dst.ends_with("::trace_path_tool"),

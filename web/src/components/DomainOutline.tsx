@@ -182,7 +182,7 @@ export function DomainOutline({
       onToggleFold: () => setOpenDomains((previous) => ({ ...previous, [domain.id]: !expanded })),
       badge: domainAlert(domain),
       onToggleExpand: () => onFocusDomain(domain),
-      expandIcon: active ? "↗" : "+",
+      expandIcon: active ? "−" : "+",
       expandPressed: active,
       expandTitle: drillTitle,
       expandAriaLabel: `${drillTitle}：${domain.label}`,

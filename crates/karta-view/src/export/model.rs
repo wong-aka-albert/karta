@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::arch::{ArchitectureView, DsmView, TreemapView};
 use crate::boundaries::{ContractsView, DataModelView, EventsView};
 use crate::domain::DomainModelView;
-use crate::flow::{ButterflyView, EntryFlowView};
+use crate::flow::ButterflyView;
 use crate::governance::ReflexionView;
+use karta_analysis::flow::EntryFlowView;
 use karta_analysis::query::PathSubgraph;
 
 /// 支持的图 DSL。

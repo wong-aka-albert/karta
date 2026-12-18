@@ -10,9 +10,9 @@ mod tests {
     //! 跨文件汇合后的边(`calls_endpoint`)、精度与"无字面量占位"。
 
     use karta_index::{
-        ArtifactExtractor, FileFragment, Graph, Language, Node, NodeKind, Provenance, Relation,
-        SourceFile, link_into_detailed, merge_fragment,
+        ArtifactExtractor, FileFragment, SourceFile, link_into_detailed, merge_fragment,
     };
+    use karta_model::{Graph, Language, Node, NodeKind, Provenance, Relation};
 
     use karta_artifacts::{ContractExtractor, DataExtractor};
 
@@ -123,7 +123,7 @@ fn app() -> Router {
             endpoint_ids(&fragment),
             vec!["endpoint:http:GET:/users/{param}".to_string()]
         );
-        let handled: Vec<&karta_index::Edge> = fragment
+        let handled: Vec<&karta_model::Edge> = fragment
             .edges
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy)

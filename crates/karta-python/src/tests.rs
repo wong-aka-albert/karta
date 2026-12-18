@@ -3,9 +3,9 @@
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 //! 迁移自 `karta-langs`(拆分前的通用引擎),断言口径保持不变。
 
-use karta_analysis::{
-    Extractor, FileFragment, FnCfgTarget, Language, NodeKind, Relation, SourceFile,
-};
+use karta_analysis::FnCfgTarget;
+use karta_index::{Extractor, FileFragment, SourceFile};
+use karta_model::{Language, NodeKind, Relation};
 
 use crate::PythonExtractor;
 use crate::cfg::lower;

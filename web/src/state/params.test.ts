@@ -4,7 +4,6 @@ import {
   butterflyParams,
   contractParams,
   dataModelParams,
-  domainParams,
   dsmParams,
   flowParams,
 } from "./params";
@@ -104,22 +103,6 @@ describe("DataClient 参数投影", () => {
     recipe.focus = "endpoint:http:GET:/api/users/{param}";
     expect(flowParams(recipe).entry).toBe("endpoint:http:GET:/api/users/{param}");
     expect(flowParams(recipe).relations).toEqual(["calls"]);
-    expect(domainParams(recipe)).toEqual({
-      hide_tests: true,
-      extracted_only: false,
-      relations: ["has_field", "implements", "inherits", "references"],
-      scope: null,
-      limit: 36,
-      hide_isolated: true,
-      hide_scaffolding: true,
-      include_signature_refs: false,
-    });
-    recipe.includeSignatureRefs = true;
-    expect(domainParams(recipe).include_signature_refs).toBe(true);
-    // 旧业务域 L3 参数已移除：domainParams 不再透传 domain_id，仅保留目录兜底 scope。
-    recipe.domainScope = "crates/karta-core";
-    expect(domainParams(recipe).scope).toBe("crates/karta-core");
-    expect("domain_id" in domainParams(recipe)).toBe(false);
   });
 
   it("契约视图只传两条跨端边，协议/健康态空数组表示全部", () => {

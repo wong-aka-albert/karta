@@ -3,14 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use karta_view::{
-    AnalysisMode, BusinessFlowView, BusinessIcfg, ClientInterceptorFact, Confidence,
-    DecisionTreeNode, Edge, EdgeScope, ExceptionMapping, Extractor, ExtractorRegistry,
-    FileFragment, FlowFileFacts, FlowIndex, FlowOptions, Graph, GraphFile, IcfgEdge, IcfgEdgeKind,
-    IcfgNode, IcfgNodeKind, IndexCache, IndexOptions, Language, MiddlewareBinding, MiddlewareScope,
-    Node, NodeKind, PipelineSlot, Provenance, Relation, RequestPipelineIr, Result, SourceFile,
-    build_index_cached, business_flow_view_from_icfg, display_path, http_endpoint_id, simplify_dnf,
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{AnalysisMode, BusinessIcfg, IcfgEdge, IcfgEdgeKind, IcfgNode, IcfgNodeKind};
+use karta_index::{
+    Extractor, ExtractorRegistry, FileFragment, GraphFile, IndexCache, IndexOptions, SourceFile,
+    build_index_cached, display_path, http_endpoint_id,
 };
+use karta_model::{
+    ClientInterceptorFact, Confidence, Edge, EdgeScope, ExceptionMapping, FlowFileFacts, FlowIndex,
+    Graph, Language, MiddlewareBinding, MiddlewareScope, Node, NodeKind, PipelineSlot, Provenance,
+    Relation, RequestPipelineIr, Result,
+};
+use karta_view::{BusinessFlowView, DecisionTreeNode, business_flow_view_from_icfg, simplify_dnf};
 
 fn node(id: &str, kind: IcfgNodeKind) -> IcfgNode {
     IcfgNode {
@@ -509,7 +513,7 @@ impl Extractor for MarkerExtractor {
                 let mut parts = rest.split_whitespace();
                 let prefix = parts.next().unwrap_or_default();
                 let target = parts.next().unwrap_or_default();
-                fragment.mounts.push(karta_view::Mount {
+                fragment.mounts.push(karta_index::Mount {
                     prefix: Some(prefix.to_string()),
                     target: target.to_string(),
                     parent: None,

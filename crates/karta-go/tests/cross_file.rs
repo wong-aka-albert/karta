@@ -8,11 +8,9 @@
 
 use std::fs;
 
-use karta_analysis::{
-    Confidence, EdgeScope, ExtractorRegistry, Graph, IndexCache, IndexOptions, IndexResult,
-    Relation, build_index_cached,
-};
 use karta_go::GoExtractor;
+use karta_index::{ExtractorRegistry, IndexCache, IndexOptions, IndexResult, build_index_cached};
+use karta_model::{Confidence, EdgeScope, Graph, Relation};
 
 /// 一个最小的 Go 工作区:两个包、三个文件。
 fn workspace() -> tempfile::TempDir {

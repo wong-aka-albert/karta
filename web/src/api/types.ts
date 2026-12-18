@@ -68,7 +68,6 @@ export type ViewKind =
   | "flow"
   | "butterfly"
   | "path"
-  | "domain"
   | "domain_governance"
   | "alignment"
   | "contracts"

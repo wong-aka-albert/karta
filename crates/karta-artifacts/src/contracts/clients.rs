@@ -14,11 +14,12 @@
 //! 匹配口径:目标 ID 由 [`Builder::calls_target`] 给出。同文件里已登记的服务端路由
 //! 先做**逐段**匹配(`/users/42` 落到 `/users/{param}`),命中就指向真实端点;没有命中
 //! 就保留调用处自己的规范路径,不做跨段 substring 猜测。整条引用的精度是
-//! [`karta_index::Provenance::StaticNormalized`](路径由字面量静态归一化得到)。
+//! [`karta_model::Provenance::StaticNormalized`](路径由字面量静态归一化得到)。
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_index::{Language, SourceFile, canonical_http_path};
+use karta_index::{SourceFile, canonical_http_path};
+use karta_model::Language;
 
 use crate::support::builder::Builder;
 use crate::support::methods::standard_method;

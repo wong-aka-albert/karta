@@ -13,11 +13,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, CfgExtractorRegistry, IcfgBuildOptions, LazyCfgCache, build_business_icfg,
+    resolve_target,
+};
+use karta_index::{GraphFile, IndexManifest, display_path};
+use karta_model::{Graph, NodeKind};
 use karta_view::{
-    AnalysisMode, BusinessFlowView, CfgExtractorRegistry, FlowOptions, FlowSnapshotBundle, Graph,
-    GraphFile, IcfgBuildOptions, IndexManifest, LazyCfgCache, NodeKind, build_business_icfg,
-    business_flow_view, business_flow_view_from_icfg, decision_tree_text, display_path,
-    is_business_entry_kind, resolve_target,
+    BusinessFlowView, FlowSnapshotBundle, business_flow_view, business_flow_view_from_icfg,
+    decision_tree_text, is_business_entry_kind,
 };
 use karta_viz_server::{FLOW_SNAPSHOT_FILE, WorkspaceSourceReader, flow_source_stale_warning};
 
@@ -186,7 +191,7 @@ fn print_candidates(view: &BusinessFlowView) {
     println!("(把候选 ID 作为 entry 传入以展开业务流;`--mode` 选择输出形态)");
 }
 
-fn entry_kind_token(kind: karta_view::EntryKind) -> String {
+fn entry_kind_token(kind: karta_model::EntryKind) -> String {
     // 复用 core 的 serde snake_case token,避免 CLI 重抄枚举映射。
     serde_json::to_value(kind)
         .ok()
@@ -292,7 +297,7 @@ fn print_outcomes(view: &BusinessFlowView) {
 }
 
 fn print_side_effects(view: &BusinessFlowView) {
-    let nodes: Vec<&karta_view::IcfgNode> = view
+    let nodes: Vec<&karta_analysis::IcfgNode> = view
         .side_effect_slice
         .nodes
         .iter()

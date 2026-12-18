@@ -5,15 +5,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_view::{
+use karta_analysis::{
     BusinessCfg, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor, CfgExtractorRegistry, CfgNode,
-    CfgNodeKind, CompactEffectSummary, Confidence, DiBinding, DispatchProvenance, Edge, EdgeScope,
-    EffectKind, EffectModality, EffectStatus, EffectSummaryTable, FlowEffect, FlowFileFacts,
-    FlowIndex, FnCfgTarget, Graph, IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgNode,
-    IcfgNodeKind, Language, LazyCfgCache, Node, NodeKind, Provenance, Relation, Result, SourceFile,
-    SourceReader, SourceSlice, TxPropagation, build_business_icfg, outcome_projection,
-    reconcile_transactions, resolve_dispatch,
+    CfgNodeKind, DispatchProvenance, EffectStatus, FlowEffect, FnCfgTarget, IcfgBuildOptions,
+    IcfgEdge, IcfgEdgeKind, IcfgNode, IcfgNodeKind, LazyCfgCache, SourceReader, SourceSlice,
+    build_business_icfg, reconcile_transactions, resolve_dispatch,
 };
+use karta_index::SourceFile;
+use karta_model::{
+    CompactEffectSummary, Confidence, DiBinding, Edge, EdgeScope, EffectKind, EffectModality,
+    EffectSummaryTable, FlowFileFacts, FlowIndex, Graph, Language, Node, NodeKind, Provenance,
+    Relation, Result, TxPropagation,
+};
+use karta_view::outcome_projection;
 
 const FILE: &str = "src/OrderService.java";
 
@@ -208,10 +212,10 @@ fn build(graph: &Graph, program: Program, entry: &str, max_nodes: usize) -> Busi
     let mut registry = CfgExtractorRegistry::new();
     registry.register(Box::new(ProgramExtractor { program }));
     let options = IcfgBuildOptions {
-        flow: karta_view::FlowOptions {
+        flow: karta_analysis::flow::FlowOptions {
             max_nodes,
             include_callers: false,
-            ..karta_view::FlowOptions::default()
+            ..karta_analysis::flow::FlowOptions::default()
         },
         ..IcfgBuildOptions::default()
     };
@@ -1293,7 +1297,7 @@ fn self_invocation_bypasses_transaction_proxy() {
     call_edge(&mut graph, "OrderService::outer", "OrderService::inner", 5);
     let facts = FlowFileFacts {
         raw_effects: vec![
-            karta_view::RawEffect {
+            karta_model::RawEffect {
                 fn_id: "OrderService::outer".into(),
                 kind: EffectKind::TxBegin,
                 resource: "spring:outer".into(),
@@ -1302,9 +1306,9 @@ fn self_invocation_bypasses_transaction_proxy() {
                 propagation: TxPropagation::Required,
                 checked_exception_commits: true,
                 auto_commit_on_return: true,
-                ..karta_view::RawEffect::default()
+                ..karta_model::RawEffect::default()
             },
-            karta_view::RawEffect {
+            karta_model::RawEffect {
                 fn_id: "OrderService::inner".into(),
                 kind: EffectKind::TxBegin,
                 resource: "spring:inner".into(),
@@ -1313,15 +1317,15 @@ fn self_invocation_bypasses_transaction_proxy() {
                 propagation: TxPropagation::RequiresNew,
                 checked_exception_commits: true,
                 auto_commit_on_return: true,
-                ..karta_view::RawEffect::default()
+                ..karta_model::RawEffect::default()
             },
-            karta_view::RawEffect {
+            karta_model::RawEffect {
                 fn_id: "OrderService::inner".into(),
                 kind: EffectKind::DbWrite,
                 resource: "audit_logs".into(),
                 file: FILE.into(),
                 line: 13,
-                ..karta_view::RawEffect::default()
+                ..karta_model::RawEffect::default()
             },
         ],
         di_bindings: vec![DiBinding {
@@ -1389,7 +1393,7 @@ fn proxied_call_keeps_declarative_transaction() {
     function(&mut graph, "OrderService::inner", 10, 20);
     call_edge(&mut graph, "OtherService::call", "OrderService::inner", 5);
     let facts = FlowFileFacts {
-        raw_effects: vec![karta_view::RawEffect {
+        raw_effects: vec![karta_model::RawEffect {
             fn_id: "OrderService::inner".into(),
             kind: EffectKind::TxBegin,
             resource: "spring:inner".into(),
@@ -1398,7 +1402,7 @@ fn proxied_call_keeps_declarative_transaction() {
             propagation: TxPropagation::RequiresNew,
             checked_exception_commits: true,
             auto_commit_on_return: true,
-            ..karta_view::RawEffect::default()
+            ..karta_model::RawEffect::default()
         }],
         di_bindings: vec![DiBinding {
             interface: "OrderService".into(),
@@ -1507,5 +1511,5 @@ fn options_keep_defaults_compatible() {
     // 构建选项默认值不因回归修复而变化（WASM 与 Native 共用同一预算）。
     let options = IcfgBuildOptions::default();
     assert!(options.expanded_fn_ids.is_empty());
-    assert_eq!(karta_view::FlowOptions::default().max_nodes, 180);
+    assert_eq!(karta_analysis::flow::FlowOptions::default().max_nodes, 180);
 }

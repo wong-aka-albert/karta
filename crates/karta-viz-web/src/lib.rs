@@ -19,17 +19,21 @@
 use std::cell::RefCell;
 use std::path::Path;
 
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, QueryOptions, SymbolQuery, resolve_target, search, symbol_context, trace_paths,
+};
+use karta_index::{GraphFile, IndexManifest, IndexStatus};
+use karta_model::{Graph, NodeKind, Relation};
 use karta_view::{
-    AnalysisMode, ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions,
-    ContractOptions, ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions,
-    DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
-    FlowOptions, FlowSnapshotBundle, Graph, GraphFile, HierarchyTreeMode, IncrementalDomainCache,
-    IndexManifest, IndexStatus, NodeKind, QueryOptions, ReflexionOptions, Relation, SymbolQuery,
-    TreemapOptions, architecture_view, audit_overlay, business_flow_view, butterfly_view,
-    cluster_view, contracts_view, contributing_view, contributing_view_with_spec, data_model_view,
-    domain_alignment_view, domain_model_view_with_spec, dsm_view, events_view, export_view,
-    human_patch, impact_overlay, reflexion_view, resolve_target, search, symbol_context,
-    trace_paths, treemap_view_with_spec,
+    ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions, ContractOptions,
+    ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions, DomainOptions,
+    EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
+    HierarchyTreeMode, IncrementalDomainCache, ReflexionOptions, TreemapOptions, architecture_view,
+    audit_overlay, business_flow_view, butterfly_view, cluster_view, contracts_view,
+    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view,
+    domain_model_view_with_spec, dsm_view, events_view, export_view, human_patch, impact_overlay,
+    reflexion_view, treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -746,8 +750,8 @@ mod tests {
 
     #[test]
     fn incremental_recompute_reuses_domain_cache_and_moves_reassigned_file() {
+        use karta_model::{Confidence, Edge, Node};
         use karta_view::RecomputeMode;
-        use karta_view::{Confidence, Edge, Node};
 
         // 两个域 + 一条链 + 一个孤立文件：改派孤立文件，邻域结论完全稳定。
         let mut graph = Graph::new();
@@ -860,7 +864,7 @@ mod tests {
 
     #[test]
     fn wasm_domains_contributing_and_domain_l3_share_cached_spec() {
-        use karta_view::{Confidence, Edge, Node, Provenance};
+        use karta_model::{Confidence, Edge, Node, Provenance};
 
         let mut graph = Graph::new();
         for file in [
@@ -1096,7 +1100,7 @@ mod tests {
 
     #[test]
     fn engine_projects_flow_and_domain_without_host_services() {
-        use karta_view::{Confidence, Edge, Node};
+        use karta_model::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for (id, label, kind, line) in [
@@ -1163,7 +1167,7 @@ mod tests {
 
     #[test]
     fn flow_uses_loaded_snapshot_and_degrades_without_one() {
-        use karta_view::{Confidence, Edge, Node};
+        use karta_model::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         graph.add_node(Node::file("src/main.rs"));
@@ -1279,7 +1283,7 @@ mod tests {
 
     #[test]
     fn arch_and_dsm_support_scope_and_unlimited_matrix() {
-        use karta_view::{Confidence, Edge, Node};
+        use karta_model::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for path in ["src/a/one.rs", "src/b/two.rs", "deploy/run.sh"] {
@@ -1346,10 +1350,9 @@ mod tests {
 
     #[test]
     fn engine_projects_contracts_purely_in_memory() {
-        use karta_view::{
-            Confidence, ContractHealth, ContractProtocol, Edge, Node, Relation,
-            UNRESOLVED_ENDPOINT_SIGNATURE, contracts_view, endpoint_label_from_id,
-        };
+        use karta_index::{UNRESOLVED_ENDPOINT_SIGNATURE, endpoint_label_from_id};
+        use karta_model::{Confidence, Edge, Node, Relation};
+        use karta_view::{ContractHealth, ContractProtocol, contracts_view};
 
         let mut graph = Graph::new();
         let endpoints = [
@@ -1478,7 +1481,9 @@ mod tests {
 
     #[test]
     fn engine_projects_data_model_purely_in_memory() {
-        use karta_view::{Confidence, DataViewMode, Edge, Node, data_model_view, table_id};
+        use karta_index::table_id;
+        use karta_model::{Confidence, Edge, Node};
+        use karta_view::{DataViewMode, data_model_view};
 
         let mut graph = Graph::new();
         let mut add_table = |name: &str, file: &str, line: u32, signature: Option<&str>| {
@@ -1638,7 +1643,7 @@ mod tests {
 
     #[test]
     fn reflexion_takes_host_parsed_spec_and_reports_four_states() {
-        use karta_view::{Confidence, Edge, Node};
+        use karta_model::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for (id, file, line) in [
@@ -1703,7 +1708,7 @@ mod tests {
 
     #[test]
     fn export_diagram_renders_every_wired_view() {
-        use karta_view::{Confidence, Edge, Node};
+        use karta_model::{Confidence, Edge, Node};
 
         // 最小图:一个文件 + 发布方/消费方 + 一条事件通道,足够验证导出链路。
         let mut graph = Graph::new();

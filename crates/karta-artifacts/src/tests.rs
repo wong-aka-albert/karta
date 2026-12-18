@@ -3,9 +3,8 @@
 //! 测试夹具刻意使用"真实框架写法"的最小片段,并覆盖动态 URL 不误报、路径归一、
 //! 无 handler 的保守回退与结果确定性。
 
-use karta_index::{
-    ArtifactExtractor, Confidence, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
-};
+use karta_index::{ArtifactExtractor, FileFragment, SourceFile};
+use karta_model::{Confidence, Language, Node, NodeKind, Relation};
 
 use crate::ContractExtractor;
 use crate::support::text;

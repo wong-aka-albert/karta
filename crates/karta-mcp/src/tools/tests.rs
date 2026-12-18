@@ -5,10 +5,9 @@
 
 use super::views::{MAX_CONTRACT_PARTIES_PER_SIDE, MAX_TABLE_PARTIES};
 use super::*;
-use karta_view::{
-    BusinessCfg, CfgBuilder, CfgExtractor, CfgOutline, Confidence, Edge, ExtractorRegistry,
-    FnCfgTarget, GraphFile, IndexOptions, Language, Node, Relation, SourceFile, build_index,
-};
+use karta_analysis::{BusinessCfg, CfgBuilder, CfgExtractor, CfgOutline, FnCfgTarget};
+use karta_index::{ExtractorRegistry, GraphFile, IndexOptions, SourceFile, build_index};
+use karta_model::{Confidence, Edge, Language, Node, Relation};
 
 /// 用服务当前快照构造一次调用的同代上下文(直接调工具实现/助手时用)。
 fn qctx(service: &GraphService) -> QueryContext<'_> {
@@ -530,7 +529,7 @@ impl CfgExtractor for HandleCallsLoadCfg {
         &self,
         file: &SourceFile<'_>,
         targets: &[FnCfgTarget],
-    ) -> karta_view::Result<Vec<BusinessCfg>> {
+    ) -> karta_model::Result<Vec<BusinessCfg>> {
         Ok(targets
             .iter()
             .map(|target| {
@@ -581,11 +580,11 @@ fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
         file: Some("src/lib.rs".into()),
         line: 2,
     });
-    let mut cfg = karta_view::CfgExtractorRegistry::new();
+    let mut cfg = karta_analysis::CfgExtractorRegistry::new();
     cfg.register(Box::new(HandleCallsLoadCfg));
     let service = GraphService::from_graph(
         graph,
-        karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap()),
+        karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap()),
     )
     .with_cfg_extractors(Arc::new(cfg));
     assert!(service.has_cfg_extractors());
@@ -882,7 +881,7 @@ fn query_contracts_honours_endpoint_limit_budget() {
 
 /// 数据模型夹具:多域共写、单域持有、只读、隐式表与外键链 users ← orders ← order_items。
 fn tables_service() -> GraphService {
-    use karta_view::{IMPLICIT_TABLE_SIGNATURE, canonical_node, table_id};
+    use karta_index::{IMPLICIT_TABLE_SIGNATURE, canonical_node, table_id};
 
     let mut graph = Graph::new();
     for (name, file, line, signature) in [
@@ -1652,7 +1651,7 @@ include_globs = ["src/**"]
 "#,
     )
     .unwrap();
-    let root = karta_view::display_path(&std::fs::canonicalize(directory.path()).unwrap());
+    let root = karta_index::display_path(&std::fs::canonicalize(directory.path()).unwrap());
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
     let service = GraphService::from_graph(graph, root);
@@ -1672,7 +1671,7 @@ include_globs = ["src/**"]
     let empty = tempfile::tempdir().unwrap();
     let bare = GraphService::from_graph(
         Graph::new(),
-        karta_view::display_path(&std::fs::canonicalize(empty.path()).unwrap()),
+        karta_index::display_path(&std::fs::canonicalize(empty.path()).unwrap()),
     );
     let result = call(
         &bare,
@@ -1696,7 +1695,7 @@ fn unbaked_service() -> (tempfile::TempDir, GraphService) {
     std::fs::write(dir.path().join("app.py"), "def run():\n    pass\n").unwrap();
     let registry = ExtractorRegistry::new();
     let (graph, manifest) = build_index(dir.path(), &IndexOptions::default(), &registry).unwrap();
-    let root = karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap());
+    let root = karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap());
     let graph_path = dir.path().join(".karta/graph.json");
     std::fs::create_dir_all(graph_path.parent().unwrap()).unwrap();
     GraphFile::from_parts(&graph, &root, Vec::new())
@@ -1966,7 +1965,7 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         file: Some("src/lib.rs".into()),
         line: 2,
     });
-    let unresolved = vec![karta_view::UnresolvedRef {
+    let unresolved = vec![karta_index::UnresolvedRef {
         scope: Default::default(),
         provenance: Default::default(),
         src: "src/lib.rs::run".into(),
@@ -1976,7 +1975,7 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         file: "src/lib.rs".into(),
         line: 9,
     }];
-    let root = karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap());
+    let root = karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap());
     let graph_path = dir.path().join(".karta/graph.json");
     std::fs::create_dir_all(graph_path.parent().unwrap()).unwrap();
     GraphFile::from_parts(&graph, &root, unresolved.clone())
@@ -2219,7 +2218,7 @@ reason = "前端不得直接调用核心"
 "#,
     )
     .unwrap();
-    let root = karta_view::display_path(&std::fs::canonicalize(directory.path()).unwrap());
+    let root = karta_index::display_path(&std::fs::canonicalize(directory.path()).unwrap());
     let mut graph = Graph::new();
     for file in ["web/src/app.ts", "core/src/lib.rs", "bridge/src/lib.rs"] {
         graph.add_node(Node::file_with_meta(file, 10, Some("rust")));

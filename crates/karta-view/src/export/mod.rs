@@ -41,8 +41,9 @@ pub fn export_view(
         events_view,
     };
     use crate::domain::{DataViewMode, DomainOptions, domain_model_view};
-    use crate::flow::{ButterflyOptions, FlowOptions, butterfly_view, entry_flow_view};
+    use crate::flow::{ButterflyOptions, butterfly_view};
     use crate::governance::{ReflexionOptions, reflexion_view};
+    use karta_analysis::flow::{FlowOptions, entry_flow_view};
     let filters = FilterOptions::default();
     let document = match view {
         ExportView::Architecture => {

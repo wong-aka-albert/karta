@@ -7,26 +7,24 @@
 //! - 条目处理:`class`/`abstract class`/`interface`/`type`/`enum`/`namespace`、
 //!   函数与方法、`const f = () => {}`、导入;
 //! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记
-//!   [`karta_analysis::UnresolvedRef`] 交给链接阶段;
+//!   [`karta_index::UnresolvedRef`] 交给链接阶段;
 //! - 作用域标注:纯类型位置(`import type`、`import { type Foo }`、类型注解、
 //!   `implements`/接口 `extends`)标 [`EdgeScope::TypeOnly`];`*.test.*` /
 //!   `*.spec.*` / `__tests__` 文件里发出的引用一律标 [`EdgeScope::Test`]
 //!   (测试文件优先于纯类型)。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、内建过滤、统一产出)全部交给
-//! [`karta_analysis::FragmentBuilder`];本文件只负责 JS/TS 的语法判断与路径策略。
+//! [`karta_index::FragmentBuilder`];本文件只负责 JS/TS 的语法判断与路径策略。
 //!
 //! 纪律:
-//! - **不做跨文件猜测**:解析不到的目标只留名字,交给 `karta_analysis::link`;
+//! - **不做跨文件猜测**:解析不到的目标只留名字,交给 `karta_index::link`;
 //! - **成员调用不猜 receiver 类型**:`obj.save()` 里 receiver 类型未知时直接丢,
 //!   只有 `this.`/`super.` 与带显式类型标注的局部变量才收窄;
 //! - **JSX 只认大写开头**的组件名(`<div>` 是 HTML 标签,不是调用);
 //! - **不展开** `enum` 成员、装饰器与表达式体。
 
-use karta_analysis::{
-    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
-    Relation, make_symbol_id,
-};
+use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
+use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
 };
@@ -114,7 +112,7 @@ impl Mode {
         matches!(kind, "import_statement" | "export_statement")
     }
 
-    /// 是否是内建名字(内建过滤是定义感知的,见 [`karta_analysis::FragmentBuilder`])。
+    /// 是否是内建名字(内建过滤是定义感知的,见 [`karta_index::FragmentBuilder`])。
     fn is_builtin(self, name: &str) -> bool {
         match self {
             Self::JavaScript => builtins::JS_BUILTINS.contains(&name),

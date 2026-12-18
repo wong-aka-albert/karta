@@ -2,15 +2,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, BusinessCfg, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor,
+    CfgExtractorRegistry, CfgNode, CfgNodeKind, EffectStatus, FlowEffect, FnCfgTarget,
+    IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgNode, IcfgNodeKind, LazyCfgCache, SourceReader,
+    SourceSlice, build_business_icfg, reconcile_transactions,
+};
+use karta_index::SourceFile;
+use karta_model::{
+    ClientInterceptorFact, Confidence, Edge, EdgeScope, EffectKind, ExceptionMapping, FlowIndex,
+    Graph, Language, Node, NodeKind, PipelineSlot, PipelineStep, Provenance, Relation,
+    RequestPipelineIr, Result, TxPropagation,
+};
 use karta_view::{
-    AnalysisMode, BusinessCfg, BusinessFlowView, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor,
-    CfgExtractorRegistry, CfgNode, CfgNodeKind, ClientInterceptorFact, Confidence,
-    DecisionTreeNode, Edge, EdgeScope, EffectKind, EffectStatus, ExceptionMapping, FlowEffect,
-    FlowIndex, FlowOptions, FlowPhase, FnCfgTarget, Graph, IcfgBuildOptions, IcfgEdge,
-    IcfgEdgeKind, IcfgNode, IcfgNodeKind, Language, LazyCfgCache, Node, NodeKind,
-    OutcomeProjection, PipelineSlot, PipelineStep, Provenance, Relation, RequestPipelineIr, Result,
-    SourceFile, SourceReader, SourceSlice, TxPropagation, build_business_icfg,
-    business_flow_view_from_icfg, outcome_projection, reconcile_transactions, simplify_dnf,
+    BusinessFlowView, DecisionTreeNode, FlowPhase, OutcomeProjection, business_flow_view_from_icfg,
+    outcome_projection, simplify_dnf,
 };
 
 const ENTRY: &str = "endpoint:http:GET:/orders";
@@ -534,7 +541,8 @@ fn internal_entry_cannot_absorb_auth_guard_or_add_decision_root() {
     );
     assert_ne!(ok.guards, vec![Vec::<String>::new()]);
     assert!(ok.effects.iter().any(|effect| {
-        effect.kind == EffectKind::DbWrite && effect.status == karta_view::EffectStatus::Committed
+        effect.kind == EffectKind::DbWrite
+            && effect.status == karta_analysis::EffectStatus::Committed
     }));
     let view = project(
         auth_icfg_with_internal_entry(),

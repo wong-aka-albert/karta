@@ -49,12 +49,10 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
       "treemap",
       "alignment",
       "reflexion",
-      "domain",
     ] as const;
     for (const view of logicalDomainViews) {
       expect(categoryOfView(view)).toBe("domains");
     }
-    // domain（领域类型模型）是业务域边界 L2 的 L3 下钻：保留深链，但不在主菜单单列。
     expect(viewsOfCategory("domains")).toContain("domain_governance");
     expect(viewsOfCategory("domains")).toContain("treemap");
     expect(viewsOfCategory("domains")).toContain("alignment");

@@ -4,24 +4,22 @@
 //! - [`extract`] —单文件入口(预扫描 → 收集条目 → 扫描函数体);
 //! - [`Walker`] —遍历状态:待扫描函数体、当前作用域与 `impl`/`trait` 标记;
 //! - 条目处理:`fn`/`impl`/`mod`/`trait`/`struct`/`enum`/`type`/`const`/`static`/`macro`;
-//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_analysis::UnresolvedRef`];
+//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_index::UnresolvedRef`];
 //! - 测试作用域:[`item_is_test_scope`] 沿属性回溯判 `#[cfg(test)]`/`#[test]`,
 //!   该范围内发出的引用边与未解析引用标 [`EdgeScope::Test`]。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、内建过滤、统一产出)全部交给
-//! [`karta_analysis::FragmentBuilder`];本文件只负责 Rust 的语法判断与路径策略。
+//! [`karta_index::FragmentBuilder`];本文件只负责 Rust 的语法判断与路径策略。
 //!
 //! 纪律:
-//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_analysis::link`;
+//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_index::link`;
 //! - **方法调用不跨文件推断**:receiver 类型未知时"名字像"不等于"就是这个",只在本
 //!   文件内按作用域解析,解析不到就丢;
 //! - **宏不展开**:`macro_rules!` 体与宏调用里的内容不产出节点/边;
 //! - `impl` 块不单独建节点(方法直接挂在类型作用域下),避免和类型节点 ID 撞车。
 
-use karta_analysis::{
-    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
-    Relation, make_symbol_id,
-};
+use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
+use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{end_line_of, line_of, named_children, signature_of, text_of, text_opt};
 use tree_sitter::{Node as TsNode, Tree};
 

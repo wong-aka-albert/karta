@@ -8,7 +8,7 @@
 //! - 导入处理:每个 `import_spec` 按后缀展开成包目录候选。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、限定路径收窄、内建过滤、统一产出)全部交给
-//! [`karta_analysis::FragmentBuilder`];本文件只负责 Go 自己的语法判断与导入路径策略。
+//! [`karta_index::FragmentBuilder`];本文件只负责 Go 自己的语法判断与导入路径策略。
 //!
 //! Go 的口径(与拆分前逐条一致):
 //! - **包名是所有符号的作用域前缀**:`pkg/util/util.go::util::Cache`;
@@ -28,10 +28,10 @@
 
 use std::collections::HashMap;
 
-use karta_analysis::{
-    EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
-    Relation, make_symbol_id, strip_quotes,
+use karta_index::{
+    FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id, strip_quotes,
 };
+use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
 };

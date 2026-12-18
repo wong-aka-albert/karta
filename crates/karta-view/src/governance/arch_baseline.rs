@@ -193,7 +193,7 @@ mod tests {
         ARCH_SPEC_VERSION, ArchMode, ArchModule, ArchSpec, ReflexionEdge, ReflexionOptions,
         reflexion_view,
     };
-    use crate::{Confidence, Edge, Graph, Node, Relation};
+    use karta_model::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 
     /// 两个模块 + 跨模块调用边:`web → core`,`core → web` 由参数控制。
     fn graph(core_to_web: bool) -> Graph {
@@ -204,7 +204,7 @@ mod tests {
         graph.add_node(Node {
             id: "web/src/app.ts::caller".into(),
             label: "caller".into(),
-            kind: crate::NodeKind::Function,
+            kind: NodeKind::Function,
             file: "web/src/app.ts".into(),
             line: 2,
             end_line: 3,
@@ -214,7 +214,7 @@ mod tests {
         graph.add_node(Node {
             id: "core/src/lib.rs::run".into(),
             label: "run".into(),
-            kind: crate::NodeKind::Function,
+            kind: NodeKind::Function,
             file: "core/src/lib.rs".into(),
             line: 2,
             end_line: 3,

@@ -63,7 +63,8 @@ export function exportParams(recipe: ViewRecipe, format: ExportFormat): ExportPa
     case "path":
       return { ...base, focus: recipe.from, to: recipe.to, depth: recipe.pathDepth };
     case "domain":
-      return { ...base, scope: recipe.domainScope };
+      // 旧版领域类型模型前端视图已下线；保留后端旧导出视图的纯透传兼容。
+      return base;
     case "data_model":
       return { ...base, scope: recipe.dataScope, mode: recipe.dataMode };
     case "reflexion":

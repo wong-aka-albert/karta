@@ -16,7 +16,8 @@
 //! 就不猜,宁可漏边。`{}`/`${…}` 这类**值占位**会归一成 `0`:静态表名仍能识别,
 //! 出现在表位置的占位会变成非法标识符,由 SQL 解析器自然否决。
 
-use karta_index::{Language, SourceFile};
+use karta_index::SourceFile;
+use karta_model::Language;
 
 use super::sql::{self};
 use crate::support::builder::Builder;

@@ -100,13 +100,6 @@ export interface ViewRecipe {
   flowShowPure: boolean;
   /** 业务流程四形态；默认 `swimlane`。 */
   flowMode: FlowRenderMode;
-  /** 旧版类型模型仅作无 karta.arch.toml 仓库的目录兜底，按目录前缀过滤；不再有业务域 L3 绑定。 */
-  domainScope: string | null;
-  domainLimit: number;
-  domainHideTests: boolean;
-  hideIsolated: boolean;
-  hideScaffolding: boolean;
-  includeSignatureRefs: boolean;
   /** 接口契约协议筛选；空数组表示全部。 */
   contractProtocols: ContractProtocol[];
   /** 契约健康态筛选；空数组表示全部。 */
@@ -247,12 +240,6 @@ export function defaultRecipe(): ViewRecipe {
     flowIncludeCallers: true,
     flowShowPure: false,
     flowMode: "swimlane",
-    domainScope: null,
-    domainLimit: 36,
-    domainHideTests: true,
-    hideIsolated: true,
-    hideScaffolding: true,
-    includeSignatureRefs: false,
     contractProtocols: [],
     contractHealth: [],
     contractScope: null,
@@ -370,7 +357,6 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     flowIncludeCallers: recipe.flowIncludeCallers === true,
     flowShowPure: recipe.flowShowPure === true,
     flowMode: isFlowRenderMode(recipe.flowMode) ? recipe.flowMode : "swimlane",
-    domainLimit: Math.max(10, Math.min(200, Math.round(recipe.domainLimit))),
     contractProtocols: uniqueSorted(recipe.contractProtocols),
     contractHealth: uniqueSorted(recipe.contractHealth),
     contractScope: recipe.contractScope?.trim() || null,

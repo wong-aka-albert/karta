@@ -5,22 +5,20 @@
 //! - [`Walker`] —遍历状态:待扫描函数体、当前作用域与「是否在类型体内」标记;
 //! - 条目处理:函数(含 `void Foo::bar() {}`)、`class`/`struct`/`union`/`enum`、
 //!   `typedef`/`using`、`namespace`、模板包装、`#include`;
-//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_analysis::UnresolvedRef`]。
+//! - 引用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记 [`karta_index::UnresolvedRef`]。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、内建过滤、统一产出)全部交给
-//! [`karta_analysis::FragmentBuilder`];本文件只负责 C/C++ 自己的语法判断与路径策略:
+//! [`karta_index::FragmentBuilder`];本文件只负责 C/C++ 自己的语法判断与路径策略:
 //! - **名字在声明符里**:`function_definition` 先看 `name` 字段,否则沿 `declarator`
 //!   链走到 `qualified_identifier`,把 `scope` 按 `::` 拆成作用域段、`name` 当名字;
 //! - **成员调用不猜**:receiver 类型未知(`obj.method()` / `ptr->method()`)时丢弃,
 //!   连未解析引用都不记——名字对上不等于同一个实体;
-//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_analysis::link`;
+//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_index::link`;
 //! - **include 的两种形式都留原始说明符**:引号形式另有「引用方目录/祖先/`include/`」
 //!   候选兜底,尖括号形式只靠 `compile_commands.json` 的搜索表(索引阶段补边)。
 
-use karta_analysis::{
-    FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
-    make_symbol_id,
-};
+use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
+use karta_model::{NodeId, NodeKind, Relation};
 use karta_treesitter::{
     Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
 };

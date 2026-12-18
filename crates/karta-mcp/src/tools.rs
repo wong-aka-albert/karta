@@ -41,10 +41,11 @@ mod tests;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use karta_view::{
-    BusinessFlowView, FlowOptions, Graph, Node, NodeKind, ResolveError, UnresolvedRef,
-    resolve_target,
-};
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{ResolveError, resolve_target};
+use karta_index::UnresolvedRef;
+use karta_model::{Graph, Node, NodeKind};
+use karta_view::BusinessFlowView;
 use serde_json::{Value, json};
 
 use crate::micro;
@@ -695,7 +696,7 @@ impl<'a> QueryContext<'a> {
     }
 
     /// 当前图;未加载时给出可操作错误(同 [`GraphService::graph`] 语义)。
-    pub(super) fn graph(&self) -> karta_view::Result<Arc<Graph>> {
+    pub(super) fn graph(&self) -> karta_model::Result<Arc<Graph>> {
         self.snapshot.graph()
     }
 
@@ -720,7 +721,7 @@ impl<'a> QueryContext<'a> {
         entry: Option<&str>,
         options: &FlowOptions,
         expanded: &BTreeSet<String>,
-    ) -> karta_view::Result<BusinessFlowView> {
+    ) -> karta_model::Result<BusinessFlowView> {
         self.service
             .business_flow_in(&self.snapshot, entry, options, expanded)
     }
@@ -1498,7 +1499,7 @@ pub(super) fn strict_text_argument(args: &Value, key: &str) -> Result<Option<Str
 pub(super) fn graph(qctx: &QueryContext<'_>) -> Result<Arc<Graph>, ToolError> {
     qctx.graph().map_err(|error| match &error {
         // 未建索引是常态入口(agent 第一次调用还没 index),要可恢复而不是内部错误。
-        karta_view::KartaError::NotFound(_) => ToolError::graph_missing(error.to_string()),
+        karta_model::KartaError::NotFound(_) => ToolError::graph_missing(error.to_string()),
         _ => ToolError::internal(&error),
     })
 }

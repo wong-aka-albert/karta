@@ -11,17 +11,24 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use karta_view::mount::{MountTable, apply_fragment, collect};
-use karta_view::{
+use karta_analysis::flow::{FlowOptions, entry_flow_view};
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBuilder, CfgExtractor, CfgExtractorRegistry, CfgOutline,
-    CfgTry, ClientInterceptorFact, Confidence, Edge, EdgeScope, EffectKind, EffectModality,
-    EffectSummaryTable, ExceptionMapping, Extractor, ExtractorRegistry, FileFragment,
-    FlowFileFacts, FlowIndex, FlowOptions, FnCfgTarget, Graph, GraphFile, IcfgBuildOptions,
-    IcfgNodeKind, IndexCache, IndexManifest, IndexOptions, Language, LazyCfgCache, MayThrowFact,
-    MiddlewareBinding, MiddlewareScope, Mount, Node, NodeKind, PipelineSlot, Provenance, RawEffect,
-    Relation, Result, SCHEMA_VERSION, SourceFile, SourceReader, SourceSlice, build_business_icfg,
-    build_effect_summary, build_index_cached, display_path, entry_flow_view, outcome_projection,
+    CfgTry, FnCfgTarget, IcfgBuildOptions, IcfgNodeKind, LazyCfgCache, SourceReader, SourceSlice,
+    build_business_icfg,
 };
+use karta_index::mount::{MountTable, apply_fragment, collect};
+use karta_index::{
+    Extractor, ExtractorRegistry, FileFragment, GraphFile, IndexCache, IndexManifest, IndexOptions,
+    Mount, SCHEMA_VERSION, SourceFile, build_index_cached, display_path,
+};
+use karta_model::{
+    ClientInterceptorFact, Confidence, Edge, EdgeScope, EffectKind, EffectModality,
+    EffectSummaryTable, ExceptionMapping, FlowFileFacts, FlowIndex, Graph, Language, MayThrowFact,
+    MiddlewareBinding, MiddlewareScope, Node, NodeKind, PipelineSlot, Provenance, RawEffect,
+    Relation, Result, build_effect_summary,
+};
+use karta_view::outcome_projection;
 
 // ---------------------------------------------------------------------------
 // P1-CORE-2 摘要模态与 may_throw 传播
@@ -243,7 +250,7 @@ fn flow_graph() -> Graph {
     graph
 }
 
-fn build_icfg(entry: &str) -> karta_view::BusinessIcfg {
+fn build_icfg(entry: &str) -> karta_analysis::BusinessIcfg {
     let mut registry = CfgExtractorRegistry::new();
     registry.register(Box::new(TryFinallyExtractor));
     build_business_icfg(
@@ -462,7 +469,7 @@ impl Extractor for MarkerExtractor {
         for (index, line) in file.source.lines().enumerate() {
             let line_number = u32::try_from(index + 1).unwrap_or(1);
             if let Some(path) = line.trim().strip_prefix("ENDPOINT ") {
-                let id = karta_view::http_endpoint_id("GET", path.trim())
+                let id = karta_index::http_endpoint_id("GET", path.trim())
                     .unwrap_or_else(|| panic!("非法端点标记: {line}"));
                 fragment.nodes.push(Node {
                     id: id.clone(),

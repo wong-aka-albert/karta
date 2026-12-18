@@ -17,9 +17,8 @@
 
 use std::fs;
 
-use karta_view::{
-    Confidence, ExtractorRegistry, IndexCache, IndexOptions, IndexResult, build_index_cached,
-};
+use karta_index::{ExtractorRegistry, IndexCache, IndexOptions, IndexResult, build_index_cached};
+use karta_model::Confidence;
 
 fn workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("临时目录");

@@ -25,9 +25,11 @@
 use std::cell::{Cell, RefCell};
 
 use karta_analysis::{
-    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, EffectKind,
-    FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
+    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, FnCfgTarget,
+    normalize_predicate, truncate_label,
 };
+use karta_index::SourceFile;
+use karta_model::{EffectKind, Language, Result};
 use karta_treesitter::{TsNode, end_line_of, line_of, named_children, text_of};
 
 /// 单步标签的最大长度。
@@ -871,7 +873,8 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_analysis::{CfgEdgeKind, CfgNode, CfgNodeKind, EffectKind, split_onion_cfg};
+    use karta_analysis::{CfgEdgeKind, CfgNode, CfgNodeKind, split_onion_cfg};
+    use karta_model::EffectKind;
 
     fn lower_source(source: &str, target: FnCfgTarget) -> BusinessCfg {
         let file = SourceFile {

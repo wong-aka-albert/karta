@@ -2,15 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use karta_view::{
-    AnalysisMode, BusinessCfg, BusinessFlowView, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor,
-    CfgExtractorRegistry, CfgNode, CfgNodeKind, Confidence, Edge, EdgeScope, EffectKind,
-    EffectModality, EffectStatus, FlowEffect, FlowFileFacts, FlowIndex, FlowOptions, FnCfgTarget,
-    Graph, IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgFragment, IcfgNode, IcfgNodeKind,
-    Language, LazyCfgCache, Node, NodeKind, Provenance, RawEffect, Relation, Result, SourceFile,
-    SourceReader, SourceSlice, SummarizedEffect, TxPropagation, build_business_icfg,
-    business_flow_view, outcome_projection, reconcile_transactions,
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, BusinessCfg, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor,
+    CfgExtractorRegistry, CfgNode, CfgNodeKind, EffectStatus, FlowEffect, FnCfgTarget,
+    IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgFragment, IcfgNode, IcfgNodeKind, LazyCfgCache,
+    SourceReader, SourceSlice, build_business_icfg, reconcile_transactions,
 };
+use karta_index::SourceFile;
+use karta_model::{
+    Confidence, Edge, EdgeScope, EffectKind, EffectModality, FlowFileFacts, FlowIndex, Graph,
+    Language, Node, NodeKind, Provenance, RawEffect, Relation, Result, SummarizedEffect,
+    TxPropagation,
+};
+use karta_view::{BusinessFlowView, business_flow_view, outcome_projection};
 
 fn function(graph: &mut Graph, name: &str, line: u32) {
     graph.add_node(Node {

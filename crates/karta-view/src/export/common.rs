@@ -17,8 +17,9 @@ use crate::boundaries::{
     ContractSide, ContractsView, DataModelView, DataPartySide, EventSide, EventsView,
 };
 use crate::domain::{ContractHealth, DomainEdgeKind, DomainModelView, EventChannelHealth};
-use crate::flow::{ButterflyView, EntryFlowView};
+use crate::flow::ButterflyView;
 use crate::governance::{ReflexionState, ReflexionView};
+use karta_analysis::flow::EntryFlowView;
 use karta_analysis::query::PathSubgraph;
 use karta_model::graph::NodeKind;
 

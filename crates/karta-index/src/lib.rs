@@ -1,8 +1,8 @@
 //! `karta-index`:提取协议、文件发现、链接、增量会话与图持久化。
 //!
-//! 本 crate 单向依赖 [`karta_model`]，并把模型的全部公开类型重导出到根，供解析器与
-//! 制品提取器统一消费提取协议；它不依赖分析或投影层。启用 `fs` 特性时才编译文件
-//! 发现、增量会话与落盘相关模块。
+//! 本 crate 单向依赖 [`karta_model`]，只按需暴露提取协议、链接与索引持久化 API；
+//! 模型结构由各消费方直接从 `karta_model` 导入。它不依赖分析或投影层。启用 `fs`
+//! 特性时才编译文件发现、增量会话与落盘相关模块。
 
 #![forbid(unsafe_code)]
 
@@ -16,8 +16,6 @@ pub mod route;
 #[cfg(feature = "fs")]
 pub mod session;
 pub mod store;
-
-pub use karta_model::*;
 
 pub use extract::{
     ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ENDPOINT_ID_PREFIX, EVENT_BROKERS,

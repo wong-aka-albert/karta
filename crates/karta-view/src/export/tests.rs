@@ -10,8 +10,9 @@ use crate::boundaries::{
     events_view,
 };
 use crate::domain::{DomainOptions, domain_model_view};
-use crate::flow::{ButterflyOptions, FlowOptions, butterfly_view, entry_flow_view};
+use crate::flow::{ButterflyOptions, butterfly_view};
 use crate::governance::{ArchModule, ArchSpec, ReflexionOptions, reflexion_view};
+use karta_analysis::flow::{FlowOptions, entry_flow_view};
 use karta_analysis::query::QueryOptions;
 use karta_model::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 

@@ -7,7 +7,7 @@
 //! 纪律:
 //! - 只读源码文本与既有节点的 `label`/`line`/`end_line`,不执行代码、不引入依赖、
 //!   不猜测动态值;读不全就跳过(宁漏不猜);
-//! - 所有列表由 [`karta_index::FlowFileFacts::normalize`] 统一排序去重;
+//! - 所有列表由 [`karta_model::FlowFileFacts::normalize`] 统一排序去重;
 //! - 生产路径不 `unwrap`/`expect`,扫描对畸形源码保守返回。
 
 mod axum;
@@ -20,7 +20,8 @@ mod ts_client;
 #[cfg(test)]
 mod tests;
 
-use karta_index::{FileFragment, FlowFileFacts, Language, SourceFile};
+use karta_index::{FileFragment, SourceFile};
+use karta_model::{FlowFileFacts, Language};
 
 /// 扫描一个源码文件里的请求管道事实。
 ///

@@ -44,7 +44,7 @@ describe("NodeMetricChips 共享度量", () => {
     expect(html).toContain(">1.2k</span>");
   });
 
-  it("只传 children 时复用同一度量容器（DomainView 类型卡片）", () => {
+  it("只传 children 时复用同一度量容器（领域类型卡片）", () => {
     const html = renderToStaticMarkup(
       <NodeMetricChips className="card-metrics domain-type-metrics" trailing={<span>↓2 ↑3</span>}>
         <span className="metric-item">字段 4</span>

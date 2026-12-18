@@ -16,19 +16,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use karta_view::extract::{
-    ArtifactRegistry, Extractor, ExtractorRegistry, FileFragment, Language, ModuleResolution,
-    Mount, SourceFile, UnresolvedRef, http_endpoint_id, table_id,
+use karta_index::{
+    ArtifactRegistry, Extractor, ExtractorRegistry, FileFragment, ModuleResolution, Mount,
+    SourceFile, UnresolvedRef, http_endpoint_id, table_id,
 };
-use karta_view::graph::{Confidence, Edge, EdgeScope, Node, NodeKind, Provenance};
-use karta_view::hierarchy::PhysicalUnitKind;
-use karta_view::hierarchy::{ManifestDependency, ManifestModel, PackageDescriptor};
-use karta_view::index::{
+use karta_index::{FileStamp, IndexManifest};
+use karta_index::{IncrementalSession, SessionFallback, SessionSync};
+use karta_index::{
     IndexOptions, IndexResult, ManifestProvider, build_index_cached_with_artifacts_and_manifests,
 };
-use karta_view::manifest::{FileStamp, IndexManifest};
-use karta_view::session::{IncrementalSession, SessionFallback, SessionSync};
-use karta_view::{CochangeSnapshot, Graph, Relation};
+use karta_model::Language;
+use karta_model::hierarchy::PhysicalUnitKind;
+use karta_model::{CochangeSnapshot, Graph, Relation};
+use karta_model::{Confidence, Edge, EdgeScope, Node, NodeKind, Provenance};
+use karta_model::{ManifestDependency, ManifestModel, PackageDescriptor};
 
 //--------------------------------------------------------------- 迷你解析器
 
@@ -62,10 +63,10 @@ impl Extractor for MiniRust {
         Language::Rust
     }
 
-    fn extract(&self, file: &SourceFile<'_>) -> karta_view::Result<FileFragment> {
+    fn extract(&self, file: &SourceFile<'_>) -> karta_model::Result<FileFragment> {
         // 注入解析失败:验证 H1 的失败路径(旧分片保留 + 路径回推 + 旧戳标 racy)。
         if file.source.lines().any(|line| line.trim() == "fail-parse") {
-            return Err(karta_view::KartaError::InvalidGraph(
+            return Err(karta_model::KartaError::InvalidGraph(
                 "注入的解析失败".to_string(),
             ));
         }
@@ -386,7 +387,7 @@ fn reference(root: &Path) -> IndexResult {
         &registry,
         &artifacts,
         None,
-        &karta_view::IndexCache::default(),
+        &karta_index::IndexCache::default(),
     )
     .expect("全量构建")
 }
@@ -416,7 +417,7 @@ struct Semantics {
 
 fn is_placeholder(node: &Node) -> bool {
     node.kind.is_canonical()
-        && node.signature.as_deref() == karta_view::canonical_placeholder_signature(node.kind)
+        && node.signature.as_deref() == karta_index::canonical_placeholder_signature(node.kind)
 }
 
 fn node_line(node: &Node) -> String {
@@ -937,7 +938,7 @@ fn local_relink_carries_materialized_placeholders() {
         .expect("占位节点必须被继承");
     assert_eq!(
         placeholder.signature.as_deref(),
-        Some(karta_view::UNRESOLVED_ENDPOINT_SIGNATURE)
+        Some(karta_index::UNRESOLVED_ENDPOINT_SIGNATURE)
     );
     assert!(
         sync.graph.edges().iter().any(|edge| {
@@ -979,10 +980,10 @@ fn cancel_keeps_previous_snapshot() {
         .synchronize(&dirty(&[]), false, false, None)
         .expect("首次同步");
     write(dir.path(), "src/caller.rs", "fn caller\ncall missing\n");
-    let cancel = karta_view::CancelToken::new();
+    let cancel = karta_index::CancelToken::new();
     cancel.cancel();
     let outcome = session.synchronize(&dirty(&["src/caller.rs"]), false, false, Some(cancel));
-    assert!(matches!(outcome, Err(karta_view::KartaError::Cancelled)));
+    assert!(matches!(outcome, Err(karta_model::KartaError::Cancelled)));
     let current = session.current().expect("仍有上一份快照");
     assert_eq!(current.generation, initial.generation);
     assert_eq!(
@@ -1001,10 +1002,10 @@ fn cancel_during_full_rescan_restores_file_set() {
         .synchronize(&dirty(&[]), false, false, None)
         .expect("首次同步");
     fs::remove_file(dir.path().join("src/caller.rs")).expect("删除文件");
-    let cancel = karta_view::CancelToken::new();
+    let cancel = karta_index::CancelToken::new();
     cancel.cancel();
     let outcome = session.synchronize(&dirty(&["src/caller.rs"]), true, false, Some(cancel));
-    assert!(matches!(outcome, Err(karta_view::KartaError::Cancelled)));
+    assert!(matches!(outcome, Err(karta_model::KartaError::Cancelled)));
     assert!(
         session.file_set().contains("src/caller.rs"),
         "取消后文件集合必须原样保留"
@@ -1131,11 +1132,11 @@ fn refresh_cochange_collects_and_sync_preserves_it() {
 fn session_restored_from_disk_cache_starts_with_full_chain() {
     let dir = workspace(&base_files());
     let reference_result = reference(dir.path());
-    let cache = karta_view::IndexCache {
+    let cache = karta_index::IndexCache {
         graph: Some(
-            karta_view::GraphFile::from_parts(
+            karta_index::GraphFile::from_parts(
                 &reference_result.graph,
-                &karta_view::display_path(&fs::canonicalize(dir.path()).expect("canonical")),
+                &karta_index::display_path(&fs::canonicalize(dir.path()).expect("canonical")),
                 reference_result.unresolved.clone(),
             )
             .with_dropped(reference_result.dropped.clone()),
@@ -1232,7 +1233,7 @@ impl ManifestProvider for CountingProvider {
         "counting-test"
     }
 
-    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_view::Result<ManifestModel> {
+    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_model::Result<ManifestModel> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(provider_model())
     }
@@ -1243,7 +1244,7 @@ impl ManifestProvider for CountingProvider {
         _manifests: &[PathBuf],
         _source_files: &[PathBuf],
         imports: &[UnresolvedRef],
-    ) -> karta_view::Result<Vec<ModuleResolution>> {
+    ) -> karta_model::Result<Vec<ModuleResolution>> {
         self.resolves.fetch_add(1, Ordering::SeqCst);
         // 一律指向 `src/lib.rs` 且带 `ExactCompiler`:与索引一样,精确目标要覆盖相对候选。
         Ok(imports
@@ -1292,7 +1293,7 @@ fn provider_reference(root: &Path) -> IndexResult {
         &registry,
         &artifacts,
         Some(&provider),
-        &karta_view::IndexCache::default(),
+        &karta_index::IndexCache::default(),
     )
     .expect("带提供器的全量构建")
 }
@@ -1629,7 +1630,7 @@ fn reference_with(root: &Path, options: &IndexOptions) -> IndexResult {
         &registry,
         &artifacts,
         None,
-        &karta_view::IndexCache::default(),
+        &karta_index::IndexCache::default(),
     )
     .expect("全量构建")
 }
@@ -2066,7 +2067,7 @@ fn same_stamp_manifest_rewrite_is_detected_by_content() {
             .manifests
             .get("Cargo.toml")
             .map(|stamp| stamp.hash.as_str()),
-        Some(karta_view::content_hash(rewritten.as_bytes()).as_str())
+        Some(karta_index::content_hash(rewritten.as_bytes()).as_str())
     );
     assert_equivalent(&sync, dir.path());
 }
@@ -2224,10 +2225,10 @@ fn cancel_during_full_rescan_restores_added_files() {
         .expect("首次同步");
 
     write(dir.path(), "src/added.rs", "fn added\n");
-    let cancel = karta_view::CancelToken::new();
+    let cancel = karta_index::CancelToken::new();
     cancel.cancel();
     let outcome = session.synchronize(&dirty(&["src/added.rs"]), true, false, Some(cancel));
-    assert!(matches!(outcome, Err(karta_view::KartaError::Cancelled)));
+    assert!(matches!(outcome, Err(karta_model::KartaError::Cancelled)));
     assert!(
         !session.file_set().contains("src/added.rs"),
         "取消后必须撤销新增文件的扫描并账"
@@ -2250,10 +2251,10 @@ impl ManifestProvider for FailingProvider {
         "failing-test"
     }
 
-    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_view::Result<ManifestModel> {
+    fn load(&self, _root: &Path, _manifests: &[PathBuf]) -> karta_model::Result<ManifestModel> {
         let attempt = self.loads.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt == self.fail_at {
-            return Err(karta_view::KartaError::InvalidGraph(
+            return Err(karta_model::KartaError::InvalidGraph(
                 "注入的清单加载失败".into(),
             ));
         }
@@ -2266,7 +2267,7 @@ impl ManifestProvider for FailingProvider {
         _manifests: &[PathBuf],
         _source_files: &[PathBuf],
         imports: &[UnresolvedRef],
-    ) -> karta_view::Result<Vec<ModuleResolution>> {
+    ) -> karta_model::Result<Vec<ModuleResolution>> {
         Ok(imports
             .iter()
             .map(|import| ModuleResolution {

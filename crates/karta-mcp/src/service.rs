@@ -27,12 +27,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use karta_view::{
-    AnalysisMode, BusinessFlowView, CfgExtractorRegistry, FlowOptions, Graph, GraphFile,
-    IcfgBuildOptions, IndexManifest, IndexOptions, IndexState, IndexStatus, KartaError,
-    LazyCfgCache, Result, StaleReport, UnresolvedRef, build_business_icfg, business_flow_view,
-    business_flow_view_from_icfg, detect_stale,
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
+    AnalysisMode, CfgExtractorRegistry, IcfgBuildOptions, LazyCfgCache, build_business_icfg,
 };
+use karta_index::{
+    GraphFile, IndexManifest, IndexOptions, IndexState, IndexStatus, StaleReport, UnresolvedRef,
+    detect_stale,
+};
+use karta_model::{Graph, KartaError, Result};
+use karta_view::{BusinessFlowView, business_flow_view, business_flow_view_from_icfg};
 use serde::{Deserialize, Serialize};
 
 use crate::source::WorkspaceSourceReader;
@@ -386,7 +390,7 @@ impl GraphService {
             .as_ref()
             .map(|manifest| manifest.root.clone())
             .filter(|root| !root.is_empty())
-            .or_else(|| path.parent().map(karta_view::store::display_path))
+            .or_else(|| path.parent().map(karta_index::store::display_path))
             .unwrap_or_default();
 
         let snapshot = match GraphFile::load(&path) {
@@ -507,7 +511,7 @@ impl GraphService {
     pub fn graph_path(&self) -> Option<String> {
         self.graph_path
             .as_ref()
-            .map(|path| karta_view::store::display_path(path))
+            .map(|path| karta_index::store::display_path(path))
     }
 
     /// 注入全语言 CFG 降级器;注入后业务流在源码可读时返回 `full_icfg`。
@@ -1127,7 +1131,8 @@ pub(crate) mod test_support {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, Weak};
 
-    use karta_view::{Graph, IndexManifest, Node, NodeKind, Relation, Result, UnresolvedRef};
+    use karta_index::{IndexManifest, UnresolvedRef};
+    use karta_model::{Graph, Node, NodeKind, Relation, Result};
 
     use super::{GraphService, GraphSynchronizer, QuerySyncHint, SyncTelemetry};
 
@@ -1259,7 +1264,7 @@ pub(crate) mod test_support {
         fn sync_before_query(&self, hint: &QuerySyncHint) -> Result<SyncTelemetry> {
             self.hints.lock().unwrap().push(hint.clone());
             if self.fail.load(Ordering::Relaxed) {
-                return Err(karta_view::KartaError::Unsupported(
+                return Err(karta_model::KartaError::Unsupported(
                     "同步失败:模拟错误".into(),
                 ));
             }
@@ -1275,7 +1280,7 @@ pub(crate) mod test_support {
         fn force_refresh(&self) -> Result<SyncTelemetry> {
             self.forces.fetch_add(1, Ordering::Relaxed);
             if self.fail.load(Ordering::Relaxed) {
-                return Err(karta_view::KartaError::Unsupported(
+                return Err(karta_model::KartaError::Unsupported(
                     "强制同步失败:模拟错误".into(),
                 ));
             }
@@ -1380,9 +1385,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-    use karta_view::{
-        Confidence, Edge, ExtractorRegistry, IndexState, Node, NodeKind, Relation, build_index,
-    };
+    use karta_index::{ExtractorRegistry, IndexState, build_index};
+    use karta_model::{Confidence, Edge, Node, NodeKind, Relation};
 
     fn graph() -> Graph {
         let mut graph = Graph::new();
@@ -1431,7 +1435,7 @@ mod tests {
         let registry = ExtractorRegistry::new();
         let (graph, manifest) =
             build_index(dir.path(), &IndexOptions::default(), &registry).unwrap();
-        let root = karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap());
+        let root = karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap());
         GraphFile::from_parts(&graph, &root, Vec::new())
             .save_atomic(&graph_path)
             .unwrap();
@@ -1468,7 +1472,7 @@ mod tests {
             &ExtractorRegistry::new(),
         )
         .unwrap();
-        let root = karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap());
+        let root = karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap());
         GraphFile::from_parts(&graph, &root, Vec::new())
             .save_atomic(&graph_path)
             .unwrap();
@@ -1546,7 +1550,7 @@ mod tests {
             &path,
             format!(
                 r#"{{"schema":{},"root":"/tmp/x","nodes":[{{"id":"a","label":"a","kind":"function","file":"x.rs","line":1}}],"edges":[{{"src":"a","dst":"ghost","relation":"calls","confidence":"EXTRACTED","line":1}}]}}"#,
-                karta_view::SCHEMA_VERSION
+                karta_index::SCHEMA_VERSION
             ),
         )
         .unwrap();
@@ -1757,7 +1761,7 @@ mod tests {
             &ExtractorRegistry::new(),
         )
         .unwrap();
-        let root = karta_view::display_path(&std::fs::canonicalize(dir.path()).unwrap());
+        let root = karta_index::display_path(&std::fs::canonicalize(dir.path()).unwrap());
         GraphFile::from_parts(&graph, &root, Vec::new())
             .save_atomic(&graph_path)
             .unwrap();

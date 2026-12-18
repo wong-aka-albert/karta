@@ -8,7 +8,7 @@
 
 use std::process::Command;
 
-use karta_view::{
+use karta_index::{
     ExtractorRegistry, GraphFile, IndexCache, IndexOptions, build_index_cached, display_path,
 };
 

@@ -2,9 +2,8 @@
 //!
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 
-use karta_analysis::{
-    EdgeScope, Extractor, FileFragment, Language, NodeKind, Relation, SourceFile,
-};
+use karta_index::{Extractor, FileFragment, SourceFile};
+use karta_model::{EdgeScope, Language, NodeKind, Relation};
 
 use crate::paths::relative_candidates;
 use crate::{JsExtractor, TsExtractor};

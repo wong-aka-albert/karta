@@ -1,7 +1,7 @@
 //! Python 内建/常见标准库名字表。
 //!
 //! 只用于「类型关系不要连到内建名」的**定义感知过滤**:
-//! [`karta_analysis::FragmentBuilder::emit_type_relation`] 在名字命中本表且本文件
+//! [`karta_index::FragmentBuilder::emit_type_relation`] 在名字命中本表且本文件
 //! 没有同名声明时直接丢弃;本文件声明了同名类型,过滤自动失效。
 //!
 //! 表内容与拆分前 `karta-langs` 的 `PYTHON_BUILTINS` 逐条一致(顺序也保留,

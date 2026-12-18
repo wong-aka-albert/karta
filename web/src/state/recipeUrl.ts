@@ -89,12 +89,6 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("include_callers", normalized.flowIncludeCallers ? "1" : "0");
   params.set("show_pure", normalized.flowShowPure ? "1" : "0");
   params.set("flow_mode", normalized.flowMode);
-  if (normalized.domainScope) params.set("domain_scope", normalized.domainScope);
-  params.set("domain_limit", String(normalized.domainLimit));
-  params.set("domain_hide_tests", normalized.domainHideTests ? "1" : "0");
-  params.set("hide_isolated", normalized.hideIsolated ? "1" : "0");
-  params.set("hide_scaffolding", normalized.hideScaffolding ? "1" : "0");
-  params.set("signature_refs", normalized.includeSignatureRefs ? "1" : "0");
   params.set("protocols", normalized.contractProtocols.join(","));
   params.set("health", normalized.contractHealth.join(","));
   if (normalized.contractScope) params.set("contract_scope", normalized.contractScope);
@@ -187,12 +181,6 @@ export function parseRecipe(hash: string): ViewRecipe {
     flowShowPure: boolValue(params.get("show_pure"), defaults.flowShowPure),
     // 旧 `timeline`/`topology` 不再是合法取值：一律回落到默认 `swimlane`。
     flowMode: normalizeFlowMode(params.get("flow_mode"), defaults.flowMode),
-    domainScope: params.get("domain_scope") || null,
-    domainLimit: numberValue(params.get("domain_limit"), defaults.domainLimit),
-    domainHideTests: boolValue(params.get("domain_hide_tests"), defaults.domainHideTests),
-    hideIsolated: boolValue(params.get("hide_isolated"), defaults.hideIsolated),
-    hideScaffolding: boolValue(params.get("hide_scaffolding"), defaults.hideScaffolding),
-    includeSignatureRefs: boolValue(params.get("signature_refs"), defaults.includeSignatureRefs),
     contractProtocols: params.has("protocols")
       ? listValue(params.get("protocols"), CONTRACT_PROTOCOLS)
       : [...defaults.contractProtocols],

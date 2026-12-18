@@ -3,12 +3,16 @@
 //! R2-H2 的 CFG 回归：异常、普通早退与正常流进入 `finally` 时必须保持
 //! 各自的边型；另用公开 ICFG API 验证正常调用返回不会落入异常 `finally`。
 
-use karta_view::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBuilder, CfgEdgeKind, CfgExtractor, CfgExtractorRegistry,
-    CfgNode, CfgOutline, CfgTry, Confidence, Edge, EdgeScope, FnCfgTarget, Graph, IcfgBuildOptions,
-    IcfgEdgeKind, Language, LazyCfgCache, Node, NodeKind, Provenance, Relation, Result, SourceFile,
-    SourceReader, SourceSlice, build_business_icfg, outcome_projection,
+    CfgNode, CfgOutline, CfgTry, FnCfgTarget, IcfgBuildOptions, IcfgEdgeKind, LazyCfgCache,
+    SourceReader, SourceSlice, build_business_icfg,
 };
+use karta_index::SourceFile;
+use karta_model::{
+    Confidence, Edge, EdgeScope, Graph, Language, Node, NodeKind, Provenance, Relation, Result,
+};
+use karta_view::outcome_projection;
 
 const FILE: &str = "src/Handler.java";
 const HANDLER: &str = "handler";

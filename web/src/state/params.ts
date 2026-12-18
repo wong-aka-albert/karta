@@ -4,7 +4,6 @@ import type {
   ClusterParams,
   ContractParams,
   DataModelParams,
-  DomainParams,
   DsmParams,
   EventsParams,
   FlowParams,
@@ -89,20 +88,6 @@ export function flowParams(recipe: ViewRecipe): FlowParams {
     max_nodes: recipe.flowNodes,
     include_callers: recipe.flowIncludeCallers,
     show_pure: recipe.flowShowPure,
-  };
-}
-
-export function domainParams(recipe: ViewRecipe): DomainParams {
-  return {
-    hide_tests: recipe.domainHideTests,
-    extracted_only: recipe.filters.extracted_only,
-    // references 始终传入核心：旧图没有 has_field 时需要它做明确标记的降级。
-    relations: ["has_field", "implements", "inherits", "references"],
-    scope: recipe.domainScope,
-    limit: recipe.domainLimit,
-    hide_isolated: recipe.hideIsolated,
-    hide_scaffolding: recipe.hideScaffolding,
-    include_signature_refs: recipe.includeSignatureRefs,
   };
 }
 

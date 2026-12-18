@@ -15,10 +15,8 @@
 //! 本提取器**不产**任何 AST 节点,也不修改既有分片:返回的节点只有规范 `table:`
 //! 定义,`enrich_source` 的读写/外键全部是未解析引用,由链接阶段汇合或物化。
 
-use karta_index::{
-    ArtifactExtractor, ArtifactFileKind, FileFragment, KartaError, Language, Relation, Result,
-    SourceFile,
-};
+use karta_index::{ArtifactExtractor, ArtifactFileKind, FileFragment, SourceFile};
+use karta_model::{KartaError, Language, Relation, Result};
 
 use super::embedded::{self, LiteralSpan};
 use super::orm::{self};

@@ -28,9 +28,11 @@
 //! - 嵌套函数/标签跳转、生成器等未覆盖语法安全落 `OpaqueStep`。
 
 use karta_analysis::{
-    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, EffectKind,
-    FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
+    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, FnCfgTarget,
+    normalize_predicate, truncate_label,
 };
+use karta_index::SourceFile;
+use karta_model::{EffectKind, Language, Result};
 use karta_treesitter::{TsNode, end_line_of, line_of, named_children, text_of, text_opt};
 
 /// 单步标签的最大长度。

@@ -7,10 +7,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use karta_analysis::{CfgExtractorRegistry, LazyCfgCache, SourceReader, SourceSlice};
+use karta_index::{
+    GraphFile, IndexManifest, IndexOptions, SCHEMA_VERSION, UnresolvedRef, display_path,
+};
+use karta_model::{Graph, KartaError, Language};
 use karta_view::{
-    ArchSpec, BusinessFlowView, CfgExtractorRegistry, FlowSnapshotBundle, Graph, GraphFile,
-    IndexManifest, IndexOptions, KartaError, Language, LazyCfgCache, SCHEMA_VERSION, SourceReader,
-    SourceSlice, UnresolvedRef, display_path, find_arch_spec, parse_arch_spec, sha256_hex,
+    ArchSpec, BusinessFlowView, FlowSnapshotBundle, find_arch_spec, parse_arch_spec, sha256_hex,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -149,7 +152,7 @@ impl WorkspaceSourceReader {
     }
 
     /// 校验并读取字节;不接受工作区外文件,超限文件返回 `Ok(None)`。
-    fn load(&self, rel_path: &str) -> karta_view::Result<Option<(String, Vec<u8>)>> {
+    fn load(&self, rel_path: &str) -> karta_model::Result<Option<(String, Vec<u8>)>> {
         let relative = Self::relative(rel_path)
             .ok_or_else(|| KartaError::Unsupported(format!("拒绝不安全的源码路径: {rel_path}")))?;
         let Ok(root) = fs::canonicalize(&self.root) else {
@@ -182,7 +185,7 @@ impl WorkspaceSourceReader {
 }
 
 impl SourceReader for WorkspaceSourceReader {
-    fn read_source(&self, rel_path: &str) -> karta_view::Result<Option<SourceSlice>> {
+    fn read_source(&self, rel_path: &str) -> karta_model::Result<Option<SourceSlice>> {
         let Some((path, bytes)) = self.load(rel_path)? else {
             return Ok(None);
         };
@@ -590,7 +593,7 @@ fn parse_graph_file(bytes: &[u8]) -> Result<GraphFile, BridgeError> {
 fn parse_manifest_bytes(bytes: &[u8]) -> Result<IndexManifest, String> {
     let manifest: IndexManifest =
         serde_json::from_slice(bytes).map_err(|error| format!("JSON 解析失败: {error}"))?;
-    let expected = karta_view::manifest::MANIFEST_SCHEMA_VERSION;
+    let expected = karta_index::manifest::MANIFEST_SCHEMA_VERSION;
     if manifest.schema != expected {
         return Err(format!(
             "清单 schema {} 与本版本 {expected} 不一致",
@@ -1528,7 +1531,7 @@ impl Bridge {
                         serde_json::from_slice(bytes).map_err(|error| {
                             LoadFailure::Fatal(format!("解析 manifest.json 失败: {error}"))
                         })?;
-                    let expected = karta_view::manifest::MANIFEST_SCHEMA_VERSION;
+                    let expected = karta_index::manifest::MANIFEST_SCHEMA_VERSION;
                     if manifest.schema != expected {
                         return Err(LoadFailure::Fatal(format!(
                             "manifest schema {} 与本版本 {expected} 不一致;保留上一代快照",

@@ -597,7 +597,7 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
   "name": "architecture",
   "arguments": {
     "src": "crates/karta-mcp",
-    "dst": "crates/karta-core",
+    "dst": "crates/karta-view",
     "limit": 50
   }
 }
@@ -609,7 +609,7 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 {
   "groups": [{"id":"group:crates/karta-cli","path":"crates/karta-cli","topo_layer":0,"has_cycle":false}],
   "edges": [{
-    "src":"group:crates/karta-cli", "dst":"group:crates/karta-core",
+    "src":"group:crates/karta-cli", "dst":"group:crates/karta-view",
     "raw_ref_count":12, "unique_file_pairs":4,
     "channel_counts":{"code":11,"type_only":0,"manifest":1,"http_rpc":0,"event":0,"shared_table":0},
     "max_provenance":"exact_compiler", "mfas_break_recommended":false
@@ -628,19 +628,19 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 ```json
 {
   "src":"crates/karta-mcp",
-  "dst":"crates/karta-core",
+  "dst":"crates/karta-view",
   "total":1,
   "truncated":false,
   "packages":[{
-    "id":"crates/karta-mcp → crates/karta-core",
+    "id":"crates/karta-mcp → crates/karta-view",
     "src_package":"crates/karta-mcp",
-    "dst_package":"crates/karta-core",
+    "dst_package":"crates/karta-view",
     "file_pairs":[{
       "src_file":"crates/karta-mcp/src/tools.rs",
-      "dst_file":"crates/karta-core/src/lib.rs",
+      "dst_file":"crates/karta-view/src/arch/arch.rs",
       "callsites":[{
         "edge_id":17,"src":"crates/karta-mcp/src/tools.rs::architecture_tool",
-        "dst":"crates/karta-core/src/lib.rs::architecture_view",
+        "dst":"crates/karta-view/src/arch/arch.rs::architecture_view",
         "relation":"calls","confidence":"INFERRED",
         "file":"crates/karta-mcp/src/tools.rs","line":42,
         "scope":"production","provenance":"static_normalized"
@@ -1129,9 +1129,9 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
   },
   "divergences": [
     {
-      "from": "core", "to": "web", "reason": "core 不得依赖宿主", "ref_count": 3,
+      "from": "model", "to": "web", "reason": "model 位于依赖链最底层，不得依赖上层 crate/宿主", "ref_count": 3,
       "relations": { "calls": 3 },
-      "evidence": [{ "file": "crates/karta-core/src/lib.rs", "line": 42, "relation": "calls" }]
+      "evidence": [{ "file": "crates/karta-model/src/lib.rs", "line": 42, "relation": "calls" }]
     }
   ],
   "absent": [{ "from": "cli", "to": "artifacts", "relations": [] }],

@@ -4,7 +4,8 @@
 //! 不反向依赖 `pipeline::mod.rs`;使分派门面保持单向 `mod.rs → {common, 子模块}`。
 
 use crate::support::text;
-use karta_index::{FileFragment, MiddlewareBinding, MiddlewareScope, Node, NodeKind, PipelineSlot};
+use karta_index::FileFragment;
+use karta_model::{MiddlewareBinding, MiddlewareScope, Node, NodeKind, PipelineSlot};
 
 /// 中间件绑定构造规格。
 ///

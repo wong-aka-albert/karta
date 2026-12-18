@@ -2,10 +2,9 @@
 //!
 //! 每个用例都是"一段源码 → 断言节点/边集合",不依赖文件系统。
 
-use karta_analysis::UnresolvedRef;
-use karta_analysis::{
-    Confidence, EdgeScope, Extractor, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
-};
+use karta_index::UnresolvedRef;
+use karta_index::{Extractor, FileFragment, SourceFile};
+use karta_model::{Confidence, EdgeScope, Language, Node, NodeKind, Relation};
 
 use crate::RustExtractor;
 

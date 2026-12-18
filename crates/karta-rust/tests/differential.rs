@@ -15,10 +15,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use karta_analysis::{
-    Extractor, ExtractorRegistry, FileFragment, Graph, IndexCache, IndexOptions, Language,
-    NodeKind, Relation, SourceFile, build_index_cached,
+use karta_index::{
+    Extractor, ExtractorRegistry, FileFragment, IndexCache, IndexOptions, SourceFile,
+    build_index_cached,
 };
+use karta_model::{Graph, Language, NodeKind, Relation};
 use karta_rust::RustExtractor;
 use serde_json::{Value, json};
 use tree_sitter::{Node as TsNode, Parser};
@@ -204,7 +205,7 @@ fn every_free_call_becomes_an_edge_or_reference() {
 
 /// 图快照:`节点|种类|名字|文件|起行|止行`、`边|关系|置信度|行`、
 /// `链接输入|关系|名字|限定|行`(即解析器交给链接阶段的全部引用)。
-fn snapshot(result: &karta_analysis::IndexResult) -> Value {
+fn snapshot(result: &karta_index::IndexResult) -> Value {
     let graph: &Graph = &result.graph;
     let mut nodes: Vec<String> = graph
         .nodes()

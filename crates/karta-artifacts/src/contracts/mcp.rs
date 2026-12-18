@@ -15,7 +15,8 @@
 
 use std::collections::BTreeMap;
 
-use karta_index::{Language, SourceFile, mcp_endpoint_id};
+use karta_index::{SourceFile, mcp_endpoint_id};
+use karta_model::Language;
 
 use crate::support::builder::{Builder, Handler};
 use crate::support::text;

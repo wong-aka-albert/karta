@@ -4,10 +4,11 @@
 
 use std::path::PathBuf;
 
-use karta_view::{
-    AnalysisMode, CfgExtractorRegistry, ExtractorRegistry, IcfgBuildOptions, IndexOptions,
-    LazyCfgCache, build_business_icfg, business_flow_view_from_icfg,
+use karta_analysis::{
+    AnalysisMode, CfgExtractorRegistry, IcfgBuildOptions, LazyCfgCache, build_business_icfg,
 };
+use karta_index::{ExtractorRegistry, IndexOptions};
+use karta_view::business_flow_view_from_icfg;
 use karta_viz_server::WorkspaceSourceReader;
 
 fn languages() -> ExtractorRegistry {

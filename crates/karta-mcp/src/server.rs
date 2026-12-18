@@ -152,7 +152,7 @@ fn write_response(writer: &mut impl Write, response: &Value) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_view::{Confidence, Edge, Graph, Node, NodeKind, Relation};
+    use karta_model::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 
     fn server() -> McpServer {
         let mut graph = Graph::new();

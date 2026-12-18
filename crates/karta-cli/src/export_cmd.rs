@@ -14,12 +14,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use karta_index::GraphFile;
+use karta_model::graph::Graph;
 use karta_view::ArchSpec;
 use karta_view::export::{
     ExportDocument, ExportFormat, ExportRequest, ExportView, ExportViewOptions, export_view,
 };
-use karta_view::graph::Graph;
-use karta_view::{GraphFile, find_arch_spec, load_arch_spec};
+use karta_view::{find_arch_spec, load_arch_spec};
 
 /// `karta export` 的 clap 参数。
 #[derive(Debug, Clone, clap::Args)]

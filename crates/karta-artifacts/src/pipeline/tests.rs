@@ -3,9 +3,10 @@
 //! 夹具都是内联"真实框架写法"的最小片段;断言只看**确定性结论**
 //! (槽位、序号、作用域、标记、状态码),不依赖 HashMap 迭代序。
 
-use karta_index::{
-    ClientInterceptorFact, DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, Language,
-    MiddlewareBinding, Node, NodeKind, PipelineSlot, SourceFile,
+use karta_index::{FileFragment, SourceFile};
+use karta_model::{
+    ClientInterceptorFact, DiBinding, ExceptionMapping, FlowFileFacts, Language, MiddlewareBinding,
+    Node, NodeKind, PipelineSlot,
 };
 
 use super::common::{CodeStyle, code_only, is_test_path, strip_comments};
@@ -134,10 +135,10 @@ fn list_items() {}
         auth.endpoint_id.as_deref(),
         Some("endpoint:http:GET:/items")
     );
-    assert_eq!(auth.scope, karta_index::MiddlewareScope::Route);
+    assert_eq!(auth.scope, karta_model::MiddlewareScope::Route);
     let trace = binding(&facts, "TraceLayer", "pre");
     assert!(!trace.matched_routes_only, "layer 在路由未命中也执行");
-    assert_eq!(trace.scope, karta_index::MiddlewareScope::Router);
+    assert_eq!(trace.scope, karta_model::MiddlewareScope::Router);
 }
 
 /// `ServiceBuilder` 正序(a 外、b 内);`with_state` 是状态注入绑定;
@@ -1670,11 +1671,11 @@ fn x() {}
     // `route_layer` 的差异仍可分辨:只对已匹配路由生效,作用域是 Route。
     let middle = binding(&facts, "from_fn(middle)", "pre");
     assert!(middle.matched_routes_only);
-    assert_eq!(middle.scope, karta_index::MiddlewareScope::Route);
+    assert_eq!(middle.scope, karta_model::MiddlewareScope::Route);
     assert!(!binding(&facts, "from_fn(outer)", "pre").matched_routes_only);
     assert_eq!(
         binding(&facts, "from_fn(outer)", "pre").scope,
-        karta_index::MiddlewareScope::Router
+        karta_model::MiddlewareScope::Router
     );
 }
 
@@ -1787,7 +1788,7 @@ func listItems(c *gin.Context) {}
     );
     assert_eq!(
         binding(&facts, "Tenant", "pre").scope,
-        karta_index::MiddlewareScope::Group
+        karta_model::MiddlewareScope::Group
     );
 }
 
@@ -2099,7 +2100,7 @@ public class GlobalBinder {
 
     let local = binding(&facts, "UserController.initBinder", "pre");
     assert_eq!(local.slot, PipelineSlot::PreTransform);
-    assert_eq!(local.scope, karta_index::MiddlewareScope::Route);
+    assert_eq!(local.scope, karta_model::MiddlewareScope::Route);
     assert_eq!(
         local.handler_id.as_deref(),
         Some("UserController.java::get"),
@@ -2107,7 +2108,7 @@ public class GlobalBinder {
     );
 
     let global = binding(&facts, "GlobalBinder.globalBinder", "pre");
-    assert_eq!(global.scope, karta_index::MiddlewareScope::Global);
+    assert_eq!(global.scope, karta_model::MiddlewareScope::Global);
     assert_eq!(global.handler_id, None);
 }
 
@@ -2416,7 +2417,7 @@ app.include_router(router, dependencies=[Depends(verify_token)])
 
     let dep = binding(&facts, "Depends(verify_token)", "pre");
     assert_eq!(dep.handler_id.as_deref(), Some("main.py::list_items"));
-    assert_eq!(dep.scope, karta_index::MiddlewareScope::Router);
+    assert_eq!(dep.scope, karta_model::MiddlewareScope::Router);
     assert_eq!(dep.order, 2_000);
 }
 

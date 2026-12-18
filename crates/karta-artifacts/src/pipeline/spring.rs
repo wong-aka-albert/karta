@@ -26,10 +26,8 @@
 
 use std::collections::BTreeSet;
 
-use karta_index::{
-    DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, MiddlewareScope, PipelineSlot,
-    SourceFile,
-};
+use karta_index::{FileFragment, SourceFile};
+use karta_model::{DiBinding, ExceptionMapping, FlowFileFacts, MiddlewareScope, PipelineSlot};
 
 use super::common::{
     CodeStyle, MiddlewareSpec, brace_delta, code_only, is_test_path, status_from_http_const,

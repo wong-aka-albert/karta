@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+karta-model = { path = "../karta-model" }
+karta-index = { path = "../karta-index" }
 karta-analysis = { path = "../karta-analysis" }
 karta-treesitter = { path = "../karta-treesitter" }
 tree-sitter-java = { workspace = true }

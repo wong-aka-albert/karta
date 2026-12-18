@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use karta_view::display_path;
+use karta_index::display_path;
 
 /// `install`/`uninstall` 的目标宿主。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

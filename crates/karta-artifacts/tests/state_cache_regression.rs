@@ -11,10 +11,8 @@
 //! 已保证确定性。
 
 use karta_artifacts::ContractExtractor;
-use karta_index::{
-    ArtifactExtractor, EffectKind, FileFragment, FlowFileFacts, Language, Node, NodeKind,
-    RawEffect, SourceFile, StateScope,
-};
+use karta_index::{ArtifactExtractor, FileFragment, SourceFile};
+use karta_model::{EffectKind, FlowFileFacts, Language, Node, NodeKind, RawEffect, StateScope};
 
 /// 走生产入口抽取一个源码文件的流程事实。
 fn scan(path: &str, language: Language, source: &str, nodes: Vec<Node>) -> FlowFileFacts {

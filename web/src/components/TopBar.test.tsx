@@ -133,7 +133,7 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
     expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([true, false, false]);
   });
 
-  it("13 个子形态各自激活唯一的工作台", () => {
+  it("12 个子形态各自激活唯一的工作台", () => {
     const expected: Array<[ViewKind, number, ViewCategory]> = [
       ["architecture", 0, "dependencies"],
       ["dsm", 0, "dependencies"],
@@ -146,7 +146,6 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
       ["treemap", 1, "domains"],
       ["alignment", 1, "domains"],
       ["reflexion", 1, "domains"],
-      ["domain", 1, "domains"],
       ["flow", 2, "flow"],
     ];
     for (const [view, index, category] of expected) {

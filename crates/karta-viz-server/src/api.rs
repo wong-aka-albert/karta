@@ -5,23 +5,29 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
+use karta_analysis::{
+    AnalysisMode, IcfgBuildOptions, QueryOptions, SymbolQuery, build_business_icfg, resolve_target,
+    search, trace_paths,
+};
+use karta_index::{IndexStatus, detect_stale, display_path};
+use karta_model::filter::FilterOptions;
+use karta_model::{KartaError, NodeKind, Provenance, Relation};
 use karta_view::{
-    ARCH_SPEC_FILE, AnalysisMode, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView,
-    ButterflyOptions, ClusterOptions, ContractHealth, ContractOptions, ContractProtocol,
-    ContributingOptions, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS,
-    DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DataModelOptions,
-    DataViewMode, DomainAssignment, DomainEngineOptions, DomainOptions, DsmGranularity, DsmOptions,
+    ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView, ButterflyOptions,
+    ClusterOptions, ContractHealth, ContractOptions, ContractProtocol, ContributingOptions,
+    DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES,
+    DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode,
+    DomainAssignment, DomainEngineOptions, DomainOptions, DsmGranularity, DsmOptions,
     DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat, ExportRequest,
-    ExportView, ExportViewOptions, FilterOptions, FlowLaneGranularity, FlowOptions,
-    FlowSnapshotBundle, HierarchyTreeMode, IcfgBuildOptions, IndexStatus, KartaError, NodeKind,
-    Provenance, QueryOptions, ReflexionOptions, Relation, SymbolQuery, TreemapMode, TreemapOptions,
-    apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
-    build_business_icfg, business_flow_view, business_flow_view_from_icfg, butterfly_view,
-    cluster_view, compute_domains_with_spec, contracts_view, contributing_view_with_spec,
-    data_model_view, detect_stale, display_path, domain_alignment_view,
+    ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode, ReflexionOptions,
+    TreemapMode, TreemapOptions, apply_arch_patch_atomic, arch_init_draft,
+    architecture_view_with_spec, audit_overlay, business_flow_view, business_flow_view_from_icfg,
+    butterfly_view, cluster_view, compute_domains_with_spec, contracts_view,
+    contributing_view_with_spec, data_model_view, domain_alignment_view,
     domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
     impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
-    reflexion_view, resolve_target, search, sha256_hex, trace_paths, treemap_view_with_spec,
+    reflexion_view, sha256_hex, treemap_view_with_spec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -294,7 +300,7 @@ impl Bridge {
                 status.root = display_path(&snapshot.root);
                 status.stale = detect_stale(
                     &snapshot.root,
-                    &karta_view::IndexOptions::default(),
+                    &karta_index::IndexOptions::default(),
                     &snapshot.manifest,
                 )
                 .ok();
@@ -1614,10 +1620,8 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
 
-    use karta_view::{
-        Confidence, Edge, Graph, GraphFile, IndexManifest, LanguageCoverage, Node, NodeKind,
-        Relation, UnresolvedRef,
-    };
+    use karta_index::{GraphFile, IndexManifest, LanguageCoverage, UnresolvedRef};
+    use karta_model::{Confidence, Edge, Graph, Node, NodeKind, Relation};
     use tempfile::TempDir;
 
     use super::*;
@@ -3493,23 +3497,23 @@ reason = "a 不得依赖别人"
         let mut manifest = IndexManifest::new(&root, "rust");
         manifest.files.insert(
             handler_file.into(),
-            karta_view::FileStamp {
+            karta_index::FileStamp {
                 size: handler_source.len() as u64,
                 mtime_ms: 1,
                 // 故意写错:磁盘内容戳一定与它不同。
                 hash: "0000000000000000".into(),
                 lines: 3,
-                ..karta_view::FileStamp::default()
+                ..karta_index::FileStamp::default()
             },
         );
         manifest.files.insert(
             store_file.into(),
-            karta_view::FileStamp {
+            karta_index::FileStamp {
                 size: store_source.len() as u64,
                 mtime_ms: 1,
                 hash: crate::bridge::fnv1a64_hex(store_source.as_bytes()),
                 lines: 1,
-                ..karta_view::FileStamp::default()
+                ..karta_index::FileStamp::default()
             },
         );
         (dir, graph, manifest)
@@ -3612,11 +3616,11 @@ reason = "a 不得依赖别人"
         let mut bundle = FlowSnapshotBundle::default();
         let mut view = BusinessFlowView {
             analysis_mode: AnalysisMode::FullIcfg,
-            entry: Some(karta_view::EntryCandidate {
+            entry: Some(karta_analysis::flow::EntryCandidate {
                 id: entry.into(),
                 label: "/api/orders".into(),
                 kind: NodeKind::ApiEndpoint,
-                entry_kind: karta_view::EntryKind::HttpEndpoint,
+                entry_kind: karta_model::EntryKind::HttpEndpoint,
                 file: "crates/api/src/handler.rs".into(),
                 line: 1,
                 group: "crates".into(),
@@ -3626,12 +3630,12 @@ reason = "a 不得依赖别人"
             }),
             ..BusinessFlowView::default()
         };
-        view.icfg_nodes.push(karta_view::IcfgNode {
+        view.icfg_nodes.push(karta_analysis::IcfgNode {
             id: node_id.into(),
             label: node_id.into(),
             file: "crates/api/src/handler.rs".into(),
             line: 1,
-            ..karta_view::IcfgNode::default()
+            ..karta_analysis::IcfgNode::default()
         });
         view.decision_tree.push(karta_view::DecisionTreeNode {
             id: node_id.into(),
@@ -3896,7 +3900,7 @@ reason = "a 不得依赖别人"
 
     #[test]
     fn workspace_source_reader_rejects_escape_and_oversize() {
-        use karta_view::SourceReader;
+        use karta_analysis::SourceReader;
 
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -3909,7 +3913,7 @@ reason = "a 不得依赖别人"
             .expect("文件存在");
         assert_eq!(slice.path, "src/a.rs");
         assert_eq!(slice.hash, crate::bridge::fnv1a64_hex(source.as_bytes()));
-        assert_eq!(slice.language, karta_view::Language::Rust);
+        assert_eq!(slice.language, karta_model::Language::Rust);
         assert_eq!(slice.source, source);
         assert_eq!(
             reader.digest("src/a.rs").as_deref(),
@@ -4080,11 +4084,11 @@ reason = "a 不得依赖别人"
         let mut manifest = IndexManifest::new(&root, extractor);
         manifest.files.insert(
             "src/lib.rs".into(),
-            karta_view::FileStamp {
+            karta_index::FileStamp {
                 size: source.len() as u64,
                 hash: crate::bridge::fnv1a64_hex(source.as_bytes()),
                 lines: 1,
-                ..karta_view::FileStamp::default()
+                ..karta_index::FileStamp::default()
             },
         );
         manifest.coverage.insert(

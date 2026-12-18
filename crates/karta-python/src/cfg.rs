@@ -24,9 +24,11 @@
 //! - 嵌套 `def` 有自己的符号与 CFG,只落 `OpaqueStep`;`lambda` 同理。
 
 use karta_analysis::{
-    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, EffectKind,
-    FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
+    BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, FnCfgTarget,
+    normalize_predicate, truncate_label,
 };
+use karta_index::SourceFile;
+use karta_model::{EffectKind, Language, Result};
 use karta_treesitter::{TsNode, end_line_of, line_of, named_children, text_of};
 
 /// 单步标签的最大长度。

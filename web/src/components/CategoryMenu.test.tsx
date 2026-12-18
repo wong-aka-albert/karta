@@ -83,7 +83,7 @@ describe("工作台锚定浮层", () => {
   });
 
   it("不在该工作台的形态（理论上不会发生）也不会让浮层崩溃", () => {
-    const html = markup("dependencies", "domain");
+    const html = markup("dependencies", "flow");
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(0);
     expect(items(html)).toHaveLength(7);
   });

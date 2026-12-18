@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use karta_index::Language;
+use karta_model::Language;
 
 /// 遮蔽一个文件的非代码内容。
 pub(crate) fn mask(language: Language, source: &str) -> Cow<'_, str> {

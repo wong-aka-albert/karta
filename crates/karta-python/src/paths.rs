@@ -15,7 +15,7 @@
 //!   `from .core import Thing` 会落成 `file:pkg/__init__.py --imports--> file:pkg/core.py`,
 //!   这就是「重导出事实」,跨文件的再导出传播由链接阶段(`link.rs`)完成。
 
-use karta_analysis::dir_of;
+use karta_index::dir_of;
 
 /// Python 点分模块 → 候选文件。
 ///

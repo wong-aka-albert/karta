@@ -12,8 +12,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use karta_index::{IndexManifest, UnresolvedRef};
 use karta_mcp::{GraphService, GraphSynchronizer, QuerySyncHint, SyncTelemetry, tools};
-use karta_view::{Graph, IndexManifest, KartaError, Node, NodeKind, Result, UnresolvedRef};
+use karta_model::{Graph, KartaError, Node, NodeKind, Result};
 use serde_json::{Value, json};
 
 /// 一代自洽夹具:`count` 个文件节点 + `src/lib.rs::run`,`dropped` 与清单戳也等于 `count`。
@@ -38,7 +39,7 @@ fn fixture(count: usize) -> (Arc<Graph>, Arc<IndexManifest>, Vec<UnresolvedRef>)
     let dropped = (0..count)
         .map(|index| UnresolvedRef {
             src: format!("src/lib.rs::caller{index}"),
-            relation: karta_view::Relation::Calls,
+            relation: karta_model::Relation::Calls,
             name: format!("missing_{index}"),
             qualifier: String::new(),
             file: "src/lib.rs".into(),

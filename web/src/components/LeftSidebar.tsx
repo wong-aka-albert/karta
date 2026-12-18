@@ -361,7 +361,6 @@ export function LeftSidebar(props: Props) {
   const showTask = !structureView && sidebarTab === "task";
   const nodes = props.architecture?.nodes ?? [];
   const isolated = props.architecture?.isolated_groups ?? [];
-  const groupPaths = nodes.filter((node) => node.kind === "group").map((node) => node.path);
   const roots = nodes.filter((node) => !node.parent);
   const childrenOf = (id: string) => nodes.filter((node) => node.parent === id);
   const drillable = (node: ArchNode): boolean =>
@@ -476,51 +475,6 @@ export function LeftSidebar(props: Props) {
               />
             </div>
             <p className="sidebar-hint">在右侧「投影与分组」切换四种形态；节点上限在「高级参数」。</p>
-          </div>
-        );
-        break;
-      case "domain":
-        task = (
-          <div className="filter-body">
-            <div className="section-title">领域模型范围</div>
-            <p className="sidebar-hint" title="旧版领域类型模型仅作无 karta.arch.toml 仓库的目录兜底，不再按业务域归属过滤">
-              仅在仓库没有 `karta.arch.toml` 时，从架构图的目录节点进入此类型模型兜底。
-            </p>
-            <div className="filter-form">
-              <SelectFilter
-                label="作用域"
-                value={recipe.domainScope ?? ""}
-                options={[
-                  { value: "", label: "全仓核心" },
-                  ...groupPaths.map((path) => ({ value: path, label: path })),
-                ]}
-                onChange={(value) => props.onRecipe({ ...recipe, domainScope: value || null })}
-              />
-            </div>
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={recipe.hideIsolated}
-                onChange={(event) => props.onRecipe({ ...recipe, hideIsolated: event.target.checked })}
-              />隐藏孤立类型
-            </label>
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={recipe.hideScaffolding}
-                onChange={(event) => props.onRecipe({ ...recipe, hideScaffolding: event.target.checked })}
-              />隐藏脚手架类型
-            </label>
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={recipe.includeSignatureRefs}
-                onChange={(event) => props.onRecipe({
-                  ...recipe,
-                  includeSignatureRefs: event.target.checked,
-                })}
-              />展示签名引用
-            </label>
           </div>
         );
         break;
@@ -1120,18 +1074,15 @@ export function LeftSidebar(props: Props) {
   /* ── 3. 降噪与高级（统一顺序） ───────────────────────────────────── */
   const hideTests = recipe.view === "flow"
     ? recipe.flowHideTests
-    : recipe.view === "domain"
-      ? recipe.domainHideTests
-      : recipe.view === "contracts"
-        ? recipe.contractHideTests
-        : recipe.view === "data_model"
-          ? recipe.dataHideTests
-          : recipe.view === "events"
-            ? recipe.eventsHideTests
-            : props.filters.hide_tests;
+    : recipe.view === "contracts"
+      ? recipe.contractHideTests
+      : recipe.view === "data_model"
+        ? recipe.dataHideTests
+        : recipe.view === "events"
+          ? recipe.eventsHideTests
+          : props.filters.hide_tests;
   const setHideTests = (checked: boolean) => {
     if (recipe.view === "flow") props.onRecipe({ ...recipe, flowHideTests: checked });
-    else if (recipe.view === "domain") props.onRecipe({ ...recipe, domainHideTests: checked });
     else if (recipe.view === "contracts") props.onRecipe({ ...recipe, contractHideTests: checked });
     else if (recipe.view === "data_model") props.onRecipe({ ...recipe, dataHideTests: checked });
     else if (recipe.view === "events") props.onRecipe({ ...recipe, eventsHideTests: checked });
@@ -1202,17 +1153,6 @@ export function LeftSidebar(props: Props) {
           min={10}
           max={200}
           onCommit={(dataLimit) => props.onRecipe({ ...recipe, dataLimit })}
-        />
-      );
-      break;
-    case "domain":
-      advanced = (
-        <NumberFilter
-          label="类型上限"
-          value={recipe.domainLimit}
-          min={10}
-          max={200}
-          onCommit={(domainLimit) => props.onRecipe({ ...recipe, domainLimit })}
         />
       );
       break;

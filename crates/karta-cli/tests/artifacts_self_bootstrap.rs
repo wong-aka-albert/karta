@@ -20,10 +20,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use karta_analysis::{DEFAULT_IMPACT_RELATIONS, QueryOptions, impact_many, trace_paths};
+use karta_index::{ExtractorRegistry, IndexOptions};
+use karta_model::filter::FilterOptions;
+use karta_model::{Graph, NodeKind, Relation};
 use karta_view::{
-    DEFAULT_IMPACT_RELATIONS, DomainEngineOptions, ExtractorRegistry, FileGraph, FilterOptions,
-    Graph, IndexOptions, NodeKind, QueryOptions, ReflexionOptions, Relation,
-    compute_domains_with_spec, impact_many, parse_arch_spec, reflexion_view, trace_paths,
+    DomainEngineOptions, FileGraph, ReflexionOptions, compute_domains_with_spec, parse_arch_spec,
+    reflexion_view,
 };
 
 const CLIENT_TS: &str = include_str!("../../../web/src/api/client.ts");
@@ -61,8 +64,8 @@ fn index(files: &[(&str, &str)]) -> Graph {
 }
 
 /// 端点节点(按 ID 排序)。
-fn endpoints(graph: &Graph) -> Vec<&karta_view::Node> {
-    let mut nodes: Vec<&karta_view::Node> = graph
+fn endpoints(graph: &Graph) -> Vec<&karta_model::Node> {
+    let mut nodes: Vec<&karta_model::Node> = graph
         .nodes()
         .filter(|node| node.kind == NodeKind::ApiEndpoint)
         .collect();
@@ -85,7 +88,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         ("crates/karta-viz-server/src/api.rs", VIZ_API_RS),
     ]);
     let endpoints = endpoints(&graph);
-    let http: Vec<&karta_view::Node> = endpoints
+    let http: Vec<&karta_model::Node> = endpoints
         .iter()
         .copied()
         .filter(|node| node.id.starts_with("endpoint:http:"))
@@ -132,7 +135,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         .unwrap_or_else(|| panic!("应能识别 Bridge::api 分发方法"));
     for node in &http {
         assert_eq!(node.signature, None, "{} 应是真实定义", node.id);
-        let handled: Vec<&karta_view::Edge> = graph
+        let handled: Vec<&karta_model::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)
@@ -153,7 +156,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
     // 同一方法可以按参数分支产生多个真实调用点（例如 gitDiff 的默认与带查询串请求），
     // 因此这里校验"至少一条"并逐条核验，而不是把边数锁死为 1。
     for node in &http {
-        let calls: Vec<&karta_view::Edge> = graph
+        let calls: Vec<&karta_model::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::CallsEndpoint && edge.dst == node.id)
@@ -228,7 +231,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
 #[test]
 fn mcp_tools_of_this_repository_are_all_discovered() {
     let graph = index(&[("crates/karta-mcp/src/tools.rs", MCP_TOOLS_RS)]);
-    let mcp: Vec<&karta_view::Node> = endpoints(&graph)
+    let mcp: Vec<&karta_model::Node> = endpoints(&graph)
         .into_iter()
         .filter(|node| node.id.starts_with("endpoint:mcp:"))
         .collect();
@@ -256,7 +259,7 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
         .expect("应识别 tools::call 分发器");
     for node in &mcp {
         let name = node.id.strip_prefix("endpoint:mcp:").unwrap_or("");
-        let handled: Vec<&karta_view::Edge> = graph
+        let handled: Vec<&karta_model::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)

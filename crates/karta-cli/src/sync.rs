@@ -19,7 +19,7 @@
 //! - [`SessionBackend`] —聚合 `crate::registry()`(六门语言解析器)、
 //!   `karta_artifacts::registry()`(契约/数据/事件制品)、`StaticManifestProvider`
 //!   (工程清单/模块解析)与 `karta-index` 的内存
-//!   [`IncrementalSession`](karta_view::session::IncrementalSession):前台同步零图/清单
+//!   [`IncrementalSession`](karta_index::session::IncrementalSession):前台同步零图/清单
 //!   磁盘往返,装配口径与 `karta index` 严格一致;
 //! - [`WorkspaceSynchronizer`] —实现 `karta_mcp::service::GraphSynchronizer`:
 //!   先过围栏、再单飞增量同步、一次 `publish_snapshot` 发布同代图/清单/盲区;
@@ -77,13 +77,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use karta_mcp::{GraphService, GraphSynchronizer, QuerySyncHint, SyncMode, SyncTelemetry};
-use karta_view::session::{IncrementalSession, SessionSync};
-use karta_view::{
-    ArtifactFileKind, CancelToken, CochangeSnapshot, FileStamp, Graph, GraphFile, IndexCache,
-    IndexManifest, IndexOptions, KartaError, Language, ManifestFileKind, ManifestProvider, Result,
-    UnresolvedRef, scan_files,
+use karta_index::{
+    ArtifactFileKind, CancelToken, FileStamp, GraphFile, IndexCache, IndexManifest, IndexOptions,
+    ManifestFileKind, ManifestProvider, UnresolvedRef, scan_files,
 };
+use karta_index::{IncrementalSession, SessionSync};
+use karta_mcp::{GraphService, GraphSynchronizer, QuerySyncHint, SyncMode, SyncTelemetry};
+use karta_model::{CochangeSnapshot, Graph, KartaError, Language, Result};
 use notify::event::RemoveKind;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 
@@ -209,7 +209,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 
 /// 当前毫秒时间戳(与清单口径一致)。
 fn now_ms() -> u64 {
-    karta_view::store::now_ms()
+    karta_index::store::now_ms()
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +866,7 @@ pub(crate) trait Fence: Send + Sync {
 // 构建结果、后端与落盘
 // ---------------------------------------------------------------------------
 
-/// 一次增量构建的产物(与 `karta_view::session::SessionSync` 同构,补上计数)。
+/// 一次增量构建的产物(与 `karta_index::session::SessionSync` 同构,补上计数)。
 ///
 /// 图/清单/盲区都是 `Arc`:会话发布的快照可以直接交给 `GraphService`,热路径零深拷贝。
 #[derive(Debug, Clone)]
@@ -960,7 +960,7 @@ pub(crate) trait SyncBackend: Send {
 /// 共变采集输入(core 的纯数据快照:根 + 文件集合 + 窗口)。
 ///
 /// 由 `karta-index` 提供,宿主在**短锁**内取一份、锁外跑 `git log`、再短锁应用。
-pub(crate) use karta_view::session::CochangeInputs;
+pub(crate) use karta_index::session::CochangeInputs;
 
 /// 共变采集结果:锁外跑完 `git log` 的产物(含"不可用/失败"的诚实结论)。
 #[derive(Debug, Clone)]
@@ -974,7 +974,7 @@ pub(crate) enum CochangeCollected {
 }
 
 impl CochangeCollected {
-    /// 转成 core [`IncrementalSession::apply_cochange`](karta_view::session::IncrementalSession)
+    /// 转成 core [`IncrementalSession::apply_cochange`](karta_index::session::IncrementalSession)
     /// 的入参形态(`Ok(None)` = 成功但无证据,`Err` = 采集失败保留旧证据)。
     pub(crate) fn into_core(self) -> std::result::Result<Option<CochangeSnapshot>, String> {
         match self {
@@ -988,7 +988,7 @@ impl CochangeCollected {
 /// 锁外采集:这一步**绝不**持 `backend` 锁(它是唯一会启动 `git` 的地方)。
 pub(crate) fn collect_cochange(inputs: CochangeInputs) -> CochangeCollected {
     let mut warnings: Vec<String> = Vec::new();
-    match karta_view::session::collect_cochange_inputs(&inputs, &mut warnings) {
+    match karta_index::session::collect_cochange_inputs(&inputs, &mut warnings) {
         Ok(Some(snapshot)) => CochangeCollected::Snapshot(snapshot),
         Ok(None) => CochangeCollected::Unavailable,
         Err(error) => CochangeCollected::Failed(if warnings.is_empty() {
@@ -1498,11 +1498,11 @@ impl LiveFence {
                         if stamp.hash.is_empty() {
                             true
                         } else {
-                            match karta_view::read_source_consistent(&self.root.join(relative)) {
+                            match karta_index::read_source_consistent(&self.root.join(relative)) {
                                 Ok(read) if read.stable => {
-                                    let raw = karta_view::content_hash(&read.bytes);
+                                    let raw = karta_index::content_hash(&read.bytes);
                                     raw != stamp.hash
-                                        && karta_view::content_hash(read.decode().0.as_bytes())
+                                        && karta_index::content_hash(read.decode().0.as_bytes())
                                             != stamp.hash
                                 }
                                 _ => true,
@@ -3292,7 +3292,7 @@ impl SyncCore {
                 Err(error) => {
                     eprintln!(
                         "karta-sync: 无法监听目录 {} (后续查询走全量对账): {error}",
-                        karta_view::display_path(&dir)
+                        karta_index::display_path(&dir)
                     );
                     ok = false;
                 }
@@ -3461,7 +3461,7 @@ impl SyncCore {
                 Err(error) => {
                     eprintln!(
                         "karta-sync: 无法补挂监听 {} (后续查询走全量对账): {error}",
-                        karta_view::display_path(&dir)
+                        karta_index::display_path(&dir)
                     );
                     self.set_watcher_available(false);
                 }
@@ -3652,7 +3652,7 @@ fn register_initial_watches(
             // 共变只是可选证据通道:监听不到就降级,不影响主图。
             eprintln!(
                 "karta-sync: 无法监听 {} (共变刷新退化为按需): {error}",
-                karta_view::display_path(&extra)
+                karta_index::display_path(&extra)
             );
         }
     }
@@ -3769,7 +3769,7 @@ impl WorkspaceSynchronizer {
             manifest.clone(),
             cookie_barrier.as_ref().map(Arc::clone),
         ));
-        let root_display = karta_view::display_path(&root);
+        let root_display = karta_index::display_path(&root);
         let core = SyncCore::assemble(CoreParts {
             root,
             root_display,
@@ -3910,7 +3910,7 @@ mod tests {
     }
 
     /// 刚写入的文件戳处在 `RACY_WINDOW_MS`(25 ms)竞态窗内:围栏测试要等出窗。
-    const RACY_SETTLE_MS: u64 = karta_view::manifest::RACY_WINDOW_MS + 5;
+    const RACY_SETTLE_MS: u64 = karta_index::manifest::RACY_WINDOW_MS + 5;
 
     /// 测试等待后台线程/落盘的上限:CI 并行负载下调度或 fsync 可能停顿数百毫秒,给足余量。
     const TEST_WAIT: Duration = Duration::from_secs(15);
@@ -4133,7 +4133,7 @@ mod tests {
             let size = if self.rise_stamp { round } else { 1 };
             manifest.files.insert(
                 "src/lib.rs".to_string(),
-                karta_view::FileStamp::new(size, 1, "fake", 1),
+                karta_index::FileStamp::new(size, 1, "fake", 1),
             );
             let built = Built {
                 graph: Arc::new(Graph::new()),
@@ -4173,7 +4173,7 @@ mod tests {
                     let mut manifest = IndexManifest::new(Path::new("/tmp/karta-fake"), "cochange");
                     manifest.files.insert(
                         "src/lib.rs".to_string(),
-                        karta_view::FileStamp::new(1, 1, "fake", 1),
+                        karta_index::FileStamp::new(1, 1, "fake", 1),
                     );
                     Ok(CochangeApplied::Published(Built {
                         graph: Arc::new(Graph::new()),
@@ -4245,7 +4245,7 @@ mod tests {
         let _ = fs::create_dir_all(root.join(".karta"));
         SyncCore::assemble(CoreParts {
             root: root.to_path_buf(),
-            root_display: karta_view::display_path(root),
+            root_display: karta_index::display_path(root),
             graph_path: root.join(".karta/graph.json"),
             manifest_path: root.join(".karta/manifest.json"),
             platform: Platform::Other,
@@ -4291,7 +4291,7 @@ mod tests {
         .expect("打开会话后端");
         let core = SyncCore::assemble(CoreParts {
             root: root.to_path_buf(),
-            root_display: karta_view::display_path(root),
+            root_display: karta_index::display_path(root),
             graph_path,
             manifest_path,
             platform: Platform::Linux,
@@ -4749,7 +4749,7 @@ mod tests {
             checkpointer.enqueue(Checkpoint {
                 graph_path: graph_path.clone(),
                 manifest_path: manifest_path.clone(),
-                root_display: karta_view::display_path(&root),
+                root_display: karta_index::display_path(&root),
                 graph: Arc::clone(&graph),
                 unresolved: Arc::from(Vec::new()),
                 dropped: Arc::from(Vec::new()),
@@ -4798,7 +4798,7 @@ mod tests {
         checkpointer.enqueue(Checkpoint {
             graph_path: graph_path.clone(),
             manifest_path: manifest_path.clone(),
-            root_display: karta_view::display_path(root),
+            root_display: karta_index::display_path(root),
             graph: Arc::new(Graph::new()),
             unresolved: Arc::from(Vec::new()),
             dropped: Arc::from(Vec::new()),
@@ -5153,10 +5153,10 @@ mod tests {
         // 先造一份带共变证据的图(等价于用户跑过 `karta index` 采集了 Git 历史)。
         crate::run_index(&root, &graph_path, &options, true).expect("首轮索引");
         let mut file = GraphFile::load(&graph_path).expect("读图");
-        file.cochange = Some(karta_view::CochangeSnapshot {
+        file.cochange = Some(karta_model::CochangeSnapshot {
             valid_commits: 7,
             pairs: Vec::new(),
-            ..karta_view::CochangeSnapshot::default()
+            ..karta_model::CochangeSnapshot::default()
         });
         file.save_atomic(&graph_path).expect("写回图");
 
@@ -5997,7 +5997,7 @@ mod tests {
             // 故意写一个不匹配的戳(size=0):每个文件都必须被报成变更。
             manifest
                 .files
-                .insert(relative, karta_view::FileStamp::new(0, 0, "", 1));
+                .insert(relative, karta_index::FileStamp::new(0, 0, "", 1));
         }
         let manifest = Arc::new(manifest);
         let fence = LiveFence::new(
@@ -6120,7 +6120,7 @@ mod tests {
         };
         let core = SyncCore::assemble(CoreParts {
             root: root.clone(),
-            root_display: karta_view::display_path(&root),
+            root_display: karta_index::display_path(&root),
             graph_path: root.join(".karta/graph.json"),
             manifest_path: root.join(".karta/manifest.json"),
             platform: Platform::Linux,
@@ -6988,7 +6988,7 @@ mod tests {
         );
         let service = Arc::new(GraphService::from_graph(
             Graph::new(),
-            karta_view::display_path(&root),
+            karta_index::display_path(&root),
         ));
         core.attach(&service);
         service.set_synchronizer(Arc::new(CoreSynchronizer(Arc::clone(&core))));
@@ -7002,7 +7002,7 @@ mod tests {
         let mut initial = IndexManifest::new(Path::new("/tmp/karta-fake"), "fake");
         initial.files.insert(
             "src/lib.rs".to_string(),
-            karta_view::FileStamp::new(1, 1, "fake", 1),
+            karta_index::FileStamp::new(1, 1, "fake", 1),
         );
         write(&core.state).manifest = Some(Arc::new(initial));
 
@@ -7139,7 +7139,7 @@ mod tests {
         );
         let service = Arc::new(GraphService::from_graph(
             Graph::new(),
-            karta_view::display_path(&root),
+            karta_index::display_path(&root),
         ));
         core.attach(&service);
         service.set_synchronizer(Arc::new(CoreSynchronizer(Arc::clone(&core))));

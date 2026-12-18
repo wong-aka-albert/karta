@@ -5,15 +5,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_view::{
+use karta_analysis::flow::FlowOptions;
+use karta_analysis::{
     AnalysisMode, BusinessCfg, BusinessIcfg, CfgEdge, CfgEdgeKind, CfgExtractor,
-    CfgExtractorRegistry, CfgNode, CfgNodeKind, Confidence, DiBinding, DispatchProvenance, Edge,
-    EdgeScope, EffectKind, EffectModality, EffectStatus, FlowEffect, FlowFileFacts, FlowIndex,
-    FlowOptions, FnCfgTarget, Graph, IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgNode,
-    IcfgNodeKind, Language, LazyCfgCache, Node, NodeKind, Provenance, RawEffect, Relation, Result,
-    SourceFile, SourceReader, SourceSlice, TxPropagation, build_business_icfg,
-    business_flow_view_from_icfg, outcome_projection, reconcile_transactions,
+    CfgExtractorRegistry, CfgNode, CfgNodeKind, DispatchProvenance, EffectStatus, FlowEffect,
+    FnCfgTarget, IcfgBuildOptions, IcfgEdge, IcfgEdgeKind, IcfgNode, IcfgNodeKind, LazyCfgCache,
+    SourceReader, SourceSlice, build_business_icfg, reconcile_transactions,
 };
+use karta_index::SourceFile;
+use karta_model::{
+    Confidence, DiBinding, Edge, EdgeScope, EffectKind, EffectModality, FlowFileFacts, FlowIndex,
+    Graph, Language, Node, NodeKind, Provenance, RawEffect, Relation, Result, TxPropagation,
+};
+use karta_view::{business_flow_view_from_icfg, outcome_projection};
 
 const FILE: &str = "src/Orders.java";
 const ENDPOINT: &str = "endpoint:http:POST:/orders";

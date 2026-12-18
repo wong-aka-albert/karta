@@ -1,6 +1,6 @@
 //! `karta-analysis`:图查询、精度审计、CFG/ICFG 与业务流程分析。
 //!
-//! 本 crate 单向依赖 [`karta_index`]（并沿用其重导出的 [`karta_model`] 公开类型），
+//! 本 crate 单向依赖 [`karta_index`]，并直接从 [`karta_model`] 消费图模型类型；
 //! 不依赖投影与导出；下游视图层只消费这里公开的纯数据查询与分析结果。
 
 #![forbid(unsafe_code)]
@@ -10,8 +10,6 @@ pub mod cfg;
 pub mod flow;
 pub mod icfg;
 pub mod query;
-
-pub use karta_index::*;
 
 #[cfg(feature = "fs")]
 pub use audit::audit;

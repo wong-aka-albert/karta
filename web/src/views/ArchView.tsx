@@ -26,7 +26,6 @@ import { ARCH_LEGEND_ITEMS } from "../components/legendItems";
 import {
   ArchGuardrailBanner,
   ARCH_ACTIVE_NODE_BUDGET,
-  directoryTypeModelScope,
   overActiveNodeBudget,
   scopeSegments,
   type PendingExpansion,
@@ -76,8 +75,6 @@ interface Props {
   onForceExpand(node: ArchNode): void;
   onDismissExpansion(): void;
   onOpenInDsm(path: string | null, hasSubdirs: boolean): void;
-  /** 选中目录/包时进入该目录的类型模型（无 karta.arch.toml 仓库的兜底入口）。 */
-  onOpenTypeModel?(scope: string | null): void;
   /** 聚合边点击：带上无损证据 ID，由上层按需拉 contributing 证据树。 */
   onEdge(edge: ArchEdge): void;
 }
@@ -215,7 +212,6 @@ export function ArchView({
   onForceExpand,
   onDismissExpansion,
   onOpenInDsm,
-  onOpenTypeModel,
   onEdge,
 }: Props) {
   const [direction, setDirection] = useState<"DOWN" | "RIGHT">("DOWN");
@@ -355,22 +351,8 @@ export function ArchView({
       ]}
     />
   ) : undefined;
-  // 选中目录/包时优先给出目录级类型模型入口（无 karta.arch.toml 仓库的兜底）；
-  // 没有选中容器时，作用域动作仍是「在 DSM 查看此目录」。右槽始终最多一个主动作。
-  const selectedNode = interaction.focus?.kind === "node"
-    ? data?.nodes.find((node) => node.id === interaction.focus?.id) ?? null
-    : null;
-  const typeModelScope = directoryTypeModelScope(selectedNode);
-  const primaryAction = typeModelScope !== null && onOpenTypeModel
-    ? (
-      <button
-        type="button"
-        className="view-action"
-        title={`查看目录 ${typeModelScope} 的类型模型（不依赖业务域配置）`}
-        onClick={() => onOpenTypeModel(typeModelScope)}
-      >查看该目录类型模型 →</button>
-    )
-    : scope ? (
+  // 物理目录的类型模型收敛到业务域边界的文件级展开；这里只保留作用域级 DSM 主动作。
+  const primaryAction = scope ? (
       <button
         type="button"
         className="view-action"

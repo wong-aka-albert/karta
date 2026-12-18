@@ -5,10 +5,9 @@
 
 use std::fs;
 
-use karta_analysis::{
-    Confidence, ExtractorRegistry, Graph, IndexManifest, IndexOptions, Relation, build_index,
-};
 use karta_cpp::CppExtractor;
+use karta_index::{ExtractorRegistry, IndexManifest, IndexOptions, build_index};
+use karta_model::{Confidence, Graph, Relation};
 
 /// 建一个临时工作区并索引,返回(图, 清单)。
 fn index(files: &[(&str, &str)]) -> (Graph, IndexManifest) {

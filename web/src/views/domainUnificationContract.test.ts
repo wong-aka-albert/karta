@@ -3,10 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Edge, Node } from "@xyflow/react";
 import { describe, expect, it } from "vitest";
 import type { DomainFile, DomainGovernanceView } from "../api/types";
-import { domainParams } from "../state/params";
-import { defaultRecipe } from "../state/recipe";
 import { parseRecipe, serializeRecipe } from "../state/recipeUrl";
-import { VIEW_CATEGORIES, subviewDescription, viewsOfCategory } from "../state/navCategories";
+import { VIEW_CATEGORIES, isViewKind, viewsOfCategory } from "../state/navCategories";
 import { GraphStage, type GraphStageInteraction, type GraphStageProps } from "../components/GraphStage";
 import {
   SidebarTreeOutline,
@@ -224,31 +222,26 @@ describe("Step 2：公共树 SidebarTreeOutline 与 DomainOutline adapter", () =
   });
 });
 
-describe("Step 3：旧 DomainView L3 平行入口清理", () => {
-  it("navCategories 的「业务领域与治理」不再有领域类型下钻入口；domain 仅标记为目录兜底", () => {
+describe("Step 3：旧 DomainView 已彻底下线", () => {
+  it("navCategories 不再暴露已下线的 domain 形态", () => {
     const categories = VIEW_CATEGORIES.map((category) => category.id);
     expect(categories).toEqual(["dependencies", "domains", "flow"]);
     const domainViews = viewsOfCategory("domains");
     expect(domainViews).toContain("domain_governance");
     expect(domainViews).not.toContain("domain");
-    expect(domainViews).not.toContain("domain_view");
     const labels = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
     expect(labels).not.toContain("domain");
-    expect(subviewDescription("domain")).toContain("目录");
-    expect(subviewDescription("domain")).toContain("兜底");
-    expect(subviewDescription("domain")).not.toContain("L2");
+    expect(isViewKind("domain")).toBe(false);
   });
 
-  it("recipe / URL / 请求参数不再携带业务域 L3 domainId / domain_id", () => {
+  it("旧 v=domain 深链回退物理架构，且不再携带 domain_id/domain_scope", () => {
     const legacy = parseRecipe("v=domain&domain_id=order&domain_scope=src/order");
+    expect(legacy.view).toBe("architecture");
     expect("domainId" in legacy).toBe(false);
-    expect(legacy.domainScope).toBe("src/order");
+    expect("domainScope" in legacy).toBe(false);
     const encoded = serializeRecipe(legacy);
-    expect(encoded).toContain("v=domain");
-    expect(encoded).toContain("domain_scope=src%2Forder");
+    expect(encoded).toContain("v=architecture");
     expect(encoded).not.toContain("domain_id");
-    const params = domainParams({ ...defaultRecipe(), view: "domain", domainScope: "src/order" });
-    expect("domain_id" in params).toBe(false);
-    expect(params.scope).toBe("src/order");
+    expect(encoded).not.toContain("domain_scope");
   });
 });

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+karta-model = { path = "../karta-model" }
 karta-index = { path = "../karta-index" }
 serde_json = { workspace = true }
 # 静态解析 Cargo.toml / pyproject.toml(`src/manifests.rs`)。

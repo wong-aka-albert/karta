@@ -8,7 +8,8 @@
 //! 只读 `paths` 一层:`servers`/`basePath` 前缀、`$ref` 展开、YAML、schema 校验都不做
 //! (2A 只认"能静态核实的路由键 + 方法键")。所有节点 `file:line` 指向路由键所在行。
 
-use karta_index::{FileFragment, KartaError, Result, http_endpoint_id};
+use karta_index::{FileFragment, http_endpoint_id};
+use karta_model::{KartaError, Result};
 use serde_json::Value;
 
 use crate::support::builder::Builder;

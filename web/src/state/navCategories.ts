@@ -2,7 +2,7 @@
  * 顶栏三大核心工作台、「工作台最近访问形态」记忆与锚定浮层的键盘语义。
  *
  * 本文件包含:
- * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 13 个子视图的纯数据映射;
+ * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 12 个子视图的纯数据映射;
  * - [`VIEW_DESCRIPTIONS`]/[`subviewDescription`] —浮层里每个子视图的一句话说明;
  * - [`categoryOfView`]/[`isViewKind`]/[`viewsOfCategory`]/[`targetViewForCategory`] —纯函数派生，
  *   不改 URL 中扁平 `v=` 的语义;
@@ -11,7 +11,7 @@
  *
  * 约束（ADR-2，`docs/three-core-views-design.md`）:
  * - 顶栏只有 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态；
- * - 13 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
+ * - 12 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
  * - URL 的 `#v=` 取值为**子形态 ID**（`architecture` … `events`）；工作台由
  *   [`categoryOfView`] 纯函数派生，URL 里不出现工作台 ID，也不存在别名或平行入口。
  */
@@ -47,9 +47,8 @@ export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
   {
     id: "domains",
     label: "业务领域与治理",
-    summary: "四角色域边界、双视角 Treemap、物理-逻辑对齐与审计回写；旧版类型模型仅保留目录兜底，不再作为业务域下钻入口",
+    summary: "四角色域边界、双视角 Treemap、物理-逻辑对齐与审计回写",
     // 图 2：默认角色分区边界，Treemap / Alluvial 并列；聚类反射保留。
-    // 领域类型模型不再作为独立主菜单入口，只从业务域边界 L2 或目录节点进入（L3）。
     views: ["domain_governance", "treemap", "alignment", "reflexion"],
   },
   {
@@ -70,7 +69,6 @@ export const VIEW_LABELS: Record<ViewKind, string> = {
   flow: "业务流程",
   butterfly: "蝴蝶流",
   path: "路径追踪",
-  domain: "域内类型模型",
   domain_governance: "业务域边界",
   alignment: "物理-逻辑 Alluvial",
   contracts: "接口契约",
@@ -87,7 +85,6 @@ export const VIEW_DESCRIPTIONS: Record<ViewKind, string> = {
   flow: "从业务入口展开的请求管道、分支终态与副作用（四形态）",
   butterfly: "选中符号的上下游调用扇面",
   path: "两个符号之间的最短依赖链",
-  domain: "旧版领域类型模型兜底（仅无业务域配置的仓库从目录节点进入；不在主菜单列出，也不再有业务域下钻入口）",
   domain_governance: "Entrypoint / ExportedApi / Internal / DataAccess 四角色分区与 Shared Dock（默认）",
   alignment: "物理目录到逻辑域的流带、错位文件与 V-measure / DoS / DoF",
   contracts: "HTTP / RPC / MCP 端点与处理方",
@@ -98,28 +95,19 @@ export function subviewDescription(view: ViewKind): string {
   return VIEW_DESCRIPTIONS[view];
 }
 
-/**
- * 旧版领域类型模型仅作为「无 karta.arch.toml 仓库」的 ArchView 目录兜底：
- * 不是工作台形态、不在任何菜单/记忆中列出；只保留 `#v=domain&domain_scope=...` 兜底深链解析。
- */
-const LEGACY_FALLBACK_VIEWS: readonly ViewKind[] = ["domain"];
-
-const ALL_VIEWS: readonly ViewKind[] = [
-  ...VIEW_CATEGORIES.flatMap((category) => [...category.views]),
-  ...LEGACY_FALLBACK_VIEWS,
-];
+const ALL_VIEWS: readonly ViewKind[] = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
 const viewSet = new Set<string>(ALL_VIEWS);
 
-/** 扁平 `v=` 值的合法集合：13 个子形态 ID。 */
+/** 扁平 `v=` 值的合法集合：12 个子形态 ID。 */
 export function isViewKind(value: string | null | undefined): value is ViewKind {
   return value !== null && value !== undefined && viewSet.has(value);
 }
 
 /**
- * 形态 → 工作台（13 个子形态全覆盖）。
+ * 形态 → 工作台（12 个子形态全覆盖）。
  *
  * - `dependencies`：architecture / dsm / contracts / data_model / events / butterfly / path；
- * - `domains`：domain_governance / treemap / alignment / reflexion / domain；
+ * - `domains`：domain_governance / treemap / alignment / reflexion；
  * - `flow`：flow。
  *
  * 用 `switch` 而非查表：新增形态时 TypeScript 的穷尽检查会让这里编译失败，
@@ -136,7 +124,6 @@ export function categoryOfView(view: ViewKind): ViewCategory {
     case "path":
       return "dependencies";
     case "reflexion":
-    case "domain":
     case "domain_governance":
     case "alignment":
     case "treemap":
@@ -189,7 +176,7 @@ function parseCategoryMap(raw: string): CategoryMap {
       const candidate = (parsed as Record<string, unknown>)[category.id];
       if (typeof candidate !== "string" || !isViewKind(candidate)) continue;
       if (categoryOfView(candidate) !== category.id) continue;
-      // 记忆只接受该工作台主菜单里存在的形态：下钻层（domain）不能成为工作台入口。
+      // 记忆只接受该工作台主菜单里存在的形态。
       if (!category.views.includes(candidate)) continue;
       result[category.id] = candidate;
     }
@@ -226,7 +213,7 @@ export function createCategoryMemory(
     },
     remember(view) {
       const category = categoryOfView(view);
-      // 只记住能在主菜单直达的形态；进入 L3 类型模型不覆盖工作台最近入口。
+      // 只记住能在主菜单直达的形态。
       const meta = VIEW_CATEGORIES.find((item) => item.id === category);
       if (!meta || !meta.views.includes(view)) return;
       memory = { ...memory, [category]: view };
