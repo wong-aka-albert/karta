@@ -702,8 +702,16 @@ allowed_dependencies = [{ target = "ghost", relations = ["teleport"] }]
     fn bootstrap_v2_spec_preserves_all_allowances() {
         let spec =
             parse_arch_spec(include_str!("../../../../karta.arch.toml")).expect("本仓 v2 配置");
-        assert_eq!(spec.domains.len(), 18);
-        assert_eq!(spec.allow.len(), 59);
+        assert_eq!(
+            spec.domains.len(),
+            30,
+            "18 个仓级领域 + T5/T6 前端分域后的 12 个新领域"
+        );
+        assert_eq!(
+            spec.allow.len(),
+            92,
+            "karta.arch.toml 的 allowed_dependencies 展开后的授权总数"
+        );
         assert!(!spec.allows_file_dependency(
             "mcp",
             "artifacts",

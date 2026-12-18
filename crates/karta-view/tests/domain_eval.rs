@@ -4,7 +4,7 @@
 //! 提供含 Dock 与剔除 Dock 两种口径，缺失预测按 `missing` 计入误差。
 //!
 //! 夹具覆盖计划 Step 10 的三类基准：技术分层单体黄金对照（`layered_fixture`）、
-//! 多语言混合 + 封装泄露（`multilang_leak_fixture`）与本仓 v2 18 域自举参照
+//! 多语言混合 + 封装泄露（`multilang_leak_fixture`）与本仓 v2 自举声明域参照
 //! （真实图门禁在 `karta-cli/tests/artifacts_self_bootstrap.rs`，这里只校验配置合约）。
 //! 断言只看归属/角色/证据与指标单调性，不使用任何墙钟耗时阈值。
 
@@ -770,15 +770,19 @@ fn count_files(node: &karta_view::TreemapNode) -> usize {
 }
 
 #[test]
-fn bootstrap_v2_reference_has_eighteen_domains_and_valid_metrics_contract() {
+fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
     let text = include_str!("../../../karta.arch.toml");
     let spec = parse_arch_spec(text).expect("本仓 v2 自举配置");
     assert_eq!(spec.version, 2);
-    assert_eq!(spec.domains.len(), 18);
+    assert_eq!(
+        spec.domains.len(),
+        30,
+        "根配置应为 18 个仓级领域 + 12 个前端分域领域"
+    );
 
-    // 18 域参照的配置合约：ID 唯一、每个域都有归属规则、关键真实路径能落到声明域。
-    // 四个引擎 crate 分层单向依赖，**真实本仓图**的 18 域对照由
-    // `karta-cli/tests/artifacts_self_bootstrap.rs` 在进程内重建图后严格校验。
+    // 声明域参照的配置合约：ID 唯一、每个域都有归属规则、关键真实路径能落到声明域。
+    // **真实本仓图**的声明域对照由 `karta-cli/tests/artifacts_self_bootstrap.rs`
+    // 在进程内重建图后严格校验。
     let ids = spec
         .domains
         .iter()
@@ -801,6 +805,16 @@ fn bootstrap_v2_reference_has_eighteen_domains_and_valid_metrics_contract() {
         ("crates/karta-viz-server/src/api.rs", "viz_server"),
         ("crates/karta-cli/src/main.rs", "cli"),
         ("web/src/App.tsx", "web"),
+        ("web/src/api/client.ts", "web_api"),
+        ("web/src/workers/graphHandler.ts", "web_workers"),
+        ("web/src/state/navCategories.ts", "web_state"),
+        ("web/src/layout/alluvialLayout.ts", "web_layout"),
+        ("web/src/components/shell/GraphStage.tsx", "web_shell"),
+        (
+            "web/src/views/domains/DomainGovernanceView.tsx",
+            "web_domains",
+        ),
+        ("web/src/views/flow/FlowView.tsx", "web_flow"),
         ("web/vite.config.ts", "tooling"),
         ("Cargo.toml", "tooling"),
     ] {
