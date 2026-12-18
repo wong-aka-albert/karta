@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::cluster::ClusterOptions;
 use crate::domain::domain_engine::{DomainAssignment, compress_full_assignments, compute_domains};
 use crate::domain::shared::arch_spec::{
-    ARCH_SPEC_VERSION, ArchDomainKind, ArchMode, ArchRule, ArchSpec, DiscoveryConfig,
+    ARCH_SPEC_VERSION, ArchDomainKind, ArchMode, ArchRule, ArchSpec, DiscoveryConfig, DomainTree,
     ReflexionOptions, reflexion_view,
 };
 use karta_model::filter::FilterOptions;
@@ -277,9 +277,10 @@ fn resolve_module_endpoint(spec: &ArchSpec, input: &str) -> Option<String> {
 
 /// 规则是否允许 `from → to` 这条拟议依赖(只看规则,不看当前图)。
 fn pair_allowed(spec: &ArchSpec, from: &str, to: &str, relation: Option<Relation>) -> bool {
+    let tree = DomainTree::build(&spec.domains);
     let forbids = |rule: &ArchRule| {
-        (rule.from == from || rule.from == "*")
-            && (rule.to == to || rule.to == "*")
+        (rule.from == "*" || tree.in_subtree(from, &rule.from))
+            && (rule.to == "*" || tree.in_subtree(to, &rule.to))
             && relation.is_none_or(|relation| rule.accepts(relation))
     };
     if spec.forbid.iter().any(forbids) {
@@ -295,7 +296,7 @@ fn pair_allowed(spec: &ArchSpec, from: &str, to: &str, relation: Option<Relation
                     || spec
                         .explicit_rules()
                         .iter()
-                        .any(|rule| rule.from == from && rule.to == to)
+                        .any(|rule| rule.from == from && tree.in_subtree(to, &rule.to))
             }
         },
     }
@@ -405,9 +406,10 @@ pub fn check_proposed_dependency(
     let adjacency = module_adjacency(graph, spec);
     result.creates_module_cycle = reaches(&adjacency, &to, &from);
 
+    let tree = DomainTree::build(&spec.domains);
     let forbidden = spec.forbid.iter().find(|rule| {
-        (rule.from == from || rule.from == "*")
-            && (rule.to == to || rule.to == "*")
+        (rule.from == "*" || tree.in_subtree(&from, &rule.from))
+            && (rule.to == "*" || tree.in_subtree(&to, &rule.to))
             && relation.is_none_or(|relation| rule.accepts(relation))
     });
     if let Some(rule) = forbidden {
@@ -1225,6 +1227,84 @@ mod tests {
             result.suggested_bridges,
             vec!["a_mid".to_string(), "z_mid".to_string()],
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn proposed_dependency_expands_forbid_tree_and_allowed_target_subtree_without_source_inheritance()
+     {
+        let spec = ArchSpec {
+            version: ARCH_SPEC_VERSION,
+            mode: ArchMode::Allowlist,
+            discovery: DiscoveryConfig::default(),
+            domains: vec![
+                ArchModule {
+                    id: "parsers".into(),
+                    ..ArchModule::default()
+                },
+                ArchModule {
+                    id: "rust".into(),
+                    parent: Some("parsers".into()),
+                    include_globs: vec!["rust/**".into()],
+                    allowed_dependencies: vec![AllowedDepSpec::Name("core".into())],
+                    ..ArchModule::default()
+                },
+                ArchModule {
+                    id: "js".into(),
+                    parent: Some("parsers".into()),
+                    include_globs: vec!["js/**".into()],
+                    ..ArchModule::default()
+                },
+                ArchModule {
+                    id: "rust_sub".into(),
+                    parent: Some("rust".into()),
+                    include_globs: vec!["rust/sub/**".into()],
+                    ..ArchModule::default()
+                },
+                ArchModule {
+                    id: "core".into(),
+                    ..ArchModule::default()
+                },
+                ArchModule {
+                    id: "model".into(),
+                    parent: Some("core".into()),
+                    include_globs: vec!["core/model/**".into()],
+                    ..ArchModule::default()
+                },
+            ],
+            allow: Vec::new(),
+            forbid: vec![ArchRule {
+                from: "parsers".into(),
+                to: "parsers".into(),
+                relations: Vec::new(),
+                reason: Some("解析器平权".into()),
+            }],
+        };
+        let graph = Graph::new();
+
+        let forbidden = propose(&graph, &spec, "rust", "js", Some(Relation::Imports));
+        assert_eq!(
+            forbidden.verdict,
+            ProposedVerdict::DeniedByForbid,
+            "{forbidden:?}"
+        );
+        assert_eq!(forbidden.reason, "解析器平权");
+
+        let allowed = propose(&graph, &spec, "rust", "model", Some(Relation::Imports));
+        assert_eq!(allowed.verdict, ProposedVerdict::Allowed, "{allowed:?}");
+        assert!(
+            allowed
+                .allowed_targets
+                .iter()
+                .any(|target| target == "model"),
+            "目标容器 core 应展开到子域 model: {allowed:?}"
+        );
+
+        let not_inherited = propose(&graph, &spec, "rust_sub", "model", Some(Relation::Imports));
+        assert_eq!(
+            not_inherited.verdict,
+            ProposedVerdict::DeniedByAllowlist,
+            "allowed_dependencies 只对声明来源域生效，不向下继承: {not_inherited:?}"
         );
     }
 }

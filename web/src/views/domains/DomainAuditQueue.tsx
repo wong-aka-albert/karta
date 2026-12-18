@@ -41,6 +41,7 @@ import {
   confidencePercent,
   confidenceTone,
   confirmAssignment,
+  displayableDomains,
   entropyPercent,
   inspectorFromDomainFile,
   pendingCount,
@@ -302,7 +303,10 @@ export function DomainAuditQueue({
   }, [view]);
 
   const selected = queue.find((item) => item.file === selectedFile) ?? null;
-  const targets = useMemo(() => assignmentTargets(view?.domains ?? []), [view]);
+  const targets = useMemo(
+    () => assignmentTargets(displayableDomains(view?.domains ?? [])),
+    [view],
+  );
 
   const assign = useCallback((item: DomainAuditItem, target: string) => {
     setStaged((previous) => stageAssignment(previous, item.file, target, true));

@@ -41,6 +41,8 @@ export interface AllowedDependencyJson {
 export interface ArchDomainJson {
   id: string;
   label: string;
+  /** 可选父域 ID；缺省/空表示顶层域，ID 与表名保持稳定。 */
+  parent?: string;
   kind: ArchDomainKind;
   locked: boolean;
   include_globs: string[];
@@ -276,6 +278,11 @@ function applyDiscovery(
 function applyDomain(domain: ArchDomainJson, key: string, raw: string, line: number): void {
   switch (key) {
     case "label": domain.label = parseString(raw, line); return;
+    case "parent": {
+      const parent = parseString(raw, line).trim();
+      if (parent !== "") domain.parent = parent;
+      return;
+    }
     case "kind": {
       const kind = parseString(raw, line);
       if (kind !== "closed" && kind !== "open") throw new Error(`第 ${line} 行：kind 只支持 closed/open`);
@@ -328,9 +335,24 @@ function validateSpec(spec: ArchSpecJson): void {
     ids.add(domain.id);
   }
   for (const domain of spec.domains) {
+    const parent = domain.parent?.trim();
+    if (parent) {
+      if (parent === domain.id) throw new Error(`域 ${domain.id} 的 parent 不能指向自身`);
+      if (!ids.has(parent)) throw new Error(`域 ${domain.id} 的 parent 指向未知域 ${parent}`);
+    }
     for (const dependency of domain.allowed_dependencies) {
       const target = dependency.target.split("::", 1)[0]!;
       if (!ids.has(target)) throw new Error(`域 ${domain.id} 的 allowed_dependencies 指向未知域 ${target}`);
+    }
+  }
+  const parentOf = new Map(spec.domains.map((domain) => [domain.id, domain.parent?.trim() || null]));
+  for (const domain of spec.domains) {
+    const seen = new Set<string>([domain.id]);
+    let current = parentOf.get(domain.id) ?? null;
+    while (current) {
+      if (seen.has(current)) throw new Error(`域 ${domain.id} 的 parent 链存在环`);
+      seen.add(current);
+      current = parentOf.get(current) ?? null;
     }
   }
 }
@@ -733,6 +755,7 @@ export function stringifyArchSpec(spec: ArchSpecJson): string {
   for (const domain of spec.domains) {
     rows.push("", `[domains.${domain.id}]`);
     rows.push(`label = ${JSON.stringify(domain.label)}`);
+    if (domain.parent?.trim()) rows.push(`parent = ${JSON.stringify(domain.parent.trim())}`);
     rows.push(`kind = ${JSON.stringify(domain.kind)}`);
     rows.push(`locked = ${domain.locked}`);
     for (const key of PATCH_ARRAY_KEYS) rows.push(`${key} = ${serializeValue(domain[key])}`);

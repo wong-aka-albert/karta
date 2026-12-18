@@ -303,13 +303,15 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
     assert_ne!(handled.dst, dispatcher.id);
 }
 
-/// 工作区根 `karta.arch.toml` 的 v2 单元清单(30 个领域,声明顺序无关)。
+/// 工作区根 `karta.arch.toml` 的 v2 单元清单（32 个领域，声明顺序无关）。
 ///
-/// 18 个仓级/语言/制品/宿主领域 + T5/T6 前端分域后的 12 个新领域
-/// (`web_api`/`web_workers`/`web_state`/`web_layout`/`web_shell` 五个底座,
-/// `web_arch`/`web_dsm`/`web_contracts`/`web_data_model`/`web_explore`/`web_domains`/`web_flow`
-/// 七个视图域;`web` 仍是装配壳)。
-const EXPECTED_DOMAINS: [&str; 30] = [
+/// 组成：18 个仓级/语言/制品/宿主领域、2 个纯分组容器（`core`/`parsers`，无直接文件），以及
+/// T5/T6 前端分域后的 12 个新领域（`web_api`/`web_workers`/`web_state`/`web_layout`/`web_shell`
+/// 五个底座与 `web_arch`/`web_dsm`/`web_contracts`/`web_data_model`/`web_explore`/`web_domains`/`web_flow`
+/// 七个视图域；`web` 仍是装配壳）。
+const EXPECTED_DOMAINS: [&str; 32] = [
+    "core",
+    "parsers",
     "model",
     "index",
     "analysis",
@@ -342,7 +344,10 @@ const EXPECTED_DOMAINS: [&str; 30] = [
     "tooling",
 ];
 
-/// 根配置的声明域参照(30 个领域);编译期嵌入,配置改动会触发测试重编译。
+/// 纯逻辑分组容器:只为子域提供 `parent` 层级，本身不直接匹配文件。
+const PURE_CONTAINERS: [&str; 2] = ["core", "parsers"];
+
+/// 根配置的声明域参照(32 个领域);编译期嵌入,配置改动会触发测试重编译。
 const ROOT_ARCH_SPEC: &str = include_str!("../../../karta.arch.toml");
 
 /// 真实本仓图 + 根 `karta.arch.toml` 的声明域一致性门禁。
@@ -409,6 +414,14 @@ fn root_arch_spec_maps_the_real_repository_into_declared_domains() {
         *per_domain.entry(domain.id.as_str()).or_insert(0) += 1;
     }
     for domain in EXPECTED_DOMAINS {
+        if PURE_CONTAINERS.contains(&domain) {
+            assert_eq!(
+                per_domain.get(domain).copied().unwrap_or(0),
+                0,
+                "纯分组容器 {domain} 不应直接命中文件"
+            );
+            continue;
+        }
         assert!(
             per_domain.get(domain).copied().unwrap_or(0) > 0,
             "领域 {domain} 没有命中任何真实文件: {per_domain:?}"
@@ -484,12 +497,23 @@ fn root_arch_spec_maps_the_real_repository_into_declared_domains() {
         .filter(|domain| domain.file_count > 0)
         .map(|domain| domain.id.as_str())
         .collect::<BTreeSet<_>>();
+    let expected_populated = declared
+        .iter()
+        .copied()
+        .filter(|domain| !PURE_CONTAINERS.contains(domain))
+        .collect::<BTreeSet<_>>();
     assert_eq!(
-        populated, declared,
-        "真实图投影的有文件领域必须与根配置声明的领域一致"
+        populated, expected_populated,
+        "真实图投影的有文件领域必须恰好是根配置的非容器声明域"
     );
     for domain in &view.domains {
-        if declared.contains(domain.id.as_str()) {
+        if PURE_CONTAINERS.contains(&domain.id.as_str()) {
+            assert_eq!(
+                domain.file_count, 0,
+                "纯分组容器 {} 不应直接持有文件",
+                domain.id
+            );
+        } else if declared.contains(domain.id.as_str()) {
             assert!(
                 domain.file_count > 0,
                 "领域 {} 在真实图里没有文件",

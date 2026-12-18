@@ -51,6 +51,8 @@ pub(crate) struct DomainEngineState {
     pub(crate) base_domain_labels: Vec<String>,
     /// 基线域种类。
     pub(crate) base_domain_kinds: Vec<ArchDomainKind>,
+    /// 基线域父 ID（spec 声明的 parent；锚点/自动域缺省 None）。
+    pub(crate) base_domain_parents: Vec<Option<String>>,
     /// 稀疏 PPR 状态（含融合矩阵），增量 ACL 直接在其上更新。
     pub(crate) ppr: PprState,
     /// 前半段产生的降级提醒。
@@ -150,11 +152,13 @@ fn discover_state(
     let mut domain_ids = Vec::<String>::new();
     let mut domain_labels = Vec::<String>::new();
     let mut domain_kinds = Vec::<ArchDomainKind>::new();
+    let mut domain_parents = Vec::<Option<String>>::new();
     if let Some(spec) = spec {
         for domain in &spec.domains {
             domain_ids.push(domain.id.clone());
             domain_labels.push(domain.display_label().to_string());
             domain_kinds.push(domain.kind);
+            domain_parents.push(domain.parent.clone());
         }
     }
     for anchor in &anchors {
@@ -162,6 +166,7 @@ fn discover_state(
             domain_ids.push(anchor.id.clone());
             domain_labels.push(anchor.label.clone());
             domain_kinds.push(ArchDomainKind::Closed);
+            domain_parents.push(None);
         }
     }
 
@@ -170,25 +175,18 @@ fn discover_state(
     let mut anchor_direct = vec![false; data.len()];
     if let Some(spec) = spec {
         for file in 0..data.len() {
-            // 与 ArchSpec::domain_of 一致：跨域精确 pin 全局优先，不能被先声明域的 locked glob 抢占。
-            let explicit = spec
-                .domains
-                .iter()
-                .position(|domain| domain.pins(&data.files[file]))
-                .or_else(|| {
-                    spec.domains
-                        .iter()
-                        .position(|domain| domain.locked && domain.matches(&data.files[file]))
-                });
-            if let Some(domain_index) = explicit {
-                seeds[file].insert(domain_index, 1.0);
-                locked[file] = Some(domain_index);
+            // 与 ArchSpec::domain_of 同一优先级：全局 pin > 最深 locked > 最深 matches > 声明序。
+            // 口径约定：未锁定重叠域也只取单一胜出者作为种子（不做跨分支多候选软竞争），
+            // 这样种子归属、最终 domain 归属与 reflexion 的 pair 判定都使用同一个 DomainTree 结论。
+            let Some(domain) = spec.domain_of(&data.files[file]) else {
                 continue;
-            }
-            for (domain_index, domain) in spec.domains.iter().enumerate() {
-                if domain.matches(&data.files[file]) {
-                    seeds[file].insert(domain_index, 1.0);
-                }
+            };
+            let Some(domain_index) = domain_ids.iter().position(|id| id == &domain.id) else {
+                continue;
+            };
+            seeds[file].insert(domain_index, 1.0);
+            if domain.pins(&data.files[file]) || domain.locked {
+                locked[file] = Some(domain_index);
             }
         }
     }
@@ -263,6 +261,7 @@ fn discover_state(
         base_domain_ids: domain_ids,
         base_domain_labels: domain_labels,
         base_domain_kinds: domain_kinds,
+        base_domain_parents: domain_parents,
         ppr,
         warnings,
         selected,
@@ -291,6 +290,7 @@ fn project_state(
     let mut domain_ids = state.base_domain_ids.clone();
     let mut domain_labels = state.base_domain_labels.clone();
     let mut domain_kinds = state.base_domain_kinds.clone();
+    let mut domain_parents = state.base_domain_parents.clone();
     let mut anchor_direct = vec![false; data.len()];
     for anchor in anchors {
         for file in &anchor.files {
@@ -320,6 +320,7 @@ fn project_state(
         &mut domain_ids,
         &mut domain_labels,
         &mut domain_kinds,
+        &mut domain_parents,
         &mut assignments,
     );
     if options.guardrails {
@@ -362,12 +363,15 @@ fn project_state(
         &domain_ids,
         &domain_labels,
         &domain_kinds,
+        &domain_parents,
         &file_edges,
     );
     // 自动锚点若全部落在其它域的 P0 锁内，不应留下零文件“空壳域”；显式声明的空域仍保留。
     domains.retain(|domain| {
         domain.file_count > 0 || spec.is_some_and(|spec| spec.domain(&domain.id).is_some())
     });
+    // 契约：这里保留的显式纯分组容器（0 文件、有子域）是 Alluvial 父链折叠与父域标签解析的依据，
+    // 不得在引擎投影阶段删除；前端 DomainGovernanceView / DomainOutline 展示层负责过滤空壳卡片。
     let (audit_queue, audit_truncated) =
         build_audit_queue(graph, data, &files, options.audit_limit);
     // 单文件展开数据：随治理投影同步下发，前端点 + / − 不再发第二请求。
@@ -469,6 +473,7 @@ fn adopt_and_cluster_orphans(
     domain_ids: &mut Vec<String>,
     domain_labels: &mut Vec<String>,
     domain_kinds: &mut Vec<ArchDomainKind>,
+    domain_parents: &mut Vec<Option<String>>,
     assignments: &mut [CandidateAssignment],
 ) {
     let fused = fuse_channels(data, &options.discovery);
@@ -570,6 +575,7 @@ fn adopt_and_cluster_orphans(
             terms.join(" · ")
         });
         domain_kinds.push(ArchDomainKind::Closed);
+        domain_parents.push(None);
         for file in members {
             assignments[file].domain = Some(domain);
             assignments[file].scores = vec![(domain, 1.0)];
@@ -1120,6 +1126,7 @@ fn build_domain_groups(
     domain_ids: &[String],
     domain_labels: &[String],
     domain_kinds: &[ArchDomainKind],
+    domain_parents: &[Option<String>],
     file_edges: &[DomainFileEdge],
 ) -> (Vec<DomainGovernanceDomain>, Vec<DomainDockGroup>) {
     let mut domains = domain_ids
@@ -1129,6 +1136,7 @@ fn build_domain_groups(
             id: id.clone(),
             label: domain_labels[index].clone(),
             kind: domain_kinds[index],
+            parent: domain_parents.get(index).cloned().flatten(),
             file_count: 0,
             loc: 0,
             files: Vec::new(),
@@ -1523,6 +1531,7 @@ mod tests {
         let mut ids = vec!["alpha".to_string()];
         let mut labels = vec!["Alpha".to_string()];
         let mut kinds = vec![ArchDomainKind::Closed];
+        let mut parents = vec![None];
         adopt_and_cluster_orphans(
             &data,
             &DomainEngineOptions {
@@ -1533,6 +1542,7 @@ mod tests {
             &mut ids,
             &mut labels,
             &mut kinds,
+            &mut parents,
             &mut assignments,
         );
         assert_eq!(assignments[0].domain, Some(0));
@@ -1553,6 +1563,7 @@ mod tests {
         let mut ids = vec!["alpha".to_string()];
         let mut labels = vec!["Alpha".to_string()];
         let mut kinds = vec![ArchDomainKind::Closed];
+        let mut parents = vec![None];
         adopt_and_cluster_orphans(
             &data,
             &DomainEngineOptions {
@@ -1563,6 +1574,7 @@ mod tests {
             &mut ids,
             &mut labels,
             &mut kinds,
+            &mut parents,
             &mut assignments,
         );
         assert!(
@@ -1606,6 +1618,52 @@ mod tests {
             .find(|file| file.file == "src/pinned.rs")
             .map(|file| file.domain_id.as_str());
         assert_eq!(assigned, Some("second"));
+    }
+
+    #[test]
+    fn parent_declared_before_locked_child_still_assigns_deepest_locked() {
+        let mut graph = Graph::new();
+        graph.add_node(Node::file_with_meta(
+            "crates/a/src/lib.rs",
+            10,
+            Some("rust"),
+        ));
+        let spec = ArchSpec {
+            domains: vec![
+                crate::domain::shared::arch_spec::ArchDomain {
+                    id: "parent".into(),
+                    locked: true,
+                    include_globs: vec!["crates/**".into()],
+                    ..crate::domain::shared::arch_spec::ArchDomain::default()
+                },
+                crate::domain::shared::arch_spec::ArchDomain {
+                    id: "child".into(),
+                    parent: Some("parent".into()),
+                    label: "Child".into(),
+                    locked: true,
+                    include_globs: vec!["crates/a/**".into()],
+                    ..crate::domain::shared::arch_spec::ArchDomain::default()
+                },
+            ],
+            ..ArchSpec::default()
+        };
+        let output =
+            compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default());
+        let assigned = output
+            .view
+            .domains
+            .iter()
+            .flat_map(|domain| domain.files.iter())
+            .find(|file| file.file == "crates/a/src/lib.rs")
+            .map(|file| file.domain_id.as_str());
+        assert_eq!(assigned, Some("child"));
+        let child = output
+            .view
+            .domains
+            .iter()
+            .find(|domain| domain.id == "child")
+            .expect("child domain");
+        assert_eq!(child.parent.as_deref(), Some("parent"));
     }
 
     #[test]
@@ -1689,7 +1747,8 @@ mod tests {
             // shared 真实依赖 billing：这条才是合法的不稳定依赖异味。
             file_edge("shared/s.rs", "billing/b.rs", 1),
         ];
-        let (domains, _dock) = build_domain_groups(&files, &ids, &labels, &kinds, &edges);
+        let parents = vec![None; 3];
+        let (domains, _dock) = build_domain_groups(&files, &ids, &labels, &kinds, &parents, &edges);
         let auth = domains
             .iter()
             .find(|domain| domain.id == "auth")

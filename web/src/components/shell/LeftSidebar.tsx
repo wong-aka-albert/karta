@@ -748,7 +748,6 @@ export function LeftSidebar(props: Props) {
       case "alignment":
         task = (
           <div className="filter-body">
-            <div className="section-title">错放筛选</div>
             <label className="toggle-row">
               <input
                 type="checkbox"
@@ -759,13 +758,6 @@ export function LeftSidebar(props: Props) {
                 })}
               />只看错放
             </label>
-            <button
-              type="button"
-              className="summary-pill sidebar-wide"
-              disabled={recipe.alignmentSelected === null}
-              onClick={() => props.onRecipe({ ...recipe, alignmentSelected: null })}
-            >清除选中</button>
-            <p className="sidebar-hint">只突出物理 ≠ 逻辑的支流；错放明细可在右侧检视器展开样本文件。</p>
           </div>
         );
         break;

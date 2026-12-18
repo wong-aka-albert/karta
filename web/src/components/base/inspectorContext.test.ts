@@ -51,6 +51,10 @@ describe("检视器派生判据", () => {
     expect(canQuerySymbolContext(node("lane:domain"))).toBe(false);
     expect(canQuerySymbolContext(node("pipeline:endpoint:http:GET:/api/export:RouteMatch"))).toBe(false);
     expect(canQuerySymbolContext(node("client:post:endpoint:http:GET:/api/export:fetch:0"))).toBe(false);
+    expect(canQuerySymbolContext(node("domain:orders"))).toBe(false);
+    expect(canQuerySymbolContext(node("ribbon:r1"))).toBe(false);
+    expect(canQuerySymbolContext(node("alignment:file:web/src/App.tsx"))).toBe(false);
+    expect(canQuerySymbolContext(node("dock:shared_kernel"))).toBe(false);
     expect(canQuerySymbolContext(node("crates/karta-cli/src/flow_cmd.rs::run#n17"))).toBe(false);
     expect(canQuerySymbolContext(node("crates/karta-viz-server/src/api.rs::Bridge::api#entry"))).toBe(false);
     expect(canQuerySymbolContext(node("unmapped"))).toBe(false);

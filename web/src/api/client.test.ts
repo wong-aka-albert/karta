@@ -538,7 +538,12 @@ describe("HttpBridgeClient 域治理与 arch spec 写回", () => {
       const query = new URL(request.url, "http://localhost").searchParams;
       expect(query.get("hide_tests")).toBe("true");
       expect(query.get("relations")).toBe("calls");
+      expect(query.has("scope")).toBe(false);
     }
+    await client.alignment({ ...filters, scope: "web/src" });
+    const scoped = new URL(requests[2]!.url, "http://localhost").searchParams;
+    expect(scoped.get("scope")).toBe("web/src");
+    expect(scoped.get("hide_tests")).toBe("true");
   });
 
   it("archSpec / preview-diff 只用 GET/POST，预览不改盘", async () => {

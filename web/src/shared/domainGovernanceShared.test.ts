@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  AlignmentRibbon,
   DomainAlignmentNode,
   DomainAuditItem,
   DomainFile,
@@ -23,6 +24,7 @@ import {
   confidenceTone,
   commonModulePrefix,
   confirmAssignment,
+  displayableDomains,
   domainKindHint,
   entropyHint,
   entropyPercent,
@@ -273,7 +275,7 @@ describe("检视器与聚焦映射", () => {
     ]);
   });
 
-  it("对齐流带节点把错放文件样本摊开", () => {
+  it("对齐流带节点把错放文件样本摊开，并逐行带真实路径可点", () => {
     const left: DomainAlignmentNode = { id: "crates/a", label: "crates/a", kind: "package", file_count: 3, loc: 30 };
     const node = inspectorFromAlignmentRibbon({
       left_id: "crates/a",
@@ -281,11 +283,59 @@ describe("检视器与聚焦映射", () => {
       file_count: 2,
       loc: 40,
       is_misplaced: true,
+      misplaced_file_count: 1,
       sample_files: ["crates/a/x.rs", "crates/a/y.rs"],
     }, left, undefined);
     expect(node.label).toBe("crates/a → order");
-    expect(node.details?.[0]?.title).toBe("错放文件（物理 ≠ 逻辑）");
+    expect(node.kind).toBe("ribbon");
+    expect(node.in_degree).toBeUndefined();
+    expect(node.out_degree).toBeUndefined();
+    expect(node.file_count).toBe(2);
+    expect(node.loc).toBe(40);
+    expect(node.details?.[0]?.title).toBe("错放文件");
+    expect(node.details?.[0]?.hint).toBeUndefined();
     expect(node.details?.[0]?.items.map((item) => item.label)).toEqual(["crates/a/x.rs", "crates/a/y.rs"]);
+    expect(node.details?.[0]?.items[0]).toMatchObject({
+      label: "crates/a/x.rs",
+      note: "错放样本 · 1/2",
+      file: "crates/a/x.rs",
+      line: 1,
+    });
+    expect(node.details?.[0]?.items[1]?.note).toBe("正常样本 · 1/2");
+  });
+
+  it("展示层过滤零文件且有子域的纯分组容器，保留有文件的父域与普通叶域", () => {
+    const base = {
+      kind: "closed" as const,
+      loc: 0,
+      files: [],
+      smells: [],
+    };
+    const container: DomainGovernanceDomain = { ...base, id: "core", label: "核心图引擎", file_count: 0 };
+    const child: DomainGovernanceDomain = {
+      ...base,
+      id: "model",
+      label: "领域模型",
+      parent: "core",
+      file_count: 2,
+    };
+    const leafZero: DomainGovernanceDomain = { ...base, id: "empty_leaf", label: "空叶域", file_count: 0 };
+    const shell: DomainGovernanceDomain = {
+      ...base,
+      id: "web",
+      label: "装配壳",
+      file_count: 5,
+      loc: 100,
+    };
+    const shellChild: DomainGovernanceDomain = {
+      ...base,
+      id: "web_api",
+      label: "API",
+      parent: "web",
+      file_count: 0,
+    };
+    const visible = displayableDomains([container, child, leafZero, shell, shellChild]);
+    expect(visible.map((domain) => domain.id)).toEqual(["model", "empty_leaf", "web", "web_api"]);
   });
 
   it("focus 里的域 id 可以带 `domain:` 前缀，未知 id 返回 null", () => {
@@ -365,29 +415,139 @@ describe("目录前缀与对齐节点", () => {
     expect(commonModulePrefix([windowsPath, "src/order/b.rs"])).toBe("src/order");
   });
 
-  it("对齐两侧节点映射成 group/domain 检视节点", () => {
+  it("对齐节点带真实规模字段，不再把文件数/LOC 伪装成入度/出度", () => {
     const left: DomainAlignmentNode = {
-      id: "crates/order",
+      id: "package:crates/order",
       label: "crates/order",
       kind: "package",
       file_count: 12,
       loc: 900,
     };
-    expect(inspectorFromAlignmentNode(left)).toMatchObject({
-      id: "alignment:crates/order",
-      kind: "group",
+    const mapped = inspectorFromAlignmentNode(left);
+    expect(mapped).toMatchObject({
+      id: "alignment:package:crates/order",
+      kind: "package",
       file: null,
-      in_degree: 12,
-      out_degree: 900,
+      file_count: 12,
+      loc: 900,
     });
+    expect(mapped.in_degree).toBeUndefined();
+    expect(mapped.out_degree).toBeUndefined();
+
     const right: DomainAlignmentNode = {
-      id: "order",
+      id: "domain:order",
       label: "订单",
       kind: "domain",
       file_count: 30,
       loc: 1200,
     };
     expect(inspectorFromAlignmentNode(right).kind).toBe("domain");
+
+    const file: DomainAlignmentNode = {
+      id: "file:web/src/views/domains/DomainGovernanceView.tsx",
+      label: "DomainGovernanceView.tsx",
+      kind: "file",
+      file_count: 1,
+      loc: 1410,
+    };
+    expect(inspectorFromAlignmentNode(file)).toMatchObject({
+      kind: "file",
+      file: "web/src/views/domains/DomainGovernanceView.tsx",
+      line: 1,
+      end_line: 1,
+      file_count: 1,
+      loc: 1410,
+    });
+  });
+
+  it("对齐节点用同一投影还原对接关系与可点开的样本文件", () => {
+    const left: DomainAlignmentNode = {
+      id: "dir:web/src/views/domains",
+      label: "domains",
+      kind: "directory",
+      file_count: 3,
+      loc: 2000,
+    };
+    const file: DomainAlignmentNode = {
+      id: "file:web/src/views/domains/DomainGovernanceView.tsx",
+      label: "DomainGovernanceView.tsx",
+      kind: "file",
+      file_count: 1,
+      loc: 1410,
+    };
+    const right: DomainAlignmentNode = {
+      id: "domain:web_arch",
+      label: "工作台·业务领域与治理",
+      kind: "domain",
+      file_count: 3,
+      loc: 2000,
+    };
+    const ribbons: AlignmentRibbon[] = [
+      {
+        left_id: left.id,
+        right_id: right.id,
+        file_count: 3,
+        loc: 2000,
+        is_misplaced: true,
+        misplaced_file_count: 1,
+        sample_files: [
+          "web/src/views/domains/DomainGovernanceView.tsx",
+          "web/src/views/domains/TreemapView.tsx",
+        ],
+      },
+      {
+        left_id: file.id,
+        right_id: right.id,
+        file_count: 1,
+        loc: 1410,
+        is_misplaced: false,
+        sample_files: ["web/src/views/domains/DomainGovernanceView.tsx"],
+      },
+    ];
+    const base = {
+      leftNodes: [left, file],
+      rightNodes: [right],
+      ribbons,
+    } as const;
+
+    const directory = inspectorFromAlignmentNode(left, { ...base, side: "left" });
+    expect(directory.kind).toBe("directory");
+    expect(directory.file).toBeNull();
+    expect(directory.parent_scope).toBeUndefined();
+    expect(directory.details?.find((section) => section.title === "对象信息")?.items).toEqual([
+      { label: "物理目录", note: "web/src/views/domains" },
+    ]);
+    expect(directory.details?.find((section) => section.title === "对接的逻辑域")?.items[0]).toMatchObject({
+      label: "工作台·业务领域与治理",
+      note: "3 文件 · 2000 LOC · 错放 1/3",
+    });
+    const directorySamples = directory.details?.find((section) => section.title === "样本文件");
+    expect(directorySamples?.items.map((item) => [item.label, item.note])).toEqual([
+      ["web/src/views/domains/DomainGovernanceView.tsx", "错放 · 工作台·业务领域与治理"],
+      ["web/src/views/domains/TreemapView.tsx", "正常 · 工作台·业务领域与治理"],
+    ]);
+    expect(directorySamples?.items.every((item) => item.file === item.label && item.line === 1)).toBe(true);
+
+    const selectedFile = inspectorFromAlignmentNode(file, { ...base, side: "left" });
+    expect(selectedFile.kind).toBe("file");
+    expect(selectedFile.file).toBe("web/src/views/domains/DomainGovernanceView.tsx");
+    expect(selectedFile.details?.find((section) => section.title === "归属与错放")?.items[0]).toMatchObject({
+      label: "工作台·业务领域与治理",
+      note: "一致 · 1410 LOC",
+    });
+    // 文件自己的样本不重复列：源码直接由源码预览区加载。
+    expect(selectedFile.details?.some((section) => section.title === "样本文件")).toBe(false);
+
+    const logicalDomain = inspectorFromAlignmentNode(right, { ...base, side: "right" });
+    expect(logicalDomain.kind).toBe("domain");
+    expect(logicalDomain.details?.find((section) => section.title === "来源物理目录")?.items.map((item) => item.label)).toEqual([
+      "domains",
+      "DomainGovernanceView.tsx",
+    ]);
+    expect(logicalDomain.details?.find((section) => section.title === "样本文件")?.items.map((item) => item.file)).toEqual([
+      "web/src/views/domains/DomainGovernanceView.tsx",
+      "web/src/views/domains/TreemapView.tsx",
+    ]);
   });
 
   it("共享底座分组映射成 group 节点并铺开文件明细", () => {

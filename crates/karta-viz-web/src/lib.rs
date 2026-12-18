@@ -31,7 +31,7 @@ use karta_view::{
     EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
     HierarchyTreeMode, IncrementalDomainCache, ReflexionOptions, TreemapOptions, architecture_view,
     audit_overlay, business_flow_view, butterfly_view, cluster_view, contracts_view,
-    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view,
+    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
     domain_model_view_with_spec, dsm_view, events_view, export_view, human_patch, impact_overlay,
     reflexion_view, treemap_view_with_spec,
 };
@@ -321,16 +321,16 @@ impl VizEngine {
         to_json(cache.sync(&self.graph, spec.as_ref(), &options))
     }
 
-    /// 物理—逻辑 Alluvial 投影。
+    /// 物理—逻辑 Alluvial 投影；`options_json.scope` 可选，用于按目录作用域下钻。
     pub fn alignment(&self, spec_json: &str, options_json: &str) -> Result<String, JsValue> {
         let spec = parse_optional_arch_spec(spec_json).map_err(js_error)?;
-        let options = parse_domain_options(options_json)?;
+        let (options, scope) = parse_alignment_options(options_json)?;
         let mut guard = self.domain_cache.borrow_mut();
         let cache = guard.get_or_insert_with(|| {
             IncrementalDomainCache::new(&self.graph, spec.as_ref(), &options)
         });
         let view = cache.sync(&self.graph, spec.as_ref(), &options);
-        to_json(domain_alignment_view(view))
+        to_json(domain_alignment_view_scoped(view, scope.as_deref()))
     }
 
     /// 纯内存 MDL/人工补丁；最终 TOML Diff 由 TypeScript 渲染。
@@ -594,6 +594,21 @@ fn parse_domain_options(text: &str) -> Result<DomainEngineOptions, JsValue> {
     Ok(options)
 }
 
+/// Alluvial 选项在领域引擎选项之外额外接受可选 `scope`（空/`null` 表示全局）。
+fn parse_alignment_options(text: &str) -> Result<(DomainEngineOptions, Option<String>), JsValue> {
+    let options = parse_domain_options(text)?;
+    if text.trim().is_empty() {
+        return Ok((options, None));
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(js_error)?;
+    let scope = match value.get("scope") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(scope)) => Some(scope.clone()),
+        Some(_) => return Err(JsValue::from_str("alignment scope 必须是字符串或 null")),
+    };
+    Ok((options, scope))
+}
+
 fn parse_optional_arch_spec(spec_json: &str) -> Result<Option<ArchSpec>, String> {
     if spec_json.trim().is_empty() || spec_json.trim() == "null" {
         Ok(None)
@@ -730,6 +745,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recomputed["domains"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn alignment_forwards_optional_scope_to_projection() {
+        use karta_model::Node;
+
+        let mut graph = Graph::new();
+        for path in ["web/src/api/a.ts", "web/src/views/flow/b.ts"] {
+            graph.add_node(Node::file_with_meta(path, 10, Some("typescript")));
+        }
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+
+        let global: serde_json::Value =
+            serde_json::from_str(&engine.alignment("null", "").unwrap()).unwrap();
+        assert!(global["scope"].is_null());
+        assert_eq!(global["left_nodes"][0]["id"], "top_dir:web");
+
+        let scoped: serde_json::Value = serde_json::from_str(
+            &engine
+                .alignment("null", r#"{"scope":"/web/src/"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(scoped["scope"], "web/src");
+        let left_ids = scoped["left_nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| node["id"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(left_ids, vec!["dir:web/src/api", "dir:web/src/views"]);
+        assert_eq!(
+            scoped["left_nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|node| node["file_count"].as_u64())
+                .sum::<u64>(),
+            2
+        );
     }
 
     /// 从治理投影 JSON 里取文件的最终归属 ID。

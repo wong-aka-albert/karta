@@ -1,4 +1,5 @@
 import type {
+  AlignmentParams,
   ArchDiffPreview,
   ArchDraft,
   ArchParams,
@@ -553,8 +554,11 @@ export class HttpBridgeClient implements DataClient {
     return this.request(`/api/view/domains?${queryString(filterQuery(params))}`);
   }
 
-  alignment(params: ViewFilters): Promise<DomainAlignmentView> {
-    return this.request(`/api/view/alignment?${queryString(filterQuery(params))}`);
+  alignment(params: AlignmentParams): Promise<DomainAlignmentView> {
+    const { scope, ...filters } = params;
+    return this.request(
+      `/api/view/alignment?${queryString({ ...filterQuery(filters), scope: scope ?? undefined })}`,
+    );
   }
 
   archSpec(): Promise<ArchSpecResponse> {
@@ -854,11 +858,17 @@ export class WasmClient implements DataClient {
     });
   }
 
-  alignment(params: ViewFilters, specJson?: string): Promise<DomainAlignmentView> {
+  alignment(params: AlignmentParams, specJson?: string): Promise<DomainAlignmentView> {
+    const { scope, ...filters } = params;
+    const normalizedScope = scope?.trim();
     return this.project({
       method: "alignment",
       spec: specJson ?? this.archSpecJson ?? "null",
-      options: JSON.stringify({ filters: filtersOf(params) }),
+      options: JSON.stringify(
+        normalizedScope
+          ? { filters: filtersOf(filters), scope: normalizedScope }
+          : { filters: filtersOf(filters) },
+      ),
     });
   }
 

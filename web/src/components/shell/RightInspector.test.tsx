@@ -396,6 +396,23 @@ describe("检视器插槽：域审计队列", () => {
     expect(withPanel).not.toContain("审计队列占位");
     expect(withPanel).toContain("inspector-empty");
 
+    const customLabel = renderToStaticMarkup(
+      <RightInspector
+        client={panelClient}
+        root="/repo"
+        value={null}
+        sourceRequest={null}
+        onSource={() => undefined}
+        onClose={() => undefined}
+        auditLabel="错放明细"
+        auditPanel={<section className="alluvial-misplaced">错放占位</section>}
+      />,
+    );
+    expect(customLabel).toMatch(/role="tab"[^>]*aria-selected="false"[^>]*>错放明细<\/button>/);
+    expect(customLabel).not.toContain(">域审计<");
+    expect(customLabel).not.toContain("错放占位");
+    expect(customLabel).toContain("证据与源码");
+
     const withoutPanel = renderToStaticMarkup(
       <RightInspector
         client={panelClient}
@@ -489,5 +506,68 @@ describe("检视器：业务流程节点事实", () => {
     const html = markup({ type: "node", node: node() });
     expect(html).not.toContain("流程事实");
     expect(html).not.toContain("inspector-flow-facts");
+  });
+});
+
+describe("右侧检视器：Alluvial 合成节点不再伪造数据", () => {
+  it("文件节点显示真实路径与整文件源码区，不出现空的源码/引用标签或假入度出度", () => {
+    const html = markup({
+      type: "node",
+      node: {
+        id: "alignment:file:web/src/views/domains/DomainGovernanceView.tsx",
+        label: "DomainGovernanceView.tsx",
+        kind: "file",
+        file: "web/src/views/domains/DomainGovernanceView.tsx",
+        line: 1,
+        end_line: 1,
+        file_count: 1,
+        loc: 1410,
+        parent_scope: "web/src/views/domains",
+        details: [{
+          title: "归属与错放",
+          items: [{ label: "工作台·业务领域与治理", note: "一致 · 1 文件 · 1410 LOC" }],
+        }],
+      },
+    });
+    expect(html).not.toContain('class="inspector-tabs"');
+    expect(html).not.toContain("引用 (0)");
+    expect(html).not.toContain("入度");
+    expect(html).not.toContain("出度");
+    expect(html).toContain("LOC 1410");
+    expect(html).not.toContain("文件 1 · LOC 1410");
+    expect(html).toContain(">web/src/views/domains/DomainGovernanceView.tsx</div>");
+    expect(html).not.toContain("DomainGovernanceView.tsx:1–1");
+    expect(html).toContain('class="inspector-section inspector-source"');
+    expect(html).toContain("归属与错放");
+    expect(html).not.toContain('class="context-filter-hint"');
+  });
+
+  it("流带节点不渲染空源码区，样本文件行带真实路径可直接打开源码", () => {
+    const html = markup({
+      type: "node",
+      node: {
+        id: "ribbon:top_dir:web->domain:tooling",
+        label: "web → 构建与脚本",
+        kind: "ribbon",
+        file: null,
+        line: 0,
+        end_line: 0,
+        file_count: 4,
+        loc: 195,
+        details: [{
+          title: "错放文件（物理 ≠ 逻辑）",
+          items: [{ label: "web/vite.config.ts", note: "错放样本 · 2/4", file: "web/vite.config.ts", line: 1 }],
+        }],
+      },
+    });
+    expect(html).not.toContain('class="inspector-tabs"');
+    expect(html).not.toContain("入度");
+    expect(html).not.toContain("出度");
+    expect(html).toContain("文件 4 · LOC 195");
+    expect(html).toContain("对齐流带");
+    expect(html).not.toContain('class="inspector-section inspector-source"');
+    expect(html).toContain('title="跳到 web/vite.config.ts:1"');
+    expect(html).not.toMatch(/<button[^>]*class="detail-row"[^>]*disabled/);
+    expect(html).not.toContain('class="context-filter-hint"');
   });
 });

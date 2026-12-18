@@ -183,6 +183,9 @@ pub struct ArchDomain {
     pub id: String,
     /// 展示名；缺省用 `id`。
     pub label: String,
+    /// 可选父域 ID；缺省表示顶层域。保持表名与 ID 稳定，只改变逻辑层级。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// 闭合业务域或开放底座。
     pub kind: ArchDomainKind,
     /// P0 不可覆盖的归属种子。
@@ -243,6 +246,156 @@ impl ArchDomain {
         self.exported_api_globs
             .iter()
             .any(|pattern| glob_match(pattern, file))
+    }
+}
+
+/// `::api` 门面边界判定结果（从叶子域沿 `parent` 链上溯到目标祖先）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiSurfaceCheck {
+    /// 链上存在显式 `exported_api_globs` 且命中目标文件。
+    Matched,
+    /// 链上存在显式 `exported_api_globs` 但未命中（拒绝访问）。
+    Rejected,
+    /// 链上皆未显式配置 `exported_api_globs`（允许回退语言级门面约定）。
+    Unconfigured,
+}
+
+/// 逻辑域轻层级索引：按需从 `&[ArchDomain]` 构造，不落盘、不序列化。
+///
+/// 缺失父节点不会被当作有效祖先；所有上溯方法都带 visited 防护，即使输入未校验
+/// 也不会因自指/环而死循环。
+pub struct DomainTree<'a> {
+    by_id: BTreeMap<&'a str, &'a ArchDomain>,
+    children: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> DomainTree<'a> {
+    /// 构建索引；忽略空 ID，仅把指向已声明域的 parent 计入 children。
+    pub fn build(domains: &'a [ArchDomain]) -> Self {
+        let mut by_id = BTreeMap::new();
+        for domain in domains {
+            if !domain.id.trim().is_empty() {
+                by_id.insert(domain.id.as_str(), domain);
+            }
+        }
+        let mut children = BTreeMap::<&'a str, Vec<&'a str>>::new();
+        for domain in domains {
+            let Some(parent) = domain.parent.as_deref() else {
+                continue;
+            };
+            if by_id.contains_key(parent) && parent != domain.id.as_str() {
+                children.entry(parent).or_default().push(domain.id.as_str());
+            }
+        }
+        Self { by_id, children }
+    }
+
+    /// 已知节点 ID 对应的领域引用。
+    pub fn get(&self, id: &str) -> Option<&'a ArchDomain> {
+        self.by_id.get(id).copied()
+    }
+
+    /// 有效父域（父节点必须已在本次构建的领域集合中）。
+    pub fn parent(&self, id: &str) -> Option<&'a str> {
+        let domain = self.by_id.get(id)?;
+        let parent = domain.parent.as_deref()?;
+        (parent != id && self.by_id.contains_key(parent)).then_some(parent)
+    }
+
+    /// 根到该域的边数；根节点为 0，未知 ID 也按 0 处理，环上溯有 visited 防护。
+    pub fn depth(&self, id: &str) -> usize {
+        let mut depth = 0usize;
+        let mut current = id;
+        let mut visited = BTreeSet::new();
+        while visited.insert(current) {
+            let Some(parent) = self.parent(current) else {
+                break;
+            };
+            depth += 1;
+            current = parent;
+        }
+        depth
+    }
+
+    /// 是否存在直接子域。
+    pub fn has_children(&self, id: &str) -> bool {
+        self.children
+            .get(id)
+            .is_some_and(|children| !children.is_empty())
+    }
+
+    /// 沿 parent 链上溯到根；无父/未知 ID 返回自身，环上有 visited 防护。
+    pub fn root_of<'b>(&'b self, id: &'b str) -> &'b str {
+        let mut current = match self.by_id.get(id) {
+            Some(domain) => domain.id.as_str(),
+            None => return id,
+        };
+        let mut visited = BTreeSet::new();
+        while visited.insert(current) {
+            let Some(parent) = self.parent(current) else {
+                break;
+            };
+            current = parent;
+        }
+        current
+    }
+
+    /// `id` 是否位于 `ancestor` 子树内（含自身）。
+    pub fn in_subtree(&self, id: &str, ancestor: &str) -> bool {
+        if id == ancestor {
+            return true;
+        }
+        let mut current = id;
+        let mut visited = BTreeSet::new();
+        while visited.insert(current) {
+            let Some(parent) = self.parent(current) else {
+                return false;
+            };
+            if parent == ancestor {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    /// 两域是否处于同一祖孙链（用于区分“子域细化”与“跨分支重叠”）。
+    pub fn is_same_lineage(&self, a: &str, b: &str) -> bool {
+        self.in_subtree(a, b) || self.in_subtree(b, a)
+    }
+
+    /// 按“叶子域 → 沿 parent 链上溯至 target（含 target）”顺序检查显式导出 API 门面。
+    ///
+    /// 遇到的第一个非空 `exported_api_globs` 即作出 Matched/Rejected 决定；整条链
+    /// 都没配置时返回 `Unconfigured`，交调用方回退语言门面约定。
+    pub fn api_surface_result(
+        &self,
+        leaf_id: &str,
+        target_ancestor: &str,
+        file: &str,
+    ) -> ApiSurfaceCheck {
+        let mut current = leaf_id;
+        let mut visited = BTreeSet::new();
+        while visited.insert(current) {
+            let Some(domain) = self.by_id.get(current).copied() else {
+                break;
+            };
+            if !domain.exported_api_globs.is_empty() {
+                return if domain.is_exported_api(file) {
+                    ApiSurfaceCheck::Matched
+                } else {
+                    ApiSurfaceCheck::Rejected
+                };
+            }
+            if current == target_ancestor {
+                break;
+            }
+            let Some(parent) = self.parent(current) else {
+                break;
+            };
+            current = parent;
+        }
+        ApiSurfaceCheck::Unconfigured
     }
 }
 
@@ -344,6 +497,12 @@ impl ArchSpec {
         for domain in &mut self.domains {
             domain.id = domain.id.trim().to_string();
             domain.label = domain.label.trim().to_string();
+            domain.parent = domain
+                .parent
+                .as_deref()
+                .map(str::trim)
+                .filter(|parent| !parent.is_empty())
+                .map(str::to_string);
             normalize_patterns(&mut domain.include_globs);
             normalize_patterns(&mut domain.exclude_globs);
             normalize_patterns(&mut domain.pinned_files);
@@ -407,16 +566,54 @@ impl ArchSpec {
             .map(|domain| domain.id.trim())
             .filter(|id| !id.is_empty())
             .collect();
+        let raw_parents: BTreeMap<&str, &str> = self
+            .domains
+            .iter()
+            .filter_map(|domain| {
+                let id = domain.id.trim();
+                let parent = domain.parent.as_deref()?.trim();
+                (!id.is_empty() && !parent.is_empty()).then_some((id, parent))
+            })
+            .collect();
+        let parent_ids: BTreeSet<&str> = raw_parents
+            .iter()
+            .filter(|(child, parent)| child != parent && ids.contains(*parent))
+            .map(|(_, parent)| *parent)
+            .collect();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         for domain in &self.domains {
-            if domain.id.trim().is_empty() {
+            let id = domain.id.trim();
+            if id.is_empty() {
                 problems.push("存在缺少 id 的领域".to_string());
-            } else if !seen.insert(domain.id.trim()) {
+            } else if !seen.insert(id) {
                 problems.push(format!("领域 id 重复:{}", domain.id));
+            }
+            if let Some(parent) = domain
+                .parent
+                .as_deref()
+                .map(str::trim)
+                .filter(|parent| !parent.is_empty())
+            {
+                if parent == id {
+                    problems.push(format!("领域 {id} 的 parent 不能指向自身"));
+                } else if !ids.contains(parent) {
+                    problems.push(format!("领域 {id} 的 parent 指向未声明领域:{parent}"));
+                } else if !id.is_empty() {
+                    let mut current = id;
+                    let mut visited = BTreeSet::new();
+                    while let Some(next) = raw_parents.get(current).copied() {
+                        if next == id || !visited.insert(next) {
+                            problems.push(format!("领域 {id} 的 parent 链存在环"));
+                            break;
+                        }
+                        current = next;
+                    }
+                }
             }
             if domain.include_globs.is_empty()
                 && domain.pinned_files.is_empty()
                 && domain.kind != ArchDomainKind::Open
+                && !parent_ids.contains(id)
             {
                 problems.push(format!(
                     "领域 {} 缺少 include_globs/pinned_files",
@@ -494,7 +691,7 @@ impl ArchSpec {
         problems
     }
 
-    /// 不阻断加载的重复授权提醒。
+    /// 不阻断加载的重复授权、层级与纯容器提醒。
     pub fn warnings(&self) -> Vec<String> {
         let rules = self.explicit_rules();
         let mut warnings = Vec::new();
@@ -512,6 +709,26 @@ impl ArchSpec {
                 warnings.push(format!(
                     "重复的 allowed_dependencies:{} → {}(后一条被前一条覆盖)",
                     rule.from, rule.to
+                ));
+            }
+        }
+        let tree = DomainTree::build(&self.domains);
+        for domain in &self.domains {
+            let depth = tree.depth(&domain.id);
+            if depth > 3 {
+                warnings.push(format!(
+                    "领域 {} 的层级深度为 {depth}，建议保持 2–3 层以维持视图可读性",
+                    domain.id
+                ));
+            }
+            if domain.include_globs.is_empty()
+                && domain.pinned_files.is_empty()
+                && tree.has_children(&domain.id)
+                && !domain.allowed_dependencies.is_empty()
+            {
+                warnings.push(format!(
+                    "领域 {} 是纯分组容器，allowed_dependencies 不会自动被子域继承",
+                    domain.id
                 ));
             }
         }
@@ -546,26 +763,33 @@ impl ArchSpec {
     }
 
     /// 模块级拟议检查是否允许（`::api` 在这里只校验目标存在）。
+    ///
+    /// `allowed_dependencies` 只对声明它的来源域自身生效（不向下继承）；目标域
+    /// 按 `DomainTree::in_subtree` 展开到整个子树。
     pub fn allows_dependency(&self, from: &str, to: &str, relation: Relation) -> bool {
-        if self
-            .allow
-            .iter()
-            .any(|rule| rule.from == from && rule.to == to && rule.accepts(relation))
-            || self
-                .domain(to)
-                .is_some_and(|domain| domain.kind == ArchDomainKind::Open)
+        let tree = DomainTree::build(&self.domains);
+        if self.allow.iter().any(|rule| {
+            rule.from == from
+                && (rule.to == "*" || tree.in_subtree(to, &rule.to))
+                && rule.accepts(relation)
+        }) || self
+            .domain(to)
+            .is_some_and(|domain| domain.kind == ArchDomainKind::Open)
         {
             return true;
         }
         self.domain(from).is_some_and(|domain| {
-            domain
-                .allowed_dependencies
-                .iter()
-                .any(|dependency| dependency.target_domain() == to && dependency.accepts(relation))
+            domain.allowed_dependencies.iter().any(|dependency| {
+                dependency.accepts(relation) && tree.in_subtree(to, dependency.target_domain())
+            })
         })
     }
 
     /// 文件级校验：`::api` 授权不能访问目标域内部文件。
+    ///
+    /// 源域自身的 `allowed_dependencies` 决定目标子树；目标带 `::api` 时通过
+    /// `DomainTree::api_surface_result` 从叶子域向目标祖先上溯显式导出 glob，
+    /// 整条链未配置时才回退语言级公开门面约定。
     pub fn allows_file_dependency(
         &self,
         from: &str,
@@ -573,13 +797,14 @@ impl ArchSpec {
         target_file: &str,
         relation: Relation,
     ) -> bool {
-        if self
-            .allow
-            .iter()
-            .any(|rule| rule.from == from && rule.to == to && rule.accepts(relation))
-            || self
-                .domain(to)
-                .is_some_and(|domain| domain.kind == ArchDomainKind::Open)
+        let tree = DomainTree::build(&self.domains);
+        if self.allow.iter().any(|rule| {
+            rule.from == from
+                && (rule.to == "*" || tree.in_subtree(to, &rule.to))
+                && rule.accepts(relation)
+        }) || self
+            .domain(to)
+            .is_some_and(|domain| domain.kind == ArchDomainKind::Open)
         {
             return true;
         }
@@ -587,37 +812,43 @@ impl ArchSpec {
             return false;
         };
         source.allowed_dependencies.iter().any(|dependency| {
-            dependency.target_domain() == to
-                && dependency.accepts(relation)
-                && (!dependency.api_only()
-                    || self
-                        .domain(to)
-                        .is_some_and(|target| target.is_exported_api(target_file)))
+            if !dependency.accepts(relation) || !tree.in_subtree(to, dependency.target_domain()) {
+                return false;
+            }
+            if !dependency.api_only() {
+                return true;
+            }
+            match tree.api_surface_result(to, dependency.target_domain(), target_file) {
+                ApiSurfaceCheck::Matched => true,
+                ApiSurfaceCheck::Rejected => false,
+                ApiSurfaceCheck::Unconfigured => is_public_facade(target_file),
+            }
         })
     }
 
-    /// 是否存在接受该关系的 API 限定授权。
+    /// 是否存在接受该关系、且目标落在目标域子树内的 API 限定授权。
     pub fn allows_api_dependency(&self, from: &str, to: &str, relation: Relation) -> bool {
+        let tree = DomainTree::build(&self.domains);
         self.domain(from).is_some_and(|domain| {
             domain.allowed_dependencies.iter().any(|dependency| {
                 dependency.api_only()
-                    && dependency.target_domain() == to
+                    && tree.in_subtree(to, dependency.target_domain())
                     && dependency.accepts(relation)
             })
         })
     }
 
-    /// 是否存在针对目标域的 API 限定授权。
+    /// 是否存在针对目标域（或其祖先目标）的 API 限定授权。
     pub fn has_api_rule(&self, from: &str, to: &str) -> bool {
+        let tree = DomainTree::build(&self.domains);
         self.domain(from).is_some_and(|domain| {
-            domain
-                .allowed_dependencies
-                .iter()
-                .any(|dependency| dependency.api_only() && dependency.target_domain() == to)
+            domain.allowed_dependencies.iter().any(|dependency| {
+                dependency.api_only() && tree.in_subtree(to, dependency.target_domain())
+            })
         })
     }
 
-    /// 文件命中的全部领域（用于重叠告警）。
+    /// 文件命中的全部领域（用于重叠告警；同支细化在反射侧不再告警）。
     pub fn matching_domains(&self, file: &str) -> Vec<&ArchDomain> {
         self.domains
             .iter()
@@ -630,12 +861,33 @@ impl ArchSpec {
         self.matching_domains(file)
     }
 
-    /// 文件归属：跨域精确 pin 优先，其余按声明顺序最先匹配。
+    /// 文件归属：全局精确 pin 优先，其后最深 locked 命中、最深 matches 命中，
+    /// 同深度按声明顺序取先声明者。
+    ///
+    /// 返回唯一胜出域（即使多个未锁定域同时匹配，也不保留多候选列表）：领域引擎种子、
+    /// 增量锁定判定与 reflexion 归属检查共用这一结论，避免不同管线对同一文件各认一个主域。
     pub fn domain_of(&self, file: &str) -> Option<&ArchDomain> {
-        self.domains
-            .iter()
-            .find(|domain| domain.pins(file))
-            .or_else(|| self.domains.iter().find(|domain| domain.matches(file)))
+        if let Some(pinned) = self.domains.iter().find(|domain| domain.pins(file)) {
+            return Some(pinned);
+        }
+        let tree = DomainTree::build(&self.domains);
+        let deepest_matching = |locked_only: bool| -> Option<&ArchDomain> {
+            let mut best: Option<(&ArchDomain, usize)> = None;
+            for domain in &self.domains {
+                if locked_only && !domain.locked {
+                    continue;
+                }
+                if !domain.matches(file) {
+                    continue;
+                }
+                let depth = tree.depth(&domain.id);
+                if best.is_none_or(|(_, best_depth)| depth > best_depth) {
+                    best = Some((domain, depth));
+                }
+            }
+            best.map(|(domain, _)| domain)
+        };
+        deepest_matching(true).or_else(|| deepest_matching(false))
     }
 
     /// 旧命名别名。
@@ -951,6 +1203,7 @@ pub struct ReflexionView {
 /// 计算逻辑反射投影。
 pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions) -> ReflexionView {
     let mut warnings = spec.warnings();
+    let tree = DomainTree::build(&spec.domains);
     let files: Vec<String> = {
         let mut files: Vec<String> = graph
             .nodes()
@@ -966,7 +1219,14 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
     let mut module_of_file: BTreeMap<String, String> = BTreeMap::new();
     let mut overlapping: BTreeSet<String> = BTreeSet::new();
     for file in &files {
-        if spec.matching_modules(file).len() > 1 {
+        let matches = spec.matching_modules(file);
+        // 同一父链上的父子覆盖是合法细化，只有跨分支重叠才告警。
+        let cross_branch = matches.iter().enumerate().any(|(index, left)| {
+            matches[index + 1..]
+                .iter()
+                .any(|right| !tree.is_same_lineage(&left.id, &right.id))
+        });
+        if cross_branch {
             overlapping.insert(file.clone());
         }
         if let Some(domain) = spec.domain_of(file) {
@@ -981,7 +1241,7 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             .collect();
         let assigned = module_of_file.get(file).map_or("未归档", String::as_str);
         warnings.push(format!(
-            "文件 {file} 同时命中多个领域({})，按全局 pin 优先、其后声明顺序归入 {assigned}",
+            "文件 {file} 同时命中多个领域({})，按全局 pin 优先、最深 locked/matches 与声明顺序归入 {assigned}",
             ids.join(", ")
         ));
     }
@@ -1029,8 +1289,8 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             .filter_map(|token| relation_token(token))
             .collect();
         let forbidden = spec.forbid.iter().find(|rule| {
-            let from_matches = rule.from == src || rule.from == "*";
-            let to_matches = rule.to == dst || rule.to == "*";
+            let from_matches = rule.from == "*" || tree.in_subtree(&src, &rule.from);
+            let to_matches = rule.to == "*" || tree.in_subtree(&dst, &rule.to);
             from_matches && to_matches && relations.iter().any(|relation| rule.accepts(*relation))
         });
         let (state, reason) = if let Some(rule) = forbidden {
@@ -1045,16 +1305,11 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             )
         } else if spec.mode == ArchMode::Allowlist {
             // 每个「关系 + 目标文件」都必须被授权；仅放行聚合边会掩盖夹带的内部访问。
+            // `allows_file_dependency` 已统一处理父链上溯与 Unconfigured 的语言门面回退。
             let allowed = !targets.is_empty()
                 && targets.iter().all(|(token, target_file)| {
                     relation_token(token).is_some_and(|relation| {
                         spec.allows_file_dependency(&src, &dst, target_file, relation)
-                            || (spec.allows_api_dependency(&src, &dst, relation)
-                                && spec.domain(&dst).is_some_and(|target| {
-                                    // 显式 exported_api_globs 是唯一门面边界；只有未配置时才回退语言约定。
-                                    target.exported_api_globs.is_empty()
-                                        && is_public_facade(target_file)
-                                }))
                     })
                 });
             if allowed {
@@ -1109,7 +1364,7 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
         // 一条落地不会把另一条也当成「已实现」。
         let realized = edges.iter().any(|edge| {
             edge.src == rule.from
-                && edge.dst == rule.to
+                && tree.in_subtree(&edge.dst, &rule.to)
                 && edge.relation_counts.keys().any(|token| {
                     relation_token(token).is_some_and(|relation| rule.accepts(relation))
                 })
@@ -1301,4 +1556,379 @@ pub(crate) fn is_private_path(path: &str) -> bool {
             .rsplit('/')
             .next()
             .is_some_and(|name| name.starts_with('_') && name != "__init__.py")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use karta_model::graph::{Confidence, Edge, Node};
+
+    fn domain(id: &str, parent: Option<&str>, globs: &[&str]) -> ArchDomain {
+        ArchDomain {
+            id: id.into(),
+            label: id.into(),
+            parent: parent.map(str::to_string),
+            include_globs: globs.iter().map(|glob| (*glob).to_string()).collect(),
+            ..ArchDomain::default()
+        }
+    }
+
+    fn built(mut spec: ArchSpec) -> ArchSpec {
+        spec.normalize();
+        spec.rebuild_allow_rules();
+        spec
+    }
+
+    #[test]
+    fn domain_tree_resolves_parent_depth_subtree_and_lineage() {
+        let domains = vec![
+            domain("root", None, &["root/**"]),
+            domain("child", Some("root"), &["root/child/**"]),
+            domain("leaf", Some("child"), &["root/child/leaf/**"]),
+            domain("sibling", Some("root"), &["root/sibling/**"]),
+            domain("orphan", Some("missing"), &["orphan/**"]),
+        ];
+        let tree = DomainTree::build(&domains);
+        assert_eq!(tree.parent("child"), Some("root"));
+        assert_eq!(tree.parent("orphan"), None, "缺失父节点不生效");
+        assert_eq!(tree.depth("root"), 0);
+        assert_eq!(tree.depth("leaf"), 2);
+        assert_eq!(tree.root_of("leaf"), "root");
+        assert_eq!(tree.root_of("missing"), "missing");
+        assert!(tree.has_children("root"));
+        assert!(tree.has_children("child"));
+        assert!(!tree.has_children("leaf"));
+        assert!(tree.in_subtree("leaf", "root"));
+        assert!(tree.in_subtree("leaf", "leaf"));
+        assert!(!tree.in_subtree("leaf", "sibling"));
+        assert!(tree.is_same_lineage("child", "leaf"));
+        assert!(tree.is_same_lineage("leaf", "root"));
+        assert!(!tree.is_same_lineage("leaf", "sibling"));
+    }
+
+    #[test]
+    fn domain_tree_api_surface_climbs_parents_and_child_override_wins() {
+        let mut root = domain("root", None, &["root/**"]);
+        root.exported_api_globs = vec!["root/api/**".into()];
+        let mut child = domain("child", Some("root"), &["root/child/**"]);
+        child.exported_api_globs = vec!["root/child/api/**".into()];
+        let leaf = domain("leaf", Some("child"), &["root/child/leaf/**"]);
+        let plain = domain("plain", Some("root"), &["root/plain/**"]);
+        let plain_leaf = domain("plain_leaf", Some("plain"), &["root/plain/leaf/**"]);
+        let domains = vec![root, child, leaf, plain, plain_leaf];
+        let tree = DomainTree::build(&domains);
+
+        assert_eq!(
+            tree.api_surface_result("leaf", "root", "root/child/api/x.ts"),
+            ApiSurfaceCheck::Matched
+        );
+        assert_eq!(
+            tree.api_surface_result("leaf", "root", "root/child/internal/x.ts"),
+            ApiSurfaceCheck::Rejected,
+            "子域显式配置后不得回退到父域或语言约定"
+        );
+        assert_eq!(
+            tree.api_surface_result("plain_leaf", "root", "root/api/x.ts"),
+            ApiSurfaceCheck::Matched,
+            "子域未配置时沿父链继承"
+        );
+        let plain_domains = vec![
+            domain("plain", None, &["plain/**"]),
+            domain("plain_leaf", Some("plain"), &["plain/leaf/**"]),
+        ];
+        let plain_tree = DomainTree::build(&plain_domains);
+        assert_eq!(
+            plain_tree.api_surface_result("plain_leaf", "plain", "plain/leaf/x.go"),
+            ApiSurfaceCheck::Unconfigured
+        );
+    }
+
+    #[test]
+    fn validate_rejects_bad_parents_and_allows_pure_group_containers() {
+        let valid = built(ArchSpec {
+            domains: vec![
+                domain("core", None, &[]),
+                domain("model", Some("core"), &["crates/model/**"]),
+            ],
+            ..ArchSpec::default()
+        });
+        assert!(valid.validate().is_empty(), "{:?}", valid.validate());
+
+        let missing_parent = built(ArchSpec {
+            domains: vec![domain("child", Some("ghost"), &["child/**"])],
+            ..ArchSpec::default()
+        });
+        assert!(
+            missing_parent
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("parent") && problem.contains("ghost"))
+        );
+
+        let self_parent = built(ArchSpec {
+            domains: vec![domain("selfish", Some("selfish"), &["selfish/**"])],
+            ..ArchSpec::default()
+        });
+        assert!(
+            self_parent
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("自身"))
+        );
+
+        let cyclic = built(ArchSpec {
+            domains: vec![
+                domain("a", Some("b"), &["a/**"]),
+                domain("b", Some("c"), &["b/**"]),
+                domain("c", Some("a"), &["c/**"]),
+            ],
+            ..ArchSpec::default()
+        });
+        assert!(
+            cyclic
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("parent 链存在环"))
+        );
+
+        let empty_without_children = built(ArchSpec {
+            domains: vec![domain("empty", None, &[])],
+            ..ArchSpec::default()
+        });
+        assert!(
+            empty_without_children
+                .validate()
+                .iter()
+                .any(|problem| problem.contains("缺少 include_globs/pinned_files"))
+        );
+    }
+
+    #[test]
+    fn warnings_report_deep_hierarchy_and_pure_container_allowances() {
+        let mut container = domain("root", None, &[]);
+        container.allowed_dependencies = vec![AllowedDepSpec::Name("leaf4".into())];
+        let mut spec = ArchSpec {
+            domains: vec![
+                container,
+                domain("leaf1", Some("root"), &["a/**"]),
+                domain("leaf2", Some("leaf1"), &["b/**"]),
+                domain("leaf3", Some("leaf2"), &["c/**"]),
+                domain("leaf4", Some("leaf3"), &["d/**"]),
+            ],
+            ..ArchSpec::default()
+        };
+        spec.normalize();
+        spec.rebuild_allow_rules();
+        let warnings = spec.warnings();
+        assert!(warnings.iter().any(|warning| warning.contains("层级深度")));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("纯分组容器") && warning.contains("不会自动"))
+        );
+        assert!(spec.validate().is_empty(), "{:?}", spec.validate());
+    }
+
+    #[test]
+    fn domain_of_uses_pin_then_deepest_locked_then_deepest_match_then_declaration_order() {
+        // 扁平声明顺序：先声明者胜。
+        let flat = built(ArchSpec {
+            domains: vec![
+                domain("first", None, &["src/**"]),
+                domain("second", None, &["src/**"]),
+            ],
+            ..ArchSpec::default()
+        });
+        assert_eq!(
+            flat.domain_of("src/a.rs").map(|d| d.id.as_str()),
+            Some("first")
+        );
+
+        // 同分支：更深的 matches 命中胜过先声明的父域。
+        let deeper = built(ArchSpec {
+            domains: vec![
+                domain("parent", None, &["src/**"]),
+                domain("child", Some("parent"), &["src/child/**"]),
+            ],
+            ..ArchSpec::default()
+        });
+        assert_eq!(
+            deeper.domain_of("src/child/a.rs").map(|d| d.id.as_str()),
+            Some("child")
+        );
+
+        // 最深 locked 命中优先于更深但非 locked 的 matches。
+        let mut locked_parent = domain("locked_parent", None, &["src/**"]);
+        locked_parent.locked = true;
+        let locked_vs_match = built(ArchSpec {
+            domains: vec![
+                locked_parent,
+                domain("unlocked_child", Some("locked_parent"), &["src/child/**"]),
+            ],
+            ..ArchSpec::default()
+        });
+        assert_eq!(
+            locked_vs_match
+                .domain_of("src/child/a.rs")
+                .map(|d| d.id.as_str()),
+            Some("locked_parent")
+        );
+
+        // 多个 locked 命中时取最深；精确 pin 全局优先于任意 locked 父域。
+        let mut locked_root = domain("root", None, &["src/**"]);
+        locked_root.locked = true;
+        let mut locked_child = domain("child", Some("root"), &["src/child/**"]);
+        locked_child.locked = true;
+        let mut pin = domain("pin", None, &[]);
+        pin.pinned_files = vec!["src/child/special.rs".into()];
+        let deepest_locked = built(ArchSpec {
+            domains: vec![locked_root, locked_child, pin],
+            ..ArchSpec::default()
+        });
+        assert_eq!(
+            deepest_locked
+                .domain_of("src/child/a.rs")
+                .map(|d| d.id.as_str()),
+            Some("child")
+        );
+        assert_eq!(
+            deepest_locked
+                .domain_of("src/child/special.rs")
+                .map(|d| d.id.as_str()),
+            Some("pin")
+        );
+    }
+
+    #[test]
+    fn rules_expand_target_subtree_but_never_inherit_source_allowances() {
+        let mut parent = domain("parent", None, &["parent/**"]);
+        parent.allowed_dependencies = vec![AllowedDepSpec::Name("target".into())];
+        let child = domain("child", Some("parent"), &["parent/child/**"]);
+        let target = domain("target", None, &[]);
+        let mut target_leaf = domain("target_leaf", Some("target"), &["target/leaf/**"]);
+        target_leaf.exported_api_globs = vec!["target/api/**".into()];
+        let target_leaf_for_api = target_leaf.clone();
+        let spec = built(ArchSpec {
+            domains: vec![parent, child, target, target_leaf],
+            ..ArchSpec::default()
+        });
+
+        assert!(spec.allows_dependency("parent", "target_leaf", Relation::Imports));
+        assert!(!spec.allows_dependency("child", "target_leaf", Relation::Imports));
+        assert!(spec.allows_file_dependency(
+            "parent",
+            "target_leaf",
+            "target/leaf/internal.rs",
+            Relation::Imports
+        ));
+
+        let mut api_source = domain("api_source", None, &["api/**"]);
+        api_source.allowed_dependencies = vec![
+            AllowedDepSpec::Name("target::api".into()),
+            AllowedDepSpec::Name("independent::api".into()),
+        ];
+        let mut independent_target = domain("independent", None, &[]);
+        independent_target.exported_api_globs = vec!["indep/api/**".into()];
+        let independent_leaf = domain("indep_leaf", Some("independent"), &["indep/leaf/**"]);
+        let api_spec = built(ArchSpec {
+            domains: vec![
+                api_source,
+                domain("target", None, &[]),
+                target_leaf_for_api,
+                independent_target,
+                independent_leaf,
+            ],
+            ..ArchSpec::default()
+        });
+        assert!(api_spec.allows_file_dependency(
+            "api_source",
+            "target_leaf",
+            "target/api/x.rs",
+            Relation::Imports
+        ));
+        assert!(!api_spec.allows_file_dependency(
+            "api_source",
+            "target_leaf",
+            "target/leaf/internal.rs",
+            Relation::Imports
+        ));
+        assert!(api_spec.allows_file_dependency(
+            "api_source",
+            "indep_leaf",
+            "indep/api/public.rs",
+            Relation::Imports
+        ));
+        assert!(!api_spec.allows_file_dependency(
+            "api_source",
+            "indep_leaf",
+            "indep/leaf/internal/private.rs",
+            Relation::Imports
+        ));
+    }
+
+    #[test]
+    fn reflexion_expands_forbid_tree_and_absent_target_subtree() {
+        let mut rust = domain("rust", Some("parsers"), &["crates/rust/**"]);
+        rust.allowed_dependencies = vec![AllowedDepSpec::Name("core".into())];
+        let spec = built(ArchSpec {
+            domains: vec![
+                domain("core", None, &[]),
+                domain("model", Some("core"), &["crates/model/**"]),
+                domain("parsers", None, &[]),
+                rust,
+                domain("js", Some("parsers"), &["crates/js/**"]),
+            ],
+            forbid: vec![ArchRule {
+                from: "parsers".into(),
+                to: "parsers".into(),
+                relations: Vec::new(),
+                reason: Some("解析器平权".into()),
+            }],
+            ..ArchSpec::default()
+        });
+        let make_edge = |src: &str, dst: &str| Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: format!("file:{src}"),
+            dst: format!("file:{dst}"),
+            relation: Relation::Imports,
+            confidence: Confidence::Extracted,
+            file: Some(src.to_string()),
+            line: 1,
+        };
+        let mut graph = Graph::new();
+        for path in [
+            "crates/rust/src/lib.rs",
+            "crates/model/src/lib.rs",
+            "crates/js/src/index.ts",
+        ] {
+            graph.add_node(Node::file(path));
+        }
+        graph.add_edge(make_edge(
+            "crates/rust/src/lib.rs",
+            "crates/model/src/lib.rs",
+        ));
+        graph.add_edge(make_edge(
+            "crates/rust/src/lib.rs",
+            "crates/js/src/index.ts",
+        ));
+        let view = reflexion_view(&graph, &spec, &ReflexionOptions::default());
+        let edge = |src: &str, dst: &str| {
+            view.edges
+                .iter()
+                .find(|edge| edge.src == src && edge.dst == dst)
+                .expect("reflexion edge")
+        };
+        assert_eq!(edge("rust", "model").state, ReflexionState::Convergent);
+        assert!(
+            !view
+                .absent_rules
+                .iter()
+                .any(|rule| rule.from == "rust" && rule.to == "core"),
+            "rust → core 由 rust → model 真实边落地，不得误报 Absent"
+        );
+        let forbidden = edge("rust", "js");
+        assert_eq!(forbidden.state, ReflexionState::Divergent);
+        assert_eq!(forbidden.reason.as_deref(), Some("解析器平权"));
+    }
 }

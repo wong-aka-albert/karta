@@ -15,8 +15,13 @@ sarf_beta = 1.0
 ppr_alpha = 0.25
 leiden_gamma = 0.05
 
+[domains.core]
+label = "核心图引擎"
+kind = "closed"
+
 [domains.model]
 label = "领域模型与纯数据契约"
+parent = "core"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-model/**"]
@@ -24,6 +29,7 @@ exclude_globs = ["**/tests/**"]
 
 [domains.index]
 label = "索引、提取协议与持久化"
+parent = "core"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-index/**"]
@@ -32,6 +38,7 @@ allowed_dependencies = ["model"]
 
 [domains.analysis]
 label = "查询、审计与业务流程分析"
+parent = "core"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-analysis/**"]
@@ -40,6 +47,7 @@ allowed_dependencies = ["model", "index"]
 
 [domains.view]
 label = "只读视图投影与导出"
+parent = "core"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-view/**"]
@@ -60,8 +68,13 @@ locked = true
 include_globs = ["crates/karta-artifacts/**"]
 allowed_dependencies = ["model", "index"]
 
+[domains.parsers]
+label = "语言解析器"
+kind = "closed"
+
 [domains.rust]
 label = "Rust 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-rust/**"]
@@ -69,6 +82,7 @@ allowed_dependencies = ["model", "index", "analysis", "treesitter"]
 
 [domains.js]
 label = "JS/TS 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-js/**"]
@@ -76,6 +90,7 @@ allowed_dependencies = ["model", "index", "analysis", "treesitter"]
 
 [domains.python]
 label = "Python 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-python/**"]
@@ -83,6 +98,7 @@ allowed_dependencies = ["model", "index", "analysis", "treesitter"]
 
 [domains.go]
 label = "Go 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-go/**"]
@@ -90,6 +106,7 @@ allowed_dependencies = ["model", "index", "analysis", "treesitter"]
 
 [domains.java]
 label = "Java 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-java/**"]
@@ -97,6 +114,7 @@ allowed_dependencies = ["model", "index", "analysis", "treesitter"]
 
 [domains.cpp]
 label = "C/C++ 解析器"
+parent = "parsers"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-cpp/**"]
@@ -107,28 +125,28 @@ label = "MCP server"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-mcp/**"]
-allowed_dependencies = ["model", "index", "analysis", "view"]
+allowed_dependencies = ["core"]
 
 [domains.viz_server]
 label = "只读 HTTP Bridge"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-viz-server/**"]
-allowed_dependencies = ["model", "index", "analysis", "view"]
+allowed_dependencies = ["core"]
 
 [domains.viz_web]
 label = "WASM 绑定"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-viz-web/**"]
-allowed_dependencies = ["model", "index", "analysis", "view"]
+allowed_dependencies = ["core"]
 
 [domains.cli]
 label = "命令行入口"
 kind = "closed"
 locked = true
 include_globs = ["crates/karta-cli/**"]
-allowed_dependencies = ["model", "index", "analysis", "view", "artifacts", "rust", "js", "python", "go", "java", "cpp", "mcp", "viz_server"]
+allowed_dependencies = ["core", "parsers", "artifacts", "mcp", "viz_server"]
 
 # ---- React 工作台：按案例 09 / T6 拆为四个底座域、七个视图域与装配壳 ----
 # 单向底座链：web_api → web_state → web_layout；web_shell 可消费以上三层；
@@ -139,6 +157,7 @@ allowed_dependencies = ["model", "index", "analysis", "view", "artifacts", "rust
 
 [domains.web_api]
 label = "工作台·API 契约与客户端"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/api/**"]
@@ -147,6 +166,7 @@ allowed_dependencies = ["viz_server"]
 
 [domains.web_workers]
 label = "工作台·Worker 运行时"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/workers/**"]
@@ -154,6 +174,7 @@ allowed_dependencies = ["web_api"]
 
 [domains.web_state]
 label = "工作台·状态、共享纯逻辑与交互 Hook"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = [
@@ -165,6 +186,7 @@ include_globs = [
 
 [domains.web_layout]
 label = "工作台·图布局引擎"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/layout/**"]
@@ -172,6 +194,7 @@ allowed_dependencies = ["web_state", "web_workers"]
 
 [domains.web_shell]
 label = "工作台·组件外壳与基础控件"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/components/**"]
@@ -179,6 +202,7 @@ allowed_dependencies = ["web_state"]
 
 [domains.web_arch]
 label = "工作台·分层架构"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/arch/**"]
@@ -186,6 +210,7 @@ allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_dsm]
 label = "工作台·DSM"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/dsm/**"]
@@ -193,6 +218,7 @@ allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_contracts]
 label = "工作台·接口契约与异步事件"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/contracts/**"]
@@ -200,6 +226,7 @@ allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_data_model]
 label = "工作台·数据模型"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/data-model/**"]
@@ -207,6 +234,7 @@ allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_explore]
 label = "工作台·蝴蝶流与路径追踪"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/explore/**"]
@@ -214,6 +242,7 @@ allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_domains]
 label = "工作台·业务领域与治理"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/domains/**"]
@@ -222,6 +251,7 @@ allowed_dependencies = ["web_api", "web_state", "web_layout", "web_shell"]
 
 [domains.web_flow]
 label = "工作台·业务流程与状态"
+parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/flow/**"]
@@ -260,6 +290,8 @@ locked = true
 include_globs = ["Cargo.toml", "scripts/**", "web/scripts/**", "web/*.ts"]
 
 # ---- 明确禁止的方向（优先于 allowed_dependencies） ----
+# 规则源/目标支持 DomainTree 子树展开；解析器互禁、解析器→制品/视图、viz_web/treesitter→解析器
+# 各收敛为一条容器级规则（旧 48 条解析器相关重复规则 → 5 条）。
 
 [[forbid]]
 from = "model"
@@ -293,32 +325,7 @@ reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现宿
 
 [[forbid]]
 from = "viz_web"
-to = "rust"
-reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
-
-[[forbid]]
-from = "viz_web"
-to = "js"
-reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
-
-[[forbid]]
-from = "viz_web"
-to = "python"
-reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
-
-[[forbid]]
-from = "viz_web"
-to = "go"
-reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
-
-[[forbid]]
-from = "viz_web"
-to = "java"
-reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
-
-[[forbid]]
-from = "viz_web"
-to = "cpp"
+to = "parsers"
 reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现语言解析器"
 
 [[forbid]]
@@ -348,32 +355,7 @@ reason = "karta-viz-web 只能依赖 karta-view:WASM 包体里不允许出现构
 
 [[forbid]]
 from = "treesitter"
-to = "rust"
-reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
-
-[[forbid]]
-from = "treesitter"
-to = "js"
-reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
-
-[[forbid]]
-from = "treesitter"
-to = "python"
-reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
-
-[[forbid]]
-from = "treesitter"
-to = "go"
-reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
-
-[[forbid]]
-from = "treesitter"
-to = "java"
-reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
-
-[[forbid]]
-from = "treesitter"
-to = "cpp"
+to = "parsers"
 reason = "薄工具层不得知道任何语言、制品或宿主:它只依赖 karta-model 与 tree-sitter 本体"
 
 [[forbid]]
@@ -422,181 +404,16 @@ to = "cli"
 reason = "制品提取层不得反向依赖宿主"
 
 [[forbid]]
-from = "rust"
-to = "js"
-reason = "Rust 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
+from = "parsers"
+to = "parsers"
+reason = "语言解析器平权，彼此不得相互依赖"
 
 [[forbid]]
-from = "rust"
-to = "python"
-reason = "Rust 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "rust"
-to = "go"
-reason = "Rust 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "rust"
-to = "java"
-reason = "Rust 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "rust"
-to = "cpp"
-reason = "Rust 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "rust"
+from = "parsers"
 to = "artifacts"
 reason = "语言解析器不得依赖制品提取层"
 
 [[forbid]]
-from = "js"
-to = "rust"
-reason = "JS/TS 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "js"
-to = "python"
-reason = "JS/TS 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "js"
-to = "go"
-reason = "JS/TS 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "js"
-to = "java"
-reason = "JS/TS 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "js"
-to = "cpp"
-reason = "JS/TS 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "js"
-to = "artifacts"
-reason = "语言解析器不得依赖制品提取层"
-
-[[forbid]]
-from = "python"
-to = "rust"
-reason = "Python 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "python"
-to = "js"
-reason = "Python 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "python"
-to = "go"
-reason = "Python 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "python"
-to = "java"
-reason = "Python 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "python"
-to = "cpp"
-reason = "Python 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "python"
-to = "artifacts"
-reason = "语言解析器不得依赖制品提取层"
-
-[[forbid]]
-from = "go"
-to = "rust"
-reason = "Go 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "go"
-to = "js"
-reason = "Go 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "go"
-to = "python"
-reason = "Go 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "go"
-to = "java"
-reason = "Go 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "go"
-to = "cpp"
-reason = "Go 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "go"
-to = "artifacts"
-reason = "语言解析器不得依赖制品提取层"
-
-[[forbid]]
-from = "java"
-to = "rust"
-reason = "Java 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "java"
-to = "js"
-reason = "Java 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "java"
-to = "python"
-reason = "Java 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "java"
-to = "go"
-reason = "Java 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "java"
-to = "cpp"
-reason = "Java 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "java"
-to = "artifacts"
-reason = "语言解析器不得依赖制品提取层"
-
-[[forbid]]
-from = "cpp"
-to = "rust"
-reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "cpp"
-to = "js"
-reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "cpp"
-to = "python"
-reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "cpp"
-to = "go"
-reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "cpp"
-to = "java"
-reason = "C/C++ 解析器与其它语言 crate 平权:彼此不得相互依赖,共享纪律只在 karta-model/karta-index/karta-analysis/karta-view 分层底座"
-
-[[forbid]]
-from = "cpp"
-to = "artifacts"
-reason = "语言解析器不得依赖制品提取层"
+from = "parsers"
+to = "view"
+reason = "语言解析器只依赖 model/index/analysis/treesitter，不得依赖视图层 karta-view"

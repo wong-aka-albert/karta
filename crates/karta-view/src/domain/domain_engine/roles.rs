@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use karta_model::graph::{Edge, EdgeScope, Graph, NodeKind, Relation};
 
 use super::types::{AffinityData, CandidateAssignment, DomainBoundaryRole, DomainEvidence};
-use crate::domain::shared::arch_spec::{ArchSpec, is_private_path, is_public_facade};
+use crate::domain::shared::arch_spec::{
+    ApiSurfaceCheck, ArchSpec, DomainTree, is_private_path, is_public_facade,
+};
 
 /// 角色计算的内部结果。
 #[derive(Debug, Clone, Default)]
@@ -78,6 +80,7 @@ pub(crate) fn classify_roles(
         }
     }
 
+    let domain_tree = spec.map(|spec| DomainTree::build(&spec.domains));
     let mut result = Vec::with_capacity(data.len());
     for file in 0..data.len() {
         let domain = assignments[file].domain;
@@ -101,13 +104,23 @@ pub(crate) fn classify_roles(
             ) && edge.scope == EdgeScope::Production
         });
         let entrypoint = entry_line.is_some() && !has_external_code_incoming;
-        let configured = spec.and_then(|spec| domain.and_then(|domain| spec.domains.get(domain)));
-        let configured_export =
-            configured.is_some_and(|domain| domain.is_exported_api(&data.files[file]));
-        // 一旦配置了 `exported_api_globs`，它就是唯一对外门面边界：未命中的
-        // Go/Java/`mod.rs` 默认公开路径不再自动视为 ExportedApi（P1-4）。
+        let facade = match (spec, domain, domain_tree.as_ref()) {
+            (Some(spec), Some(domain_index), Some(tree)) => {
+                let domain_id = spec
+                    .domains
+                    .get(domain_index)
+                    .map(|domain| domain.id.as_str())
+                    .unwrap_or_default();
+                let root = tree.root_of(domain_id);
+                tree.api_surface_result(domain_id, root, &data.files[file])
+            }
+            _ => ApiSurfaceCheck::Unconfigured,
+        };
+        let configured_export = facade == ApiSurfaceCheck::Matched;
+        // 一旦叶子域或其 parent 链上配置了 `exported_api_globs`，它就是唯一对外门面边界：
+        // 未命中的 Go/Java/`mod.rs` 默认公开路径不再自动视为 ExportedApi（P1-4）。
         let explicit_facade_boundary =
-            configured.is_some_and(|domain| !domain.exported_api_globs.is_empty());
+            matches!(facade, ApiSurfaceCheck::Matched | ApiSurfaceCheck::Rejected);
         let exported = configured_export
             || (!explicit_facade_boundary
                 && production_cross_incoming > 0

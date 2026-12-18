@@ -95,6 +95,49 @@ describe("archSpec v2 离线解析", () => {
     expect(roundTrip).toEqual(spec);
   });
 
+  it("解析、校验并序列化可选 parent 层级", () => {
+    const grouped = `version = 2
+mode = "allowlist"
+
+[domains.core]
+label = "核心"
+kind = "closed"
+
+[domains.model]
+label = "模型"
+parent = "core"
+kind = "closed"
+include_globs = ["model/**"]
+
+[domains.view]
+label = "视图"
+parent = "core"
+kind = "closed"
+include_globs = ["view/**"]
+allowed_dependencies = ["model"]
+`;
+    const spec = parseArchSpec(grouped);
+    expect(spec.domains.map((domain) => [domain.id, domain.parent])).toEqual([
+      ["core", undefined],
+      ["model", "core"],
+      ["view", "core"],
+    ]);
+    const roundTrip = parseArchSpec(stringifyArchSpec(spec));
+    expect(roundTrip).toEqual(spec);
+    expect(stringifyArchSpec(spec)).toContain('parent = "core"');
+    expect(() => parseArchSpec(`version = 2\n[domains.a]\nparent = "ghost"\ninclude_globs = ["a/**"]`))
+      .toThrow(/parent 指向未知域 ghost/);
+    expect(() => parseArchSpec(`version = 2\n[domains.a]\nparent = "a"\ninclude_globs = ["a/**"]`))
+      .toThrow(/parent 不能指向自身/);
+    expect(() => parseArchSpec(`version = 2
+[domains.a]
+parent = "b"
+include_globs = ["a/**"]
+[domains.b]
+parent = "a"
+include_globs = ["b/**"]`)).toThrow(/parent 链存在环/);
+  });
+
   it("明确拒绝 v1、未知表、坏 mode 和未闭合数组", () => {
     expect(() => parseArchSpec('version = 1\n[[modules]]\nid = "core"')).toThrow(/v1 \[\[modules\]\]/);
     expect(() => parseArchSpec('version = 1')).toThrow(/仅支持 version = 2/);

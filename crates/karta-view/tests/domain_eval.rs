@@ -776,11 +776,11 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
     assert_eq!(spec.version, 2);
     assert_eq!(
         spec.domains.len(),
-        30,
-        "根配置应为 18 个仓级领域 + 12 个前端分域领域"
+        32,
+        "根配置应为 18 个仓级领域 + core/parsers 两个纯容器 + 12 个前端分域领域"
     );
 
-    // 声明域参照的配置合约：ID 唯一、每个域都有归属规则、关键真实路径能落到声明域。
+    // 声明域参照的配置合约：ID 唯一、叶域都有归属规则、纯容器必须有子域、关键真实路径能落到声明域。
     // **真实本仓图**的声明域对照由 `karta-cli/tests/artifacts_self_bootstrap.rs`
     // 在进程内重建图后严格校验。
     let ids = spec
@@ -791,12 +791,40 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
     assert_eq!(ids.len(), spec.domains.len(), "领域 ID 必须唯一: {ids:?}");
     for domain in &spec.domains {
         assert!(!domain.id.trim().is_empty());
+        let has_own_globs = !domain.include_globs.is_empty() || !domain.pinned_files.is_empty();
+        let has_children = spec
+            .domains
+            .iter()
+            .any(|child| child.parent.as_deref() == Some(domain.id.as_str()));
         assert!(
-            !domain.include_globs.is_empty() || !domain.pinned_files.is_empty(),
-            "领域 {} 没有任何归属规则",
+            has_own_globs || has_children,
+            "领域 {} 既没有归属规则也没有子域",
             domain.id
         );
     }
+    assert_eq!(
+        spec.domains
+            .iter()
+            .filter(|domain| domain.parent.as_deref() == Some("core"))
+            .map(|domain| domain.id.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["model", "index", "analysis", "view"])
+    );
+    assert_eq!(
+        spec.domains
+            .iter()
+            .filter(|domain| domain.parent.as_deref() == Some("parsers"))
+            .map(|domain| domain.id.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["rust", "js", "python", "go", "java", "cpp"])
+    );
+    assert!(
+        spec.domains
+            .iter()
+            .filter(|domain| domain.id.starts_with("web_"))
+            .all(|domain| domain.parent.as_deref() == Some("web")),
+        "全部 web_* 子域应挂到 web 父容器"
+    );
     for (file, domain) in [
         ("crates/karta-model/src/graph.rs", "model"),
         ("crates/karta-index/src/link.rs", "index"),

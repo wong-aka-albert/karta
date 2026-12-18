@@ -120,6 +120,9 @@ describe("关系端点展示", () => {
     expect(nodeKindLabel("function")).toBe("函数");
     expect(nodeKindLabel("api_endpoint")).toBe("接口端点");
     expect(nodeKindLabel("event_channel")).toBe("事件通道");
+    expect(nodeKindLabel("domain")).toBe("业务域");
+    expect(nodeKindLabel("ribbon")).toBe("对齐流带");
+    expect(nodeKindLabel("package")).toBe("物理 Package");
     expect(nodeKindLabel("quux")).toBe("quux");
   });
 

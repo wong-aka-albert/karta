@@ -77,6 +77,7 @@ import {
   confidenceHint,
   confidencePercent,
   confidenceTone,
+  displayableDomains,
   domainKindHint,
   entropyHint,
   focusedDomain,
@@ -672,6 +673,11 @@ export function DomainGovernanceView({
 }: Props) {
   const query = useData(() => client.domains(filters), [client, filters, refreshToken]);
   const view = query.data;
+  // 展示层跳过无直接文件的纯分组容器（core/parsers）；原始投影仍上报给审计与 Alluvial 父链使用。
+  const displayedDomains = useMemo(
+    () => (view ? displayableDomains(view.domains) : []),
+    [view],
+  );
   // 四态叠加 / 共享 Dock 是构图投影，统一由 LeftSidebar 改同一个 ViewRecipe。
   const showRules = recipe.domainShowRules;
   const showDock = recipe.domainShowDock;
@@ -690,15 +696,15 @@ export function DomainGovernanceView({
   }, [onViewData, view]);
 
   useEffect(() => {
-    onBusinessEmpty(view !== null && view.domains.length === 0);
-  }, [onBusinessEmpty, view]);
+    onBusinessEmpty(view !== null && displayedDomains.length === 0);
+  }, [displayedDomains.length, onBusinessEmpty, view]);
 
-  const focused = view ? focusedDomain(recipe, view.domains) : null;
+  const focused = view ? focusedDomain(recipe, displayedDomains) : null;
   const expandedOverviewDomain = useMemo(
     () => (!focused && view && expandedOverviewDomainId
-      ? view.domains.find((domain) => domain.id === expandedOverviewDomainId && domain.files.length > 0) ?? null
+      ? displayedDomains.find((domain) => domain.id === expandedOverviewDomainId && domain.files.length > 0) ?? null
       : null),
-    [expandedOverviewDomainId, focused, view],
+    [displayedDomains, expandedOverviewDomainId, focused, view],
   );
   const expandedFiles = useMemo(() => {
     if (!focused) return [];
@@ -742,10 +748,10 @@ export function DomainGovernanceView({
     () => (view && showDock ? view.dock.filter((group) => group.files.length > 0) : []),
     [showDock, view],
   );
-  /** §1.6 域间依赖查环：只对 core 给出的可见业务域与域间边做 SCC，缺端点边不猜。 */
+  /** §1.6 域间依赖查环：只对可见业务域与域间边做 SCC，缺端点边不猜。 */
   const cycleAnalysis = useMemo(
-    () => (view ? analyzeDomainCycles(view.domains, view.edges) : null),
-    [view],
+    () => (view ? analyzeDomainCycles(displayedDomains, view.edges) : null),
+    [displayedDomains, view],
   );
   const domainLabels = useMemo(
     () => new Map((view?.domains ?? []).map((domain) => [domain.id, domain.label] as const)),
@@ -799,15 +805,15 @@ export function DomainGovernanceView({
       : undefined
   ), [expandedOverviewDomain, expandedOverviewFrame]);
   const overviewGraph = useMemo(() => (
-    view && !focused && view.domains.length > 0
+    view && !focused && displayedDomains.length > 0
       ? domainsOverviewGraph({
-        domains: view.domains,
+        domains: displayedDomains,
         dock,
         edges: view.edges,
         ...(expandedOverviewSize ? { expandedDomain: expandedOverviewSize } : {}),
       })
       : null
-  ), [dock, expandedOverviewSize, focused, view]);
+  ), [displayedDomains, dock, expandedOverviewSize, focused, view]);
   const overviewLayout = useElkLayout(overviewGraph, overviewLayoutOptions);
   const layout = focused ? partitionLayout : overviewLayout;
 
@@ -967,7 +973,7 @@ export function DomainGovernanceView({
       && overviewExpandedFrameId !== null
       && expandedOverviewFrame !== undefined
       && overviewLayout.positions[overviewExpandedFrameId] !== undefined;
-    for (const domain of view.domains) {
+    for (const domain of displayedDomains) {
       const position = overviewLayout.positions[domainNodeId(domain.id)];
       if (!position) continue;
       if (overviewExpandedReady && expandedOverviewDomain && domain.id === expandedOverviewDomain.id) {
@@ -1059,7 +1065,7 @@ export function DomainGovernanceView({
       });
     }
     return result;
-  }, [cycleAnalysis, direction, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view]);
+  }, [cycleAnalysis, direction, displayedDomains, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view]);
 
   const edges = useMemo<FlowEdge[]>(() => {
     if (!view) return [];
@@ -1290,7 +1296,7 @@ export function DomainGovernanceView({
   );
 
   const metrics = view ? metricRows(view.metrics) : [];
-  const dropped = view && !focused ? droppedOverviewEdges({ domains: view.domains, dock, edges: view.edges }) : 0;
+  const dropped = view && !focused ? droppedOverviewEdges({ domains: displayedDomains, dock, edges: view.edges }) : 0;
 
   let stage: ReactNode;
   if (query.error) {
@@ -1306,7 +1312,7 @@ export function DomainGovernanceView({
     stage = <div className="view-message"><span className="spinner" />正在投影文件级业务域…</div>;
   } else if (!view) {
     stage = <div className="view-message"><span className="spinner" />正在读取 karta.arch.toml…</div>;
-  } else if (view.domains.length === 0) {
+  } else if (displayedDomains.length === 0) {
     stage = (
       <div className="view-message domain-governance-empty">
         <strong>当前规则下没有可展示的业务域</strong>
@@ -1338,10 +1344,10 @@ export function DomainGovernanceView({
       title={focused ? `${focused.label} · 归属质量` : "业务域归属质量"}
       summary={focused
         ? `${focused.file_count} 文件 · ${formatCompactCount(focused.loc)} 行`
-        : `${view.domains.length} 域 · ${view.domains.reduce((sum, domain) => sum + domain.file_count, 0)} 文件`}
+        : `${displayedDomains.length} 域 · ${displayedDomains.reduce((sum, domain) => sum + domain.file_count, 0)} 文件`}
       metrics={[
-        { label: "业务域数量", value: view.domains.length, hint: "当前规则下可展示的域" },
-        { label: "文件归属总数", value: view.domains.reduce((sum, domain) => sum + domain.file_count, 0), hint: "按域容器内文件数汇总" },
+        { label: "业务域数量", value: displayedDomains.length, hint: "当前规则下可展示的域" },
+        { label: "文件归属总数", value: displayedDomains.reduce((sum, domain) => sum + domain.file_count, 0), hint: "按域容器内文件数汇总" },
         ...metrics.map((row) => ({ label: row.label, value: row.value, hint: row.hint })),
         {
           label: "域间循环（查环）",

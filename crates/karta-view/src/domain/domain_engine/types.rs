@@ -200,6 +200,9 @@ pub struct DomainGovernanceDomain {
     pub label: String,
     /// closed/open。
     pub kind: crate::domain::shared::arch_spec::ArchDomainKind,
+    /// 可选父域 ID；缺省为顶层域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// 文件数。
     pub file_count: usize,
     /// LOC 汇总。

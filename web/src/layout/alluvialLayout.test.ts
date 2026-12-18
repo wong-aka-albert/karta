@@ -146,6 +146,30 @@ describe("Alluvial 布局", () => {
     }, { width: 640, height: 400 });
     expect(layout.misplacedRatio).toBeCloseTo(0.3, 6);
     expect(layout.ribbons.filter((item) => item.is_misplaced).map((item) => item.leftId)).toEqual(["crates/b"]);
+    // 旧输入缺省 misplaced_file_count 时回退为整条错放流带的文件数。
+    expect(layout.ribbons.find((item) => item.is_misplaced)?.misplaced_file_count).toBe(3);
+
+    const exact = layoutAlluvial({
+      ...VIEW,
+      ribbons: [
+        ribbon("crates/a", "order", 4),
+        ribbon("crates/b", "order", 3, { is_misplaced: true, misplaced_file_count: 1 }),
+        ribbon("crates/b", "shared_kernel", 3),
+      ],
+    }, { width: 640, height: 400 });
+    expect(exact.misplacedRatio).toBeCloseTo(0.1, 6);
+    expect(exact.ribbons.find((item) => item.is_misplaced)?.misplaced_file_count).toBe(1);
+
+    // LOC 口径拿不到逐文件 LOC：按流带内错放文件比例（1/3）折算错放权重。
+    const byLoc = layoutAlluvial({
+      ...VIEW,
+      ribbons: [
+        ribbon("crates/a", "order", 4, { loc: 40 }),
+        ribbon("crates/b", "order", 3, { loc: 30, is_misplaced: true, misplaced_file_count: 1 }),
+        ribbon("crates/b", "shared_kernel", 3, { loc: 30 }),
+      ],
+    }, { width: 640, height: 400, weight: "loc" });
+    expect(byLoc.misplacedRatio).toBeCloseTo(0.1, 6);
   });
 
   it("loc 口径下高度按 LOC 分配，权重为 0 的节点不占高度但仍返回", () => {

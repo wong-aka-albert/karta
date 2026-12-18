@@ -13,7 +13,8 @@ use karta_index::{
 };
 use karta_model::{Graph, KartaError, Language};
 use karta_view::{
-    ArchSpec, BusinessFlowView, FlowSnapshotBundle, find_arch_spec, parse_arch_spec, sha256_hex,
+    ArchSpec, BusinessFlowView, FlowSnapshotBundle, IncrementalDomainCache, find_arch_spec,
+    parse_arch_spec, sha256_hex,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -887,6 +888,9 @@ pub struct Bridge {
     pub(crate) arch_write: Mutex<()>,
     /// 与磁盘原文 SHA-256 绑定的配置缓存；读取侧发现外部改动会立即重建。
     pub(crate) arch_spec: RwLock<Option<CachedArchSpec>>,
+    /// 领域引擎增量缓存：与 WASM `VizEngine` 共用同一实现。`/api/view/domains` 与
+    /// `/api/view/alignment` 首次建立中间事实，后续同口径不同 `scope` 下钻直接复用投影。
+    pub(crate) domain_cache: Mutex<Option<IncrementalDomainCache>>,
     /// 可选的 CFG 降级器注册表；宿主不注入时为 `None`，业务流走纯摘要降级。
     pub(crate) cfg_extractors: Option<Arc<CfgExtractorRegistry>>,
     /// 按 `(源码内容戳, fn_id)` 复用的有界 CFG 片段缓存;内容戳键保证跨代安全。
@@ -1108,6 +1112,7 @@ impl Bridge {
             allow_write: false,
             arch_write: Mutex::new(()),
             arch_spec: RwLock::new(arch_spec),
+            domain_cache: Mutex::new(None),
             cfg_extractors: None,
             cfg_cache: LazyCfgCache::default(),
             source_reader,
@@ -1144,6 +1149,15 @@ impl Bridge {
     /// 当前发布代号。
     pub fn generation(&self) -> u64 {
         self.snapshot().generation
+    }
+
+    /// 只测试用：最近一次领域缓存命中路径（`Full` = 重建，`Incremental` = 复用/局部更新）。
+    #[cfg(test)]
+    pub(crate) fn domain_cache_mode(&self) -> Option<karta_view::RecomputeMode> {
+        self.domain_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|cache| cache.mode()))
     }
 
     /// 当前发布代(单次读锁克隆;调用方应只读这一份)。

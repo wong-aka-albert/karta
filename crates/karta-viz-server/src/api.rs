@@ -18,13 +18,13 @@ use karta_view::{
     ClusterOptions, ContractHealth, ContractOptions, ContractProtocol, ContributingOptions,
     DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES,
     DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode,
-    DomainAssignment, DomainEngineOptions, DomainOptions, DsmGranularity, DsmOptions,
-    DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat, ExportRequest,
-    ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode, ReflexionOptions,
-    TreemapMode, TreemapOptions, apply_arch_patch_atomic, arch_init_draft,
-    architecture_view_with_spec, audit_overlay, business_flow_view, business_flow_view_from_icfg,
-    butterfly_view, cluster_view, compute_domains_with_spec, contracts_view,
-    contributing_view_with_spec, data_model_view, domain_alignment_view,
+    DomainAssignment, DomainEngineOptions, DomainGovernanceView, DomainOptions, DsmGranularity,
+    DsmOptions, DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat,
+    ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode,
+    IncrementalDomainCache, ReflexionOptions, TreemapMode, TreemapOptions, apply_arch_patch_atomic,
+    arch_init_draft, architecture_view_with_spec, audit_overlay, business_flow_view,
+    business_flow_view_from_icfg, butterfly_view, cluster_view, contracts_view,
+    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
     domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
     impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
     reflexion_view, sha256_hex, treemap_view_with_spec,
@@ -591,22 +591,18 @@ impl Bridge {
                 Ok(ApiResponse::json(200, view))
             }
             ("GET", "/api/view/domains") => {
-                let spec = self.current_spec()?;
-                let output = compute_domains_with_spec(
-                    &snapshot.graph,
-                    spec.as_ref(),
-                    &domain_options(&query)?,
-                );
-                Ok(ApiResponse::json(200, output.view))
+                let options = domain_options(&query)?;
+                let view = self.cached_domain_view(snapshot, &options)?;
+                Ok(ApiResponse::json(200, view))
             }
             ("GET", "/api/view/alignment") => {
-                let spec = self.current_spec()?;
-                let output = compute_domains_with_spec(
-                    &snapshot.graph,
-                    spec.as_ref(),
-                    &domain_options(&query)?,
-                );
-                Ok(ApiResponse::json(200, domain_alignment_view(&output.view)))
+                let options = domain_options(&query)?;
+                let view = self.cached_domain_view(snapshot, &options)?;
+                let scope = non_empty(&query, "scope");
+                Ok(ApiResponse::json(
+                    200,
+                    domain_alignment_view_scoped(&view, scope.as_deref()),
+                ))
             }
             ("GET", "/api/arch/spec") => {
                 let path = self.root.join(ARCH_SPEC_FILE);
@@ -962,6 +958,27 @@ impl Bridge {
         let spec = parse_arch_spec(&text).map_err(|error| ApiError::new(400, error.to_string()))?;
         self.store_spec(&sha256, spec.clone())?;
         Ok(Some(spec))
+    }
+
+    /// 复用领域引擎增量缓存：同一图代、spec 与参数直接返回缓存投影；
+    /// 下钻只改变 `scope`，不再重复 2 秒级的三通道亲和 + PPR + 投影。
+    fn cached_domain_view(
+        &self,
+        snapshot: &VizSnapshot,
+        options: &DomainEngineOptions,
+    ) -> Result<DomainGovernanceView, ApiError> {
+        let spec = self.current_spec()?;
+        let mut guard = self
+            .domain_cache
+            .lock()
+            .map_err(|_| ApiError::new(500, "领域缓存锁已中毒"))?;
+        if let Some(cache) = guard.as_mut() {
+            return Ok(cache.sync(&snapshot.graph, spec.as_ref(), options).clone());
+        }
+        let cache = IncrementalDomainCache::new(&snapshot.graph, spec.as_ref(), options);
+        let view = cache.view().clone();
+        *guard = Some(cache);
+        Ok(view)
     }
 
     /// 命中缓存的前提是磁盘原文 SHA-256 完全一致，因此外部改动不会被旧配置掩盖。
@@ -2095,6 +2112,7 @@ include_globs = ["crates/b/**"]
         assert_eq!(hidden.status, 200);
         let hidden: Value = serde_json::from_slice(&hidden.body).unwrap();
         assert_eq!(alignment_file_count(&hidden), 1);
+        assert!(hidden["scope"].is_null(), "缺省 scope 应为全局顶层口径");
 
         let shown = bridge.handle("GET", "/api/view/alignment?hide_tests=false", "");
         assert_eq!(shown.status, 200);
@@ -2103,6 +2121,106 @@ include_globs = ["crates/b/**"]
             alignment_file_count(&shown),
             2,
             "左右两列与 Ribbon 必须同样纳入测试文件"
+        );
+    }
+
+    #[test]
+    fn alignment_view_honours_scope_and_groups_next_level() {
+        let (_directory, bridge) = domain_filter_fixture();
+        let global = bridge.handle("GET", "/api/view/alignment", "");
+        assert_eq!(global.status, 200);
+        let global: Value = serde_json::from_slice(&global.body).unwrap();
+        assert_eq!(global["left_nodes"][0]["id"], "package:crates/a");
+
+        let scoped = bridge.handle("GET", "/api/view/alignment?scope=crates/a", "");
+        assert_eq!(scoped.status, 200);
+        let scoped: Value = serde_json::from_slice(&scoped.body).unwrap();
+        assert_eq!(scoped["scope"], "crates/a");
+        assert_eq!(alignment_file_count(&scoped), 1);
+        assert_eq!(
+            scoped["left_nodes"].as_array().map(|nodes| nodes
+                .iter()
+                .map(|node| (
+                    node["id"].as_str().unwrap_or_default(),
+                    node["label"].as_str().unwrap_or_default(),
+                    node["kind"].as_str().unwrap_or_default(),
+                ))
+                .collect::<Vec<_>>()),
+            Some(vec![("dir:crates/a/src", "src", "directory")])
+        );
+        assert_eq!(scoped["ribbons"][0]["left_id"], "dir:crates/a/src");
+        assert_eq!(scoped["left_nodes"][0]["file_count"], 1);
+
+        let deeper = bridge.handle("GET", "/api/view/alignment?scope=crates%2Fa%2Fsrc", "");
+        assert_eq!(deeper.status, 200);
+        let deeper: Value = serde_json::from_slice(&deeper.body).unwrap();
+        assert_eq!(deeper["scope"], "crates/a/src");
+        assert_eq!(deeper["left_nodes"][0]["id"], "file:crates/a/src/main.rs");
+        assert_eq!(deeper["left_nodes"][0]["label"], "main.rs");
+        assert_eq!(deeper["left_nodes"][0]["kind"], "file");
+        assert_eq!(alignment_file_count(&deeper), 1);
+
+        let missing = bridge.handle("GET", "/api/view/alignment?scope=crates/absent", "");
+        assert_eq!(missing.status, 200);
+        let missing: Value = serde_json::from_slice(&missing.body).unwrap();
+        assert_eq!(missing["scope"], "crates/absent");
+        assert_eq!(alignment_file_count(&missing), 0);
+        assert_eq!(missing["ribbons"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn alignment_scopes_reuse_cached_domain_projection_and_spec_edit_invalidates() {
+        let (directory, bridge) = domain_filter_fixture();
+        let path = directory.path().join(ARCH_SPEC_FILE);
+        fs::write(
+            &path,
+            "version = 2\nmode = \"allowlist\"\n[domains.alpha]\ninclude_globs = [\"crates/a/**\"]\n",
+        )
+        .unwrap();
+
+        let global = bridge.handle("GET", "/api/view/alignment", "");
+        assert_eq!(global.status, 200);
+        assert_eq!(
+            bridge.domain_cache_mode(),
+            Some(karta_view::RecomputeMode::Full),
+            "首个对齐请求建立领域缓存"
+        );
+
+        // 下钻只改变 scope：必须复用同一份治理投影，不再重复领域发现全量计算。
+        let scoped = bridge.handle("GET", "/api/view/alignment?scope=crates%2Fa", "");
+        assert_eq!(scoped.status, 200);
+        let scoped: Value = serde_json::from_slice(&scoped.body).unwrap();
+        assert_eq!(alignment_file_count(&scoped), 1);
+        assert_eq!(
+            bridge.domain_cache_mode(),
+            Some(karta_view::RecomputeMode::Incremental),
+            "scope 下钻必须命中缓存"
+        );
+
+        // `/api/view/domains` 与 alignment 共享同一份缓存投影。
+        let domains = bridge.handle("GET", "/api/view/domains", "");
+        assert_eq!(domains.status, 200);
+        let domains: Value = serde_json::from_slice(&domains.body).unwrap();
+        assert_eq!(domains["domains"][0]["id"], "alpha");
+        assert_eq!(
+            bridge.domain_cache_mode(),
+            Some(karta_view::RecomputeMode::Incremental)
+        );
+
+        // 外部修改配置后不能继续用旧缓存：sync 重建并返回新域。
+        fs::write(
+            &path,
+            "version = 2\nmode = \"allowlist\"\n[domains.beta]\ninclude_globs = [\"crates/a/**\"]\n",
+        )
+        .unwrap();
+        let changed = bridge.handle("GET", "/api/view/domains", "");
+        assert_eq!(changed.status, 200);
+        let changed: Value = serde_json::from_slice(&changed.body).unwrap();
+        assert_eq!(changed["domains"][0]["id"], "beta");
+        assert_eq!(
+            bridge.domain_cache_mode(),
+            Some(karta_view::RecomputeMode::Full),
+            "配置结构变化必须失效重建"
         );
     }
 

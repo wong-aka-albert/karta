@@ -377,16 +377,17 @@ fn pin_changes(before: &ArchSpec, after: &ArchSpec) -> Vec<String> {
     changed.into_iter().collect()
 }
 
-/// 全量管线口径的锁定域：声明顺序中第一个 `pin` 或 `locked && matches` 命中的域。
+/// 与全量 `ArchSpec::domain_of` 同一优先级：全局 pin > 最深 locked > 最深 matches > 声明序。
+/// 仅当统一胜出域能形成吸收态（显式 pin 或 locked 命中）时返回它在 `spec.domains` 的下标；
+/// 否则返回 `None` 让调用方回退全量，绝不按声明顺序先到先得地锁到父域。
 fn locked_domain(spec: &ArchSpec, file: &str) -> Option<usize> {
+    let domain = spec.domain_of(file)?;
+    if !(domain.pins(file) || domain.locked) {
+        return None;
+    }
     spec.domains
         .iter()
-        .position(|domain| domain.pins(file))
-        .or_else(|| {
-            spec.domains
-                .iter()
-                .position(|domain| domain.locked && domain.matches(file))
-        })
+        .position(|candidate| candidate.id == domain.id)
 }
 
 /// 文件字典下标；字典是稳定排序的，兜底查找只为容忍历史字典顺序与路径分隔符差异。
@@ -647,6 +648,78 @@ mod tests {
             pairs.contains(&("billing", "shipping", 1)),
             "改派点入口边必须变成跨域边:{pairs:?}"
         );
+    }
+
+    #[test]
+    fn locked_child_declared_after_parent_stays_deepest_in_incremental_sync_and_reassign() {
+        // 父域声明在 locked 子域之前且两者匹配同一文件：撤销 pin 后统一口径应落到最深子域 shipping，
+        // 不能被旧的“声明顺序首个 locked 命中”锁到父域 platform。
+        let mut graph = Graph::new();
+        graph.add_node(file_node("alpha/a.rs"));
+        graph.add_node(symbol_node("alpha/a.rs"));
+        let options = DomainEngineOptions::default();
+        let parent = ArchDomain {
+            id: "platform".into(),
+            label: "Platform".into(),
+            kind: ArchDomainKind::Closed,
+            locked: true,
+            include_globs: vec!["alpha/**".into()],
+            ..ArchDomain::default()
+        };
+        let child = ArchDomain {
+            id: "shipping".into(),
+            label: "Shipping".into(),
+            kind: ArchDomainKind::Closed,
+            parent: Some("platform".into()),
+            locked: true,
+            include_globs: vec!["alpha/**".into()],
+            ..ArchDomain::default()
+        };
+        let billing = ArchDomain {
+            id: "billing".into(),
+            label: "Billing".into(),
+            kind: ArchDomainKind::Closed,
+            pinned_files: vec!["alpha/a.rs".into()],
+            ..ArchDomain::default()
+        };
+        let mut before = ArchSpec {
+            domains: vec![parent, child, billing],
+            ..ArchSpec::default()
+        };
+        before.normalize();
+        before.rebuild_allow_rules();
+        let mut after = before.clone();
+        for domain in &mut after.domains {
+            if domain.id == "billing" {
+                domain.pinned_files.clear();
+            }
+        }
+        after.normalize();
+        after.rebuild_allow_rules();
+
+        let full = compute_domains_with_spec(&graph, Some(&after), &options);
+        assert_eq!(domain_of(&full.view, "alpha/a.rs"), Some("shipping"));
+
+        let mut sync_cache = IncrementalDomainCache::new(&graph, Some(&before), &options);
+        assert_eq!(domain_of(sync_cache.view(), "alpha/a.rs"), Some("billing"));
+        let synced = sync_cache.sync(&graph, Some(&after), &options).clone();
+        assert_eq!(
+            sync_cache.mode(),
+            RecomputeMode::Incremental,
+            "撤销 pin 应命中 ACL 增量路径"
+        );
+        assert_eq!(domain_of(&synced, "alpha/a.rs"), Some("shipping"));
+        assert_same_projection(&synced, &full.view);
+
+        let mut reassign_cache = IncrementalDomainCache::new(&graph, Some(&before), &options);
+        let reassigned = reassign_cache.reassign(&graph, &after, &options).clone();
+        assert_eq!(
+            reassign_cache.mode(),
+            RecomputeMode::Incremental,
+            "同一结构键下的改派应命中 ACL 增量路径"
+        );
+        assert_eq!(domain_of(&reassigned, "alpha/a.rs"), Some("shipping"));
+        assert_same_projection(&reassigned, &full.view);
     }
 
     /// 逐格比较局部投影与全量重算：归属、分组聚合、指标、跨域边与审计队列。

@@ -704,14 +704,31 @@ allowed_dependencies = [{ target = "ghost", relations = ["teleport"] }]
             parse_arch_spec(include_str!("../../../../karta.arch.toml")).expect("本仓 v2 配置");
         assert_eq!(
             spec.domains.len(),
-            30,
-            "18 个仓级领域 + T5/T6 前端分域后的 12 个新领域"
+            32,
+            "18 个仓级领域 + core/parsers 两个纯容器 + 12 个前端域"
         );
         assert_eq!(
             spec.allow.len(),
-            92,
-            "karta.arch.toml 的 allowed_dependencies 展开后的授权总数"
+            75,
+            "karta.arch.toml 的 allowed_dependencies 经容器目标收敛后的授权总数"
         );
+        // 6 个语言解析器恢复原有四层白名单：禁止依赖 view，且各自只允许 model/index/analysis/treesitter。
+        for parser in ["rust", "js", "python", "go", "java", "cpp"] {
+            assert!(
+                !spec.allows_dependency(parser, "view", Relation::ManifestDep),
+                "{parser} 不得被授权依赖 view"
+            );
+            assert!(
+                !spec.allows_dependency(parser, "core", Relation::ManifestDep),
+                "{parser} 不得直接依赖纯分组容器 core"
+            );
+            for target in ["model", "index", "analysis", "treesitter"] {
+                assert!(
+                    spec.allows_dependency(parser, target, Relation::ManifestDep),
+                    "{parser} 应保留对 {target} 的原始授权"
+                );
+            }
+        }
         assert!(!spec.allows_file_dependency(
             "mcp",
             "artifacts",

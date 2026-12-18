@@ -12,7 +12,7 @@ pub(crate) mod shared;
 
 pub use alignment::{
     AlignmentRibbon, DomainAlignmentNode, DomainAlignmentNodeKind, DomainAlignmentView,
-    domain_alignment_view,
+    domain_alignment_view, domain_alignment_view_scoped,
 };
 pub use cluster::{
     ClusterEdge, ClusterFile, ClusterGroupShare, ClusterNode, ClusterOptions, ClusterSummary,

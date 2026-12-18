@@ -271,8 +271,19 @@
 .domain-edge-violation { color: var(--sem-risk); font-weight: 600; }
 
 /* ---------- 形态 3：物理-逻辑 Alluvial ---------- */
-.alluvial-stage { display: flex; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
+.alluvial-stage { position: relative; display: flex; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
 .alluvial-canvas { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.alluvial-loading {
+  position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg-canvas) 70%, transparent);
+  backdrop-filter: blur(1px); padding: 16px;
+}
+.alluvial-loading-card {
+  display: flex; align-items: center; gap: 8px; max-width: min(420px, 90%);
+  padding: 8px 12px; border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text-primary); font-size: 12px;
+}
+.alluvial-loading-card strong { font-size: 12px; font-weight: 600; }
 .alluvial-svg { width: 100%; display: block; }
 .alluvial-ribbon { cursor: pointer; transition: fill-opacity .12s ease, stroke-opacity .12s ease; }
 .alluvial-ribbon:hover { fill-opacity: .42; }
@@ -282,15 +293,17 @@
 .alluvial-node-label { fill: var(--text-primary); font-family: var(--mono); font-size: 10.5px; pointer-events: none; }
 .alluvial-node-metric { fill: var(--text-muted); font-size: 9px; pointer-events: none; }
 .alluvial-node.active rect { stroke: var(--accent); stroke-width: 1.6; }
+.alluvial-node.drillable rect:hover { stroke: var(--accent); fill: var(--bg-hover); }
+.alluvial-node.drillable .alluvial-node-label { font-weight: 600; }
 .alluvial-node.empty .alluvial-node-label { fill: var(--text-muted); }
 .alluvial-weight { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 11px; }
 .alluvial-weight select { font-size: 11px; }
 
+/* 错放明细复用右侧检视器第二主标签，不再在画布旁常驻独立面板。 */
 .alluvial-misplaced {
-  flex: 0 0 264px; max-width: 34%; min-width: 0; box-sizing: border-box;
+  flex: 1 1 auto; min-width: 0; min-height: 0; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 6px;
-  padding: 8px 10px; border-left: 1px solid var(--border-subtle); background: var(--bg-shell);
-  overflow-y: auto; overflow-x: hidden;
+  padding: 10px 12px; overflow-y: auto; overflow-x: hidden;
 }
 .alluvial-misplaced header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
 .alluvial-misplaced header strong { color: var(--text-primary); font-size: 12px; }
@@ -303,7 +316,11 @@
 }
 .alluvial-misplaced-route { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
 .alluvial-misplaced button > .tabular { flex: none; color: var(--text-muted); font-size: 10px; }
-.alluvial-misplaced button:hover { border-color: var(--sem-risk); }
+.alluvial-misplaced button:hover,
+.alluvial-misplaced button.active {
+  border-color: var(--sem-risk);
+  background: color-mix(in srgb, var(--sem-risk) 9%, var(--bg-card));
+}
 .alluvial-samples { list-style: none; margin: 3px 0 0; padding: 0 0 0 8px; min-width: 0; }
 .alluvial-samples li { min-width: 0; overflow: hidden; }
 .alluvial-samples code {

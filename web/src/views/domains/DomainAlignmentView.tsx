@@ -2,26 +2,34 @@
  * 形态 3：物理-逻辑 Alluvial（Sankey）对齐映射图。
  *
  * 本文件包含:
- * - [`DomainAlignmentView`] —指标栏、权重切换、错放筛选与 SVG 画布;
+ * - [`DomainAlignmentView`] —指标栏、权重切换、错放筛选、作用域面包屑与 SVG 画布;
  * - [`AlluvialCanvas`] —节点列 + 流带（纯 SVG，不引入 d3-sankey）;
- * - [`MisplacedPanel`] —勾选「只看错放」后列出的样本文件。
+ * - [`AlignmentMisplacedPanel`] —供右侧检视器「错放明细」标签复用的错放流带与样本列表;
+ * - [`alignmentDrillScope`] / [`alignmentScopeTrail`] —物理目录下钻目标与面包屑纯函数。
+ *
+ * 交互:
+ * - 单击节点/流带：选中并高亮关联流带，同时在右侧检视器查看该对象；
+ * - 双击左侧可下钻物理目录（或点击画布头「下钻 … ↘」按钮）：进入下一级 `scope`；
+ * - 面包屑单击返回上级；作用域切换期间画布保留旧图并显示加载遮罩，避免“点了没反应”。
  *
  * 口径:
- * - 事实全部来自 `GET /api/view/alignment`（WASM 走 Worker `alignment` 投影）：
- *   左列物理 Package/TopDir、右列逻辑域 + 底座、流带 `is_misplaced` 都由 core 判定;
+ * - 事实全部来自 `GET /api/view/alignment?scope=…`（WASM 走 Worker `alignment` 投影）：
+ *   全局左列是物理 Package/TopDir，点击可下钻目录后左列变为当前 scope 下一级
+ *   Directory/File；右列逻辑域 + 底座、流带 `is_misplaced` 与指标都由 core 按当前 scope 判定;
  * - 排序与端口几何在 `layout/alluvialLayout.ts`（5 轮重心法），本文件不重算交叉;
  * - 流带颜色只区分「错放 / 正常」：颜色数量越多，读者越难把带宽和域对上。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AlignmentRibbon,
   DataClient,
   DomainAlignmentNode,
   DomainAlignmentView as DomainAlignmentProjection,
   ViewFilters,
 } from "../../api/types";
 import { shortPath, type InspectorNode } from "../../shared/ui";
-import { MetricsPopover, ViewShell } from "../../components/shell/ViewShell";
+import { MetricsPopover, ViewContextPath, ViewShell, type ContextPathItem } from "../../components/shell/ViewShell";
 import { normalizeRecipe, type ViewRecipe } from "../../state/recipe";
 import { useData } from "../../hooks/useData";
 import {
@@ -45,6 +53,8 @@ interface Props {
   onRecipe?(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onBusinessEmpty(empty: boolean): void;
+  /** 把当前作用域投影上报给右侧检视器「错放明细」标签，避免再发一次请求。 */
+  onViewData?(view: DomainAlignmentProjection | null): void;
   refreshToken?: number;
 }
 
@@ -63,6 +73,54 @@ function nodeById(nodes: readonly DomainAlignmentNode[], id: string): DomainAlig
 
 function labelOf(nodes: readonly DomainAlignmentNode[], id: string): string {
   return nodeById(nodes, id)?.label ?? id;
+}
+
+/**
+ * 左侧可下钻的物理目录 → 下一级 `scope`；文件/逻辑域/根伪分组 `(root)` 不可下钻。
+ *
+ * 全局节点 ID 沿用 `package:<path>` / `top_dir:<path>`，作用域节点为 `dir:<path>`。
+ */
+export function alignmentDrillScope(
+  node: Pick<DomainAlignmentNode, "id" | "kind">,
+): string | null {
+  if (node.kind === "directory" && node.id.startsWith("dir:")) {
+    const path = node.id.slice("dir:".length);
+    return path.length > 0 ? path : null;
+  }
+  if (node.kind === "package" || node.kind === "top_dir") {
+    const prefix = node.kind === "package" ? "package:" : "top_dir:";
+    if (!node.id.startsWith(prefix)) return null;
+    const path = node.id.slice(prefix.length);
+    return path.length > 0 && path !== "(root)" ? path : null;
+  }
+  return null;
+}
+
+export interface AlignmentScopeStep {
+  label: string;
+  scope: string | null;
+}
+
+/** 作用域切换中的加载标题：一句短话，不重复解释内部计算过程。 */
+export function alignmentLoadingTitle(
+  scope: string | null | undefined,
+  loadedScope: string | null | undefined,
+): string {
+  const target = scope ?? null;
+  const loaded = loadedScope ?? null;
+  if (target === loaded) return "正在刷新对齐…";
+  return target === null ? "正在返回全局…" : `正在下钻到 ${target}…`;
+}
+
+/** 面包屑路径：全局 → `web` → `src`，每段都带可回退的目标 scope（最后一段是当前层）。 */
+export function alignmentScopeTrail(scope: string | null | undefined): AlignmentScopeStep[] {
+  const trail: AlignmentScopeStep[] = [{ label: "全局", scope: null }];
+  let accumulated = "";
+  for (const segment of (scope ?? "").split("/").filter(Boolean)) {
+    accumulated = accumulated ? `${accumulated}/${segment}` : segment;
+    trail.push({ label: segment, scope: accumulated });
+  }
+  return trail;
 }
 
 function Ribbon({
@@ -93,7 +151,7 @@ function Ribbon({
       onClick={onPick}
     >
       <title>
-        {`${leftLabel} → ${rightLabel}\n${ribbon.file_count} 文件 · ${ribbon.loc} LOC${ribbon.is_misplaced ? "\n错放（物理 ≠ 逻辑）" : ""}`}
+        {`${leftLabel} → ${rightLabel}\n${ribbon.file_count} 文件 · ${ribbon.loc} LOC${ribbon.is_misplaced ? `\n错放 ${ribbon.misplaced_file_count}/${ribbon.file_count} 文件（物理 ≠ 逻辑）` : ""}`}
       </title>
     </path>
   );
@@ -106,6 +164,8 @@ function NodeColumn({
   activeId,
   onPick,
   onNode,
+  onDrill,
+  resetToken,
 }: {
   boxes: readonly AlluvialNodeBox[];
   side: "left" | "right";
@@ -113,11 +173,22 @@ function NodeColumn({
   activeId: string | null;
   onPick(id: string): void;
   onNode(node: AlluvialNodeBox): void;
+  onDrill?(scope: string): void;
+  resetToken: number;
 }) {
+  // 可下钻节点单击后延迟 350ms 打开检视器：既立刻高亮选中，又给双击留出不触发布局重排的窗口。
+  const pendingInspect = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (pendingInspect.current !== null) {
+      window.clearTimeout(pendingInspect.current);
+      pendingInspect.current = null;
+    }
+  }, [boxes, resetToken]);
   return (
     <g className={`alluvial-column ${side}`}>
       {boxes.map((box) => {
         const empty = box.weight <= 0;
+        const drillScope = side === "left" ? alignmentDrillScope(box) : null;
         const compactMetric = weight === "loc" ? String(box.loc) : String(box.file_count);
         const compactChars = Math.max(
           6,
@@ -125,7 +196,10 @@ function NodeColumn({
         );
         const fullChars = Math.max(8, Math.floor(Math.max(48, box.width - 16) / 6.5));
         return (
-          <g key={box.id} className={`alluvial-node${activeId === box.id ? " active" : ""}${empty ? " empty" : ""}`}>
+          <g
+            key={box.id}
+            className={`alluvial-node${activeId === box.id ? " active" : ""}${empty ? " empty" : ""}${drillScope ? " drillable" : ""}`}
+          >
             <rect
               x={box.x}
               y={box.y}
@@ -134,13 +208,32 @@ function NodeColumn({
               rx={5}
               fill={empty ? "var(--bg-hover)" : "var(--bg-card)"}
               stroke={activeId === box.id ? "var(--accent)" : "var(--border-subtle)"}
-              onClick={() => {
-                // 一次点击做两件事：高亮该节点（过滤另一侧流带）+ 在检视器里说明它是谁。
+              onClick={(event) => {
+                // 单击只负责选中/高亮 + 检视器详情；双击才下钻，避免“想看一眼却把画布翻页”。
+                if (event.detail > 1) return;
                 onPick(box.id);
-                onNode(box);
+                if (!drillScope) {
+                  onNode(box);
+                  return;
+                }
+                if (pendingInspect.current !== null) window.clearTimeout(pendingInspect.current);
+                pendingInspect.current = window.setTimeout(() => {
+                  pendingInspect.current = null;
+                  onNode(box);
+                }, 350);
+              }}
+              onDoubleClick={(event) => {
+                if (!drillScope || !onDrill) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (pendingInspect.current !== null) {
+                  window.clearTimeout(pendingInspect.current);
+                  pendingInspect.current = null;
+                }
+                onDrill(drillScope);
               }}
             >
-              <title>{`${box.label}\n${box.file_count} 文件 · ${box.loc} LOC`}</title>
+              <title>{`${box.label}\n${box.file_count} 文件 · ${box.loc} LOC${drillScope ? "\n双击下钻" : ""}`}</title>
             </rect>
             {box.height >= 38 && (
               <>
@@ -148,7 +241,7 @@ function NodeColumn({
                   x={box.x + 8}
                   y={box.y + 15}
                   className="alluvial-node-label"
-                >{shortPath(box.label, fullChars)}</text>
+                >{`${shortPath(box.label, Math.max(4, fullChars - 2))}${drillScope ? " ↘" : ""}`}</text>
                 <text
                   x={box.x + 8}
                   y={box.y + 30}
@@ -163,7 +256,7 @@ function NodeColumn({
                   y={box.y + box.height / 2}
                   dominantBaseline="central"
                   className="alluvial-node-label"
-                >{shortPath(box.label, compactChars)}</text>
+                >{`${shortPath(box.label, Math.max(4, compactChars - 2))}${drillScope ? " ↘" : ""}`}</text>
                 <text
                   x={box.x + box.width - 8}
                   y={box.y + box.height / 2}
@@ -185,19 +278,26 @@ function AlluvialCanvas({
   layout,
   weight,
   selectedRibbon,
+  activeNode,
+  onActiveNode,
   onSelectRibbon,
   onNode,
+  onDrill,
   onlyMisplaced,
+  resetToken,
 }: {
   view: DomainAlignmentProjection;
   layout: AlluvialLayout;
   weight: AlluvialWeight;
   selectedRibbon: string | null;
+  activeNode: string | null;
+  onActiveNode(id: string | null): void;
   onSelectRibbon(ribbon: AlluvialRibbonBox | null): void;
   onNode(node: InspectorNode): void;
+  onDrill(scope: string): void;
   onlyMisplaced: boolean;
+  resetToken: number;
 }) {
-  const [activeNode, setActiveNode] = useState<string | null>(null);
   const selected = layout.ribbons.find((ribbon) => ribbon.id === selectedRibbon) ?? null;
   const svgWidth = Math.max(1, layout.width);
   const svgHeight = Math.max(1, layout.height);
@@ -226,6 +326,7 @@ function AlluvialCanvas({
             highlighted={highlighted}
             dimmed={dimmed}
             onPick={() => {
+              onActiveNode(null);
               onSelectRibbon(selected?.id === ribbon.id ? null : ribbon);
               onNode(inspectorFromAlignmentRibbon(
                 {
@@ -234,6 +335,7 @@ function AlluvialCanvas({
                   file_count: ribbon.file_count,
                   loc: ribbon.loc,
                   is_misplaced: ribbon.is_misplaced,
+                  misplaced_file_count: ribbon.misplaced_file_count,
                   sample_files: ribbon.sample_files,
                 },
                 nodeById(view.left_nodes, ribbon.leftId),
@@ -248,65 +350,104 @@ function AlluvialCanvas({
         side="left"
         weight={weight}
         activeId={selected?.leftId ?? activeNode}
-        onPick={(id) => setActiveNode(activeNode === id ? null : id)}
+        onPick={(id) => {
+          onSelectRibbon(null);
+          onActiveNode(activeNode === id ? null : id);
+        }}
         onNode={(box) => onNode(inspectorFromAlignmentNode({
           id: box.id,
           label: box.label,
           kind: box.kind,
           file_count: box.file_count,
           loc: box.loc,
+        }, {
+          side: "left",
+          leftNodes: view.left_nodes,
+          rightNodes: view.right_nodes,
+          ribbons: view.ribbons,
         }))}
+        onDrill={onDrill}
+        resetToken={resetToken}
       />
       <NodeColumn
         boxes={layout.right}
         side="right"
         weight={weight}
         activeId={selected?.rightId ?? activeNode}
-        onPick={(id) => setActiveNode(activeNode === id ? null : id)}
+        onPick={(id) => {
+          onSelectRibbon(null);
+          onActiveNode(activeNode === id ? null : id);
+        }}
         onNode={(box) => onNode(inspectorFromAlignmentNode({
           id: box.id,
           label: box.label,
           kind: box.kind,
           file_count: box.file_count,
           loc: box.loc,
+        }, {
+          side: "right",
+          leftNodes: view.left_nodes,
+          rightNodes: view.right_nodes,
+          ribbons: view.ribbons,
         }))}
+        resetToken={resetToken}
       />
     </svg>
   );
 }
 
-function MisplacedPanel({
+/**
+ * 右侧检视器「错放明细」标签的内容：与主画布共享同一份投影，不再占画布宽度。
+ *
+ * 列表条目单击选中对应流带并更新检视器证据；样本文件优先展示后端给出的错放样本。
+ */
+export function AlignmentMisplacedPanel({
   view,
-  layout,
+  selectedRibbon,
   onPick,
 }: {
   view: DomainAlignmentProjection;
-  layout: AlluvialLayout;
-  onPick(ribbon: AlluvialRibbonBox): void;
+  selectedRibbon?: string | null;
+  onPick(ribbon: AlignmentRibbon): void;
 }) {
-  const misplaced = layout.ribbons.filter((ribbon) => ribbon.is_misplaced);
+  const misplaced = view.ribbons
+    .filter((ribbon) => ribbon.is_misplaced)
+    .map((ribbon) => ({
+      ribbon,
+      misplacedCount: ribbon.misplaced_file_count ?? ribbon.file_count,
+      leftLabel: labelOf(view.left_nodes, ribbon.left_id),
+      rightLabel: labelOf(view.right_nodes, ribbon.right_id),
+    }));
+  const totalMisplaced = misplaced.reduce((sum, item) => sum + item.misplacedCount, 0);
   return (
-    <section className="alluvial-misplaced" aria-label="错放文件">
+    <section className="alluvial-misplaced" aria-label="错放明细">
       <header>
         <strong>错放文件</strong>
         <span className="tabular muted">
-          {misplaced.reduce((sum, ribbon) => sum + ribbon.file_count, 0)} 文件 · {misplaced.length} 条流带
+          {totalMisplaced} 文件 · {misplaced.length} 条流带
         </span>
       </header>
       {misplaced.length === 0 ? (
         <p className="muted">没有错放文件：物理目录与逻辑域完全一致。</p>
       ) : (
         <ul>
-          {misplaced.map((ribbon) => {
-            const leftLabel = labelOf(view.left_nodes, ribbon.leftId);
-            const rightLabel = labelOf(view.right_nodes, ribbon.rightId);
+          {misplaced.map(({ ribbon, misplacedCount, leftLabel, rightLabel }) => {
+            const ribbonIndex = view.ribbons.indexOf(ribbon);
+            const ribbonId = ribbonIndex >= 0 ? `r${ribbonIndex}` : `${ribbon.left_id}→${ribbon.right_id}`;
+            const selected = selectedRibbon === ribbonId;
             return (
-              <li key={ribbon.id}>
-                <button type="button" onClick={() => onPick(ribbon)} title={`${leftLabel} → ${rightLabel}（在右侧检视器展开样本文件）`}>
+              <li key={ribbonId}>
+                <button
+                  type="button"
+                  className={selected ? "active" : ""}
+                  aria-pressed={selected}
+                  onClick={() => onPick(ribbon)}
+                  title={`${leftLabel} → ${rightLabel}（错放 ${misplacedCount}/${ribbon.file_count} 文件；单击选中并高亮对应流带）`}
+                >
                   <span className="alluvial-misplaced-route">
                     <strong>{leftLabel}</strong> → <strong>{rightLabel}</strong>
                   </span>
-                  <span className="tabular">{ribbon.file_count} 文件</span>
+                  <span className="tabular">{misplacedCount}/{ribbon.file_count} 文件</span>
                 </button>
                 <ul className="alluvial-samples">
                   {ribbon.sample_files.slice(0, 3).map((file) => (
@@ -329,10 +470,22 @@ export function DomainAlignmentView({
   onRecipe,
   onNode,
   onBusinessEmpty,
+  onViewData,
   refreshToken = 0,
 }: Props) {
-  const query = useData(() => client.alignment(filters), [client, filters, refreshToken]);
+  const [scope, setScope] = useState<string | null>(null);
+  // 选中流带/权重等只改 recipe 的展示字段，normalizeRecipe 会重建 filters 对象；
+  // 用内容键做依赖，避免每次选择都重复请求同一份对齐投影。
+  const filtersKey = JSON.stringify(filters);
+  const query = useData(
+    () => client.alignment({ ...filters, scope }),
+    [client, filtersKey, scope, refreshToken],
+  );
   const view = query.data;
+  const [activeNode, setActiveNode] = useState<string | null>(null);
+  const [drillEpoch, setDrillEpoch] = useState(0);
+  /** 瞬时请求（命中缓存约 20ms）不闪遮罩；超过 120ms 仍未回来才显示一行进度。 */
+  const [loadingVisible, setLoadingVisible] = useState(false);
   const weight: AlluvialWeight = recipe?.alignmentWeight ?? "file_count";
   const onlyMisplaced = recipe?.alignmentOnlyMisplaced ?? false;
   const [localSelected, setLocalSelected] = useState<string | null>(null);
@@ -344,12 +497,45 @@ export function DomainAlignmentView({
       setLocalSelected(next);
     }
   };
+  const navigateScope = (next: string | null) => {
+    if (next === scope) return;
+    setScope(next);
+    setActiveNode(null);
+    // 取消单击后尚未触发的检视器延时，避免切换作用域后弹出旧节点详情。
+    setDrillEpoch((value) => value + 1);
+    // 旧流带 ID 属于上一级作用域，切换目录时一并清掉，避免跨 scope 误高亮。
+    chooseRibbon(null);
+  };
   const [bounds, setBounds] = useState<Size>({ width: 900, height: 560 });
   const [canvasEl, setCanvasEl] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     onBusinessEmpty(view !== null && view.left_nodes.length === 0 && view.right_nodes.length === 0);
   }, [onBusinessEmpty, view]);
+
+  useEffect(() => {
+    if (!query.loading || !view) {
+      setLoadingVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setLoadingVisible(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [query.loading, view]);
+
+  // 右侧检视器「错放明细」复用同一份当前作用域投影，不另发一次对齐请求。
+  useEffect(() => {
+    onViewData?.(view);
+  }, [onViewData, view]);
+  useEffect(() => () => {
+    onViewData?.(null);
+  }, [onViewData]);
+
+  useEffect(() => {
+    if (!activeNode || !view) return;
+    const exists = view.left_nodes.some((node) => node.id === activeNode)
+      || view.right_nodes.some((node) => node.id === activeNode);
+    if (!exists) setActiveNode(null);
+  }, [activeNode, view]);
 
   useEffect(() => {
     if (!canvasEl) return;
@@ -393,15 +579,22 @@ export function DomainAlignmentView({
     : [];
   const empty = view !== null && view.left_nodes.length === 0 && view.right_nodes.length === 0;
   const misplacedPercent = layout ? (layout.misplacedRatio * 100).toFixed(0) : "0";
+  const trail = alignmentScopeTrail(scope);
+  const contextItems: ContextPathItem[] = trail.map((step, index) => ({
+    label: step.label,
+    title: step.scope ? `作用域 ${step.scope}（点击返回）` : "全仓全局顶层口径",
+    current: index === trail.length - 1,
+    ...(index < trail.length - 1 ? { onClick: () => navigateScope(step.scope) } : {}),
+  }));
   const summaryPill = view ? (
     <MetricsPopover
       title="物理-逻辑对齐质量"
       summary={`物理 ${view.left_nodes.length} → 逻辑 ${view.right_nodes.length} · 错放 ${misplacedPercent}%`}
       metrics={[
-        { label: "物理目录节点", value: view.left_nodes.length, hint: "左列物理 Package / TopDir" },
-        { label: "逻辑域节点", value: view.right_nodes.length, hint: "右列逻辑域 + 共享底座" },
+        { label: "物理目录节点", value: view.left_nodes.length, hint: "左列物理 Package / TopDir（下钻后为 Directory / File）" },
+        { label: "逻辑域节点", value: view.right_nodes.length, hint: "当前作用域内关联的逻辑域 + 共享底座" },
         { label: "流带数", value: view.ribbons.length, hint: "物理 → 逻辑文件流" },
-        { label: "错放权重占比", value: `${misplacedPercent}%`, hint: "is_misplaced 流带按当前面积口径加权", tone: layout && layout.misplacedRatio > 0 ? "warn" : "good" },
+        { label: "错放占比", value: `${misplacedPercent}%`, hint: "当前 scope 内错放权重占比：文件数口径按错放文件数精确计，LOC 口径按流带内错放文件比例折算", tone: layout && layout.misplacedRatio > 0 ? "warn" : "good" },
         ...metrics.map((row) => ({ label: row.label, value: row.value, hint: row.hint })),
       ]}
     />
@@ -411,6 +604,20 @@ export function DomainAlignmentView({
       左右两列之间没有任何文件流：物理与逻辑完全无关，或投影被截断。
     </div>
   ) : undefined;
+  const activeLeftNode = activeNode && view
+    ? view.left_nodes.find((node) => node.id === activeNode)
+    : undefined;
+  const activeDrillScope = activeLeftNode ? alignmentDrillScope(activeLeftNode) : null;
+  const primaryAction = activeLeftNode && activeDrillScope ? (
+    <button
+      type="button"
+      className="view-action alluvial-drill-action"
+      title={`下钻到 ${activeDrillScope}（也可双击左侧目录）`}
+      onClick={() => navigateScope(activeDrillScope)}
+    >下钻 {shortPath(activeLeftNode.label, 26)} ↘</button>
+  ) : undefined;
+  const loadedScope = view ? (view.scope ?? null) : null;
+  const loadingTitle = alignmentLoadingTitle(scope, loadedScope);
 
   let stage: React.ReactNode;
   if (query.error) {
@@ -425,43 +632,40 @@ export function DomainAlignmentView({
   } else if (empty) {
     stage = (
       <div className="view-message domain-governance-empty">
-        <strong>没有可对齐的数据</strong>
-        <span className="muted">当前规则与过滤口径下没有任何文件归属到域或底座。</span>
+        <strong>{scope ? "当前作用域下没有可对齐的数据" : "没有可对齐的数据"}</strong>
+        <span className="muted">
+          {scope
+            ? `作用域 ${scope} 内没有命中任何已归属文件。`
+            : "当前规则与过滤口径下没有任何文件归属到域或底座。"}
+        </span>
       </div>
     );
   } else if (layout && view) {
     stage = (
-      <div className="alluvial-stage">
+      <div className={`alluvial-stage${query.loading ? " is-loading" : ""}`} aria-busy={query.loading}>
         <div className="alluvial-canvas" ref={setCanvasEl}>
           <AlluvialCanvas
             view={view}
             layout={layout}
             weight={weight}
             selectedRibbon={selectedRibbon}
+            activeNode={activeNode}
+            onActiveNode={setActiveNode}
             onSelectRibbon={(ribbon) => chooseRibbon(ribbon ? ribbon.id : null)}
             onNode={onNode}
+            onDrill={navigateScope}
             onlyMisplaced={onlyMisplaced}
+            resetToken={drillEpoch}
           />
         </div>
-        <MisplacedPanel
-          view={view}
-          layout={layout}
-          onPick={(ribbon) => {
-            chooseRibbon(ribbon.id);
-            onNode(inspectorFromAlignmentRibbon(
-              {
-                left_id: ribbon.leftId,
-                right_id: ribbon.rightId,
-                file_count: ribbon.file_count,
-                loc: ribbon.loc,
-                is_misplaced: ribbon.is_misplaced,
-                sample_files: ribbon.sample_files,
-              },
-              nodeById(view.left_nodes, ribbon.leftId),
-              nodeById(view.right_nodes, ribbon.rightId),
-            ));
-          }}
-        />
+        {loadingVisible && (
+          <div className="alluvial-loading" role="status" aria-live="polite">
+            <div className="alluvial-loading-card">
+              <span className="spinner" aria-hidden="true" />
+              <strong>{loadingTitle}</strong>
+            </div>
+          </div>
+        )}
       </div>
     );
   } else {
@@ -472,10 +676,12 @@ export function DomainAlignmentView({
     <ViewShell
       className="domain-alignment-view"
       ariaLabel="物理-逻辑对齐"
+      contextPath={<ViewContextPath items={contextItems} />}
       {...(summaryPill ? { summaryPill } : {})}
+      {...(primaryAction ? { primaryAction } : {})}
       {...(banner ? { banner } : {})}
     >
-      <div className="contracts-canvas domain-alignment-canvas">{stage}</div>
+      <div className="contracts-canvas domain-alignment-canvas" aria-busy={query.loading}>{stage}</div>
     </ViewShell>
   );
 }

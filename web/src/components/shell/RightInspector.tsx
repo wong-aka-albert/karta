@@ -25,6 +25,7 @@ import {
   relationShortLabel,
   shortPath,
   visibilityOf,
+  type InspectorNode,
   type InspectorValue,
   type SourceRequest,
 } from "../../shared/ui";
@@ -37,10 +38,14 @@ interface Props {
   onSource(file: string, line: number): void;
   onClose(): void;
   /**
-   * 域审计队列（仅按需出现的第二主标签）：与「证据与源码」互斥显示，
+   * 侧栏第二主标签的内容（如域审计队列或错放明细）：与「证据与源码」互斥显示，
    * 不占证据段或源码预览的滚动空间。
    */
   auditPanel?: ReactNode;
+  /** 第二主标签标题；缺省「域审计」，Alluvial 复用同一侧栏插槽显示「错放明细」。 */
+  auditLabel?: string;
+  /** 递增令牌：画布主动选中对象时请求切回「证据与源码」；列表内点选不改变当前标签。 */
+  evidenceFocusToken?: number;
   /** 跨视图跳转枢纽：把当前符号带到蝴蝶流/影响面/执行流。 */
   onFocusButterfly?(id: string): void;
   onBlast?(id: string): void;
@@ -264,6 +269,15 @@ function mergeSourceLines(first: SourceLine[], second: SourceLine[]): SourceLine
   return merged;
 }
 
+function inspectorContextHint(node: InspectorNode): string | null {
+  // 对齐画布是聚合对象，标签、数值与样本已经说明自己；不再塞一块小字解释。
+  if (node.id.startsWith("alignment:") || node.id.startsWith("ribbon:")) return null;
+  if (node.kind === "domain") {
+    return "这是整个业务域，不是某个函数或文件，所以没有「谁引用了它」的清单；域和域之间的连线在画布上看。";
+  }
+  return "这是模块/目录分组节点，没有符号级引用；跨组依赖请点画布上的聚合边查看明细。";
+}
+
 export function RightInspector({
   client,
   root,
@@ -272,6 +286,8 @@ export function RightInspector({
   onSource,
   onClose,
   auditPanel,
+  auditLabel,
+  evidenceFocusToken,
   onFocusButterfly,
   onBlast,
   onTraceFlow,
@@ -284,10 +300,17 @@ export function RightInspector({
   const [expandedFull, setExpandedFull] = useState<boolean>(() => loadInspectorPref(FULL_FILE_STORAGE_KEY));
   /** 节点模式的双标签：边模式固定看引用，节点模式默认看源码。 */
   const [tab, setTab] = useState<"source" | "refs">(value?.type === "edge" ? "refs" : "source");
-  /** 右栏两个主标签：证据与源码（默认）/ 域审计（仅传 auditPanel 时出现）。 */
+  /** 右栏两个主标签：证据与源码（默认）/ 第二主标签（仅传 auditPanel 时出现）。 */
   const [mainTab, setMainTab] = useState<"evidence" | "audit">("evidence");
   const hasAudit = auditPanel !== undefined && auditPanel !== null && auditPanel !== false;
   const showingAudit = hasAudit && mainTab === "audit";
+  const auditTitle = auditLabel?.trim() || "域审计";
+  const evidenceFocusRef = useRef(evidenceFocusToken ?? 0);
+  useEffect(() => {
+    if (evidenceFocusToken === undefined || evidenceFocusToken === evidenceFocusRef.current) return;
+    evidenceFocusRef.current = evidenceFocusToken;
+    setMainTab("evidence");
+  }, [evidenceFocusToken]);
   const [wrapLines, setWrapLines] = useState<boolean>(() => loadInspectorPref(WRAP_STORAGE_KEY));
   const toggleWrapLines = () => {
     setWrapLines((previous) => {
@@ -505,7 +528,9 @@ export function RightInspector({
   /** 源码标签页的标题：定义片段不再重复长路径，命中证据仍标「命中源码」。 */
   const sourceHeading = source
     ? !evidenceMode && selectedNode && selectedNode.file === source.file
-      ? "源码定义"
+      ? selectedNode.kind === "file" && selectedNode.end_line <= selectedNode.line
+        ? "文件源码"
+        : "源码定义"
       : sourceMode === "evidence"
         ? "命中源码"
         : shortPath(source.file)
@@ -631,12 +656,13 @@ export function RightInspector({
   const showSource = value?.type === "edge"
     || value?.type === "evidence"
     || (value === null && sourceRequest !== null)
-    || (selectedNode !== null && (!canContext || tab === "source"));
+    || (selectedNode !== null && (!canContext || tab === "source") && file !== null);
+  const contextHint = selectedNode !== null && !canContext ? inspectorContextHint(selectedNode) : null;
 
   return (
     <aside className={`right-inspector panel ${value?.type === "edge" ? "edge-mode" : value?.type === "evidence" ? "evidence-mode" : "node-mode"}`}>
       <div className="panel-heading">
-        <strong>证据与源码</strong>
+        <strong>{hasAudit ? "检视器" : "证据与源码"}</strong>
         <div className="heading-actions">
           <IconButton className="panel-close" label="收起检视器" title="收起检视器 (快捷键 ])" onClick={onClose} />
         </div>
@@ -656,11 +682,11 @@ export function RightInspector({
             aria-selected={showingAudit}
             className={showingAudit ? "active" : ""}
             onClick={() => setMainTab("audit")}
-          >域审计</button>
+          >{auditTitle}</button>
         </div>
       )}
       {showingAudit ? (
-        <div className="inspector-sections inspector-audit-tab" role="tabpanel" aria-label="域审计">
+        <div className="inspector-sections inspector-audit-tab" role="tabpanel" aria-label={auditTitle}>
           {auditPanel}
         </div>
       ) : (
@@ -676,14 +702,26 @@ export function RightInspector({
                   <span className="kind-badge" title={selectedNode.kind}>{nodeKindLabel(selectedNode.kind)}</span>
                 </div>
                 {selectedNode.parent_scope && <div className="scope-card">作用域 · {selectedNode.parent_scope}</div>}
-                {typeof selectedNode.symbol_count === "number" && (
+                {typeof selectedNode.symbol_count === "number" ? (
                   <div className="scope-card inspector-scale tabular">
                     符号数 {selectedNode.symbol_count}
                     {typeof selectedNode.file_count === "number" ? ` · 文件 ${selectedNode.file_count}` : ""}
                     {typeof selectedNode.loc === "number" ? ` · 精确 LOC ${selectedNode.loc}` : ""}
                   </div>
+                ) : (typeof selectedNode.file_count === "number" || typeof selectedNode.loc === "number") ? (
+                  <div className="scope-card inspector-scale tabular">
+                    {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" ? `文件 ${selectedNode.file_count}` : ""}
+                    {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" && typeof selectedNode.loc === "number" ? " · " : ""}
+                    {typeof selectedNode.loc === "number" ? `LOC ${selectedNode.loc}` : ""}
+                  </div>
+                ) : null}
+                {selectedNode.file && (
+                  <div className="location-card tabular">
+                    {selectedNode.kind === "file" && selectedNode.end_line <= selectedNode.line
+                      ? selectedNode.file
+                      : `${selectedNode.file}:${selectedNode.line}–${selectedNode.end_line}`}
+                  </div>
                 )}
-                {selectedNode.file && <div className="location-card tabular">{selectedNode.file}:{selectedNode.line}–{selectedNode.end_line}</div>}
                 {selectedNode.signature && <pre className="signature-card">{selectedNode.signature}</pre>}
                 {selectedNode.flow && (
                   <div className="inspector-flow-facts">
@@ -767,12 +805,8 @@ export function RightInspector({
                     ))}
                   </div>
                 )}
-                {selectedNode && !canContext && (
-                  <div className="context-filter-hint">
-                    {selectedNode.kind === "domain"
-                      ? "这是整个业务域，不是某个函数或文件，所以没有「谁引用了它」的清单；域和域之间的连线在画布上看。"
-                      : "这是模块/目录分组节点，没有符号级引用；跨组依赖请点画布上的聚合边查看明细。"}
-                  </div>
+                {contextHint && (
+                  <div className="context-filter-hint">{contextHint}</div>
                 )}
               </div>
             )}

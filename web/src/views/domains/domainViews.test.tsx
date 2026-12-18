@@ -12,13 +12,21 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type {
   DataClient,
+  DomainAlignmentView as DomainAlignmentProjection,
   DomainAuditItem,
   DomainGovernanceView as DomainGovernanceProjection,
   DomainFile,
 } from "../../api/types";
 import { defaultRecipe } from "../../state/recipe";
-import { DomainAlignmentView } from "./DomainAlignmentView";
+import {
+  AlignmentMisplacedPanel,
+  DomainAlignmentView,
+  alignmentDrillScope,
+  alignmentLoadingTitle,
+  alignmentScopeTrail,
+} from "./DomainAlignmentView";
 import { DomainGovernanceView, domainMiniMapNodeColor } from "./DomainGovernanceView";
+import { DomainOutline } from "./DomainOutline";
 import { TreemapView } from "./TreemapView";
 import { DomainAuditQueue } from "./DomainAuditQueue";
 
@@ -141,6 +149,35 @@ describe("形态 1：四角色边界图渲染", () => {
     expect(html).toContain("全部域");
     expect(html).not.toContain("← 全部域");
   });
+
+  it("业务域大纲过滤零文件且有子域的纯分组容器，不渲染空壳项", () => {
+    const view: DomainGovernanceProjection = {
+      ...PROJECTION,
+      domains: [
+        {
+          id: "core",
+          label: "核心图引擎",
+          kind: "closed",
+          file_count: 0,
+          loc: 0,
+          files: [],
+          smells: [],
+        },
+        { ...PROJECTION.domains[0]!, parent: "core" },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <DomainOutline
+        view={view}
+        focus={null}
+        onSelectDomain={noop}
+        onFocusDomain={noop}
+        onSelectFile={noop}
+      />,
+    );
+    expect(html).toContain("订单");
+    expect(html).not.toContain("核心图引擎");
+  });
 });
 
 describe("形态 1：业务域边界缩略图配色", () => {
@@ -171,10 +208,82 @@ describe("形态 3：物理-逻辑对齐渲染", () => {
     expect(html.startsWith('<section class="view-shell domain-alignment-view"')).toBe(true);
     expect(html).toContain('aria-label="物理-逻辑对齐"');
     expect(html).toContain('class="view-shell-body"');
+    expect(html).toContain('class="view-context-path"');
+    expect(html).toContain("全局");
     expect(html).toContain("正在计算物理-逻辑对齐");
     expect(html).not.toContain("只看错放");
     expect(html).not.toContain("business-toolbar");
     expect(html).not.toContain("ALLUVIAL");
+  });
+
+  it("只有物理目录可下钻：全局 package/top_dir 与作用域 directory；文件/根伪分组/逻辑域不可下钻", () => {
+    expect(alignmentDrillScope({ id: "top_dir:web", kind: "top_dir" })).toBe("web");
+    expect(alignmentDrillScope({ id: "package:crates/karta-view", kind: "package" })).toBe("crates/karta-view");
+    expect(alignmentDrillScope({ id: "dir:web/src/views", kind: "directory" })).toBe("web/src/views");
+    expect(alignmentDrillScope({ id: "top_dir:(root)", kind: "top_dir" })).toBeNull();
+    expect(alignmentDrillScope({ id: "file:web/package.json", kind: "file" })).toBeNull();
+    expect(alignmentDrillScope({ id: "domain:web_api", kind: "domain" })).toBeNull();
+  });
+
+  it("面包屑按 scope 逐级展开并保留可回退目标", () => {
+    expect(alignmentScopeTrail(null)).toEqual([{ label: "全局", scope: null }]);
+    expect(alignmentScopeTrail("web/src")).toEqual([
+      { label: "全局", scope: null },
+      { label: "web", scope: "web" },
+      { label: "src", scope: "web/src" },
+    ]);
+  });
+
+  it("作用域切换的加载标题区分下钻、返回全局与刷新", () => {
+    expect(alignmentLoadingTitle("web/src", "web")).toBe("正在下钻到 web/src…");
+    expect(alignmentLoadingTitle(null, "web")).toBe("正在返回全局…");
+    expect(alignmentLoadingTitle("web", "web")).toBe("正在刷新对齐…");
+  });
+
+  it("错放明细复用右侧检视器标签渲染并保留选中态", () => {
+    const view: DomainAlignmentProjection = {
+      scope: "web",
+      left_nodes: [{ id: "top_dir:web", label: "web", kind: "top_dir", file_count: 6, loc: 60 }],
+      right_nodes: [
+        { id: "domain:web", label: "Web", kind: "domain", file_count: 4, loc: 40 },
+        { id: "domain:tooling", label: "构建与脚本", kind: "domain", file_count: 2, loc: 20 },
+      ],
+      ribbons: [
+        {
+          left_id: "top_dir:web",
+          right_id: "domain:tooling",
+          file_count: 2,
+          loc: 20,
+          is_misplaced: true,
+          misplaced_file_count: 1,
+          sample_files: ["web/vite.config.ts", "web/package.json"],
+        },
+        {
+          left_id: "top_dir:web",
+          right_id: "domain:web",
+          file_count: 4,
+          loc: 40,
+          is_misplaced: false,
+          sample_files: ["web/src/App.tsx"],
+        },
+      ],
+      v_measure: 0.8,
+      homogeneity: 0.8,
+      completeness: 0.8,
+      mean_dos: 0.1,
+      mean_dof: 0.9,
+      directory_purity: 0.9,
+    };
+    const html = renderToStaticMarkup(
+      <AlignmentMisplacedPanel view={view} selectedRibbon="r0" onPick={noop} />,
+    );
+    expect(html).toContain('aria-label="错放明细"');
+    expect(html).toContain("1 文件 · 1 条流带");
+    expect(html).toContain("→ <strong>构建与脚本</strong>");
+    expect(html).toContain("1/2 文件");
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain("web/vite.config.ts");
+    expect(html).not.toContain("web/src/App.tsx");
   });
 });
 

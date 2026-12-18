@@ -2,10 +2,12 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { clientFromLocation } from "./api/client";
 import { archParams } from "./state/params";
 import type {
+  AlignmentRibbon,
   ArchEdge,
   ArchNode,
   ContributingView,
   DataClient,
+  DomainAlignmentView as DomainAlignmentProjection,
   DomainFile,
   DomainFileEdge,
   DomainGovernanceDomain,
@@ -45,6 +47,7 @@ import { commonDirectory } from "./shared/dsmDrill";
 import { initialImpactTargets } from "./shared/overlayStyle";
 import {
   focusedDomain,
+  inspectorFromAlignmentRibbon,
   inspectorFromDock,
   inspectorFromDomain,
   inspectorFromDomainFile,
@@ -68,8 +71,11 @@ const DomainAuditQueue = lazy(() =>
   loadDomainFeature().then((module) => ({ default: module.DomainAuditQueue })));
 const DomainOutline = lazy(() =>
   loadDomainFeature().then((module) => ({ default: module.DomainOutline })));
+const loadAlignmentFeature = () => import("./views/domains/DomainAlignmentView");
 const DomainAlignmentView = lazy(() =>
-  import("./views/domains/DomainAlignmentView").then((module) => ({ default: module.DomainAlignmentView })));
+  loadAlignmentFeature().then((module) => ({ default: module.DomainAlignmentView })));
+const AlignmentMisplacedPanel = lazy(() =>
+  loadAlignmentFeature().then((module) => ({ default: module.AlignmentMisplacedPanel })));
 const ContractsView = lazy(() =>
   import("./views/contracts/ContractsView").then((module) => ({ default: module.ContractsView })));
 const DataModelView = lazy(() =>
@@ -166,6 +172,13 @@ function Workbench({ client }: { client: DataClient }) {
    * （不再发第二次 `/api/view/domains`）。
    */
   const [domainProjection, setDomainProjection] = useState<DomainGovernanceProjection | null>(null);
+  /** Alluvial 当前作用域投影：上报后右侧检视器「错放明细」标签复用，避免重复请求。 */
+  const [alignmentProjection, setAlignmentProjection] = useState<DomainAlignmentProjection | null>(null);
+  /** 递增后请求右侧检视器从「错放明细」切回「证据与源码」展示画布选中的对象。 */
+  const [inspectorEvidenceFocus, setInspectorEvidenceFocus] = useState(0);
+  useEffect(() => {
+    if (recipe.view !== "alignment") setAlignmentProjection(null);
+  }, [recipe.view]);
   const [auditFile, setAuditFile] = useState<string | null>(null);
   /** 写回 karta.arch.toml 成功后递增：视图与审计队列一起重新拉投影。 */
   const [domainRefresh, setDomainRefresh] = useState(0);
@@ -895,8 +908,12 @@ function Workbench({ client }: { client: DataClient }) {
                   filters={recipe.filters}
                   recipe={recipe}
                   onRecipe={commit}
-                  onNode={chooseNode}
+                  onNode={(node) => {
+                    setInspectorEvidenceFocus((value) => value + 1);
+                    chooseNode(node);
+                  }}
                   onBusinessEmpty={setBusinessEmpty}
+                  onViewData={setAlignmentProjection}
                   refreshToken={domainRefresh}
                 />
               </Suspense>
@@ -939,26 +956,59 @@ function Workbench({ client }: { client: DataClient }) {
               root={status.data?.root ?? ""}
               value={inspector}
               sourceRequest={sourceRequest}
-              auditPanel={(domainProjection && (
-                recipe.view === "domain_governance"
-                || recipe.view === "alignment"
-              )) ? (
-                <Suspense fallback={null}>
-                  <DomainAuditQueue
-                    client={client}
-                    view={domainProjection}
-                    filters={recipe.filters}
-                    selectedFile={auditFile}
-                    onSelectFile={setAuditFile}
-                    onSource={(file, line) => {
-                      setSourceRequest({ file, line });
-                      openInspector();
-                    }}
-                    onNode={chooseNode}
-                    onApplied={() => setDomainRefresh((value) => value + 1)}
-                  />
-                </Suspense>
-              ) : undefined}
+              auditLabel={recipe.view === "alignment" ? "错放明细" : "域审计"}
+              evidenceFocusToken={inspectorEvidenceFocus}
+              auditPanel={
+                recipe.view === "domain_governance" && domainProjection ? (
+                  <Suspense fallback={null}>
+                    <DomainAuditQueue
+                      client={client}
+                      view={domainProjection}
+                      filters={recipe.filters}
+                      selectedFile={auditFile}
+                      onSelectFile={setAuditFile}
+                      onSource={(file, line) => {
+                        setSourceRequest({ file, line });
+                        openInspector();
+                      }}
+                      onNode={chooseNode}
+                      onApplied={() => setDomainRefresh((value) => value + 1)}
+                    />
+                  </Suspense>
+                ) : recipe.view === "alignment" && alignmentProjection ? (
+                  <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载错放明细…</div>}>
+                    <AlignmentMisplacedPanel
+                      view={alignmentProjection}
+                      selectedRibbon={recipe.alignmentSelected}
+                      onPick={(ribbon: AlignmentRibbon) => {
+                        const index = alignmentProjection.ribbons.indexOf(ribbon);
+                        const ribbonId = index >= 0 ? `r${index}` : null;
+                        // 再点一次已选条目即取消高亮；不需要额外的「清除选中」按钮。
+                        const nextSelected = ribbonId !== null && recipe.alignmentSelected === ribbonId
+                          ? null
+                          : ribbonId;
+                        commit(normalizeRecipe({
+                          ...recipe,
+                          alignmentSelected: nextSelected,
+                        }));
+                        chooseNode(inspectorFromAlignmentRibbon(
+                          {
+                            left_id: ribbon.left_id,
+                            right_id: ribbon.right_id,
+                            file_count: ribbon.file_count,
+                            loc: ribbon.loc,
+                            is_misplaced: ribbon.is_misplaced,
+                            misplaced_file_count: ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0),
+                            sample_files: ribbon.sample_files,
+                          },
+                          alignmentProjection.left_nodes.find((node) => node.id === ribbon.left_id),
+                          alignmentProjection.right_nodes.find((node) => node.id === ribbon.right_id),
+                        ));
+                      }}
+                    />
+                  </Suspense>
+                ) : undefined
+              }
               onSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();

@@ -111,6 +111,11 @@ export interface ViewFilters {
   min_provenance?: Provenance;
 }
 
+/** 物理-逻辑 Alluvial 请求：过滤口径 + 可选目录作用域（`web` / `web/src`…）。 */
+export interface AlignmentParams extends ViewFilters {
+  scope?: string | null;
+}
+
 export interface ArchParams extends ViewFilters {
   expanded: string[];
   reduce: boolean;
@@ -832,6 +837,8 @@ export interface DomainGovernanceDomain {
   id: string;
   label: string;
   kind: "closed" | "open";
+  /** 可选父域 ID；缺省为顶层域。 */
+  parent?: string | null;
   file_count: number;
   loc: number;
   files: DomainFile[];
@@ -909,7 +916,8 @@ export interface DomainGovernanceView {
 export interface DomainAlignmentNode {
   id: string;
   label: string;
-  kind: "package" | "top_dir" | "domain" | DomainDockId;
+  /** 全局为 package/top_dir；按 scope 下钻后为 directory/file；右列为逻辑域或 Dock。 */
+  kind: "package" | "top_dir" | "directory" | "file" | "domain" | DomainDockId;
   file_count: number;
   loc: number;
 }
@@ -920,10 +928,15 @@ export interface AlignmentRibbon {
   file_count: number;
   loc: number;
   is_misplaced: boolean;
+  /** 按真实直属父目录纯度判定的错放文件数（k/n 的 k）；旧后端缺省时回退为 is_misplaced ? file_count : 0。 */
+  misplaced_file_count?: number;
+  /** 后端优先给出错放文件，再由正常文件补齐到最多 5 个。 */
   sample_files: string[];
 }
 
 export interface DomainAlignmentView {
+  /** 当前目录作用域；null 表示全局顶层口径。旧后端缺省时按全局处理。 */
+  scope?: string | null;
   left_nodes: DomainAlignmentNode[];
   right_nodes: DomainAlignmentNode[];
   ribbons: AlignmentRibbon[];
@@ -1685,7 +1698,7 @@ export interface DataClient {
   treemap(params: TreemapParams): Promise<TreemapView>;
   /** 文件级业务域治理；原 domain() 类型模型入口保持独立。 */
   domains(params: ViewFilters, specJson?: string): Promise<DomainGovernanceView>;
-  alignment(params: ViewFilters, specJson?: string): Promise<DomainAlignmentView>;
+  alignment(params: AlignmentParams, specJson?: string): Promise<DomainAlignmentView>;
   archSpec(): Promise<ArchSpecResponse>;
   previewArchDiff(assignments: DomainAssignment[]): Promise<ArchDiffPreview>;
   applyArchSpec(assignments: DomainAssignment[], ifMatch: string): Promise<ApplyArchResult>;

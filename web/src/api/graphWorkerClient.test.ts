@@ -485,6 +485,13 @@ pinned_files = ["src/order/legacy.rs"]
       spec,
       options: JSON.stringify({ filters: FILTERS }),
     });
+
+    void client.alignment({ ...FILTERS, scope: " web/src " });
+    expect(projectionOf(worker)).toEqual({
+      method: "alignment",
+      spec,
+      options: JSON.stringify({ filters: FILTERS, scope: "web/src" }),
+    });
   });
 
   it("treemap 视角写成 core 枚举，离线无 ArchSpec 时 spec 传 null", async () => {

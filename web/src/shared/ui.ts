@@ -364,13 +364,18 @@ export function kindIcon(kind: string): string {
       return "ƒ";
     case "file":
       return "▤";
+    case "directory":
+    case "package":
+    case "top_dir":
+    case "module":
+    case "group":
+      return "▦";
+    case "ribbon":
+      return "⇢";
     case "api_endpoint":
       return "⇄";
     case "db_table":
       return "▥";
-    case "module":
-    case "group":
-      return "▦";
     default:
       return "•";
   }
@@ -391,6 +396,14 @@ export function nodeKindLabel(kind: string): string {
     case "file": return "文件";
     case "group": return "分组";
     case "directory": return "目录";
+    case "package": return "物理 Package";
+    case "top_dir": return "顶层目录";
+    case "domain": return "业务域";
+    case "ribbon": return "对齐流带";
+    case "shared_kernel": return "共享内核";
+    case "shared_contract": return "共享契约";
+    case "infra": return "基础设施";
+    case "unassigned": return "未归属";
     case "api_endpoint": return "接口端点";
     case "db_table": return "数据表";
     case "event_channel": return "事件通道";

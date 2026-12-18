@@ -27,7 +27,7 @@ import type {
   DomainSignalKind,
 } from "../api/types";
 import type { DomainAssignment } from "../api/archSpec";
-import type { InspectorDetailSection, InspectorNode } from "./ui";
+import type { InspectorDetailItem, InspectorDetailSection, InspectorNode } from "./ui";
 import { formatExactCount } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 
@@ -328,25 +328,45 @@ export function inspectorFromDomain(domain: DomainGovernanceDomain): InspectorNo
   };
 }
 
-/** 对齐流带 → 检视器节点（错放文件可点进源码）。 */
+export type AlignmentInspectorSide = "left" | "right";
+
+/** 对齐画布选中节点的上下文：用同一次对齐投影还原完整路径、对接对象与样本文件。 */
+export interface AlignmentNodeInspectorContext {
+  side: AlignmentInspectorSide;
+  leftNodes: readonly DomainAlignmentNode[];
+  rightNodes: readonly DomainAlignmentNode[];
+  ribbons: readonly AlignmentRibbon[];
+}
+
+/** 对齐流带 → 检视器节点（错放文件样本逐行可点开源码）。 */
 export function inspectorFromAlignmentRibbon(
   ribbon: AlignmentRibbon,
   left: DomainAlignmentNode | undefined,
   right: DomainAlignmentNode | undefined,
 ): InspectorNode {
+  const misplaced = ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
   return {
     id: `ribbon:${ribbon.left_id}->${ribbon.right_id}`,
     label: `${left?.label ?? ribbon.left_id} → ${right?.label ?? ribbon.right_id}`,
-    kind: "domain",
+    kind: "ribbon",
     file: null,
     line: 0,
-    end_line: ribbon.loc,
-    in_degree: ribbon.file_count,
-    out_degree: ribbon.loc,
+    end_line: 0,
+    file_count: ribbon.file_count,
+    loc: ribbon.loc,
     details: [{
-      title: ribbon.is_misplaced ? "错放文件（物理 ≠ 逻辑）" : "流带样本",
-      hint: `${ribbon.file_count} 文件 · ${ribbon.loc} LOC`,
-      items: ribbon.sample_files.slice(0, 20).map((file) => ({ label: file })),
+      title: ribbon.is_misplaced ? "错放文件" : "样本文件",
+      items: ribbon.sample_files.slice(0, 20).map((file, index) => ({
+        label: file,
+        // 后端顺序固定：错放样本在前，再由正常文件补齐；按位置逐条标注，避免整条流带一个标签造成误读。
+        note: misplaced > 0
+          ? index < misplaced
+            ? `错放样本 · ${misplaced}/${ribbon.file_count}`
+            : `正常样本 · ${misplaced}/${ribbon.file_count}`
+          : "流带样本",
+        file,
+        line: 1,
+      })),
     }],
   };
 }
@@ -373,17 +393,158 @@ export function inspectorFromDock(group: DomainDockGroup): InspectorNode {
   };
 }
 
-/** 对齐图里的单侧节点（物理目录 / 逻辑域 / 底座）→ 检视器节点。 */
-export function inspectorFromAlignmentNode(node: DomainAlignmentNode): InspectorNode {
+function alignmentLogicalKind(kind: DomainAlignmentNode["kind"]): boolean {
+  return kind === "domain"
+    || kind === "shared_kernel"
+    || kind === "shared_contract"
+    || kind === "infra"
+    || kind === "unassigned";
+}
+
+/** 物理侧节点的真实路径 / 分组标识（从 core 投影节点 ID 还原）。 */
+function alignmentPhysicalPath(node: Pick<DomainAlignmentNode, "id" | "kind" | "label">): string | null {
+  const prefixes: Partial<Record<DomainAlignmentNode["kind"], string>> = {
+    file: "file:",
+    directory: "dir:",
+    package: "package:",
+    top_dir: "top_dir:",
+  };
+  const prefix = prefixes[node.kind];
+  if (!prefix) return null;
+  return node.id.startsWith(prefix) ? node.id.slice(prefix.length) : node.label;
+}
+
+function alignmentNodeKind(kind: DomainAlignmentNode["kind"]): string {
+  switch (kind) {
+    case "file":
+    case "directory":
+    case "domain":
+    case "package":
+    case "top_dir":
+    case "shared_kernel":
+    case "shared_contract":
+    case "infra":
+    case "unassigned":
+      return kind;
+    default:
+      return "group";
+  }
+}
+
+function alignmentOppositeId(ribbon: AlignmentRibbon, side: AlignmentInspectorSide): string {
+  return side === "left" ? ribbon.right_id : ribbon.left_id;
+}
+
+function alignmentOppositeLabel(
+  ribbon: AlignmentRibbon,
+  nodes: readonly DomainAlignmentNode[],
+  side: AlignmentInspectorSide,
+): string {
+  const id = alignmentOppositeId(ribbon, side);
+  return nodes.find((node) => node.id === id)?.label ?? id;
+}
+
+function alignmentRibbonPriority(left: AlignmentRibbon, right: AlignmentRibbon): number {
+  return Number(right.is_misplaced) - Number(left.is_misplaced)
+    || right.file_count - left.file_count
+    || right.loc - left.loc
+    || left.left_id.localeCompare(right.left_id)
+    || left.right_id.localeCompare(right.right_id);
+}
+
+/**
+ * 对齐图里的单侧节点（物理目录 / 文件 / 逻辑域 / 底座）→ 检视器节点。
+ *
+ * - 文件节点：带真实 `file` 路径，检视器直接加载只读源码；
+ * - 物理目录 / 逻辑域节点：用同一份对齐投影还原对接关系、错放判定与样本文件，
+ *   样本行带 `file`，点击即可看源码；不再伪造入度/出度或符号级引用。
+ */
+export function inspectorFromAlignmentNode(
+  node: DomainAlignmentNode,
+  context?: AlignmentNodeInspectorContext,
+): InspectorNode {
+  const physicalPath = alignmentPhysicalPath(node);
+  const filePath = node.kind === "file" ? (physicalPath ?? node.label) : null;
+  const details: InspectorDetailSection[] = [];
+
+  if (!filePath) {
+    const infoItems: InspectorDetailItem[] = [];
+    // 节点标题本身已是完整路径时（如全局顶层目录 `web`）不重复一遍「对象信息」。
+    if (physicalPath && physicalPath !== node.label) {
+      infoItems.push({
+        label: node.kind === "package" ? "Package 路径" : node.kind === "top_dir" ? "顶层目录" : "物理目录",
+        note: physicalPath,
+      });
+    }
+    if (alignmentLogicalKind(node.kind)) {
+      infoItems.push({
+        label: "逻辑标识",
+        note: node.id.replace(/^(domain|dock):/, ""),
+      });
+    }
+    if (infoItems.length > 0) details.push({ title: "对象信息", items: infoItems });
+  }
+
+  if (context) {
+    const oppositeNodes = context.side === "left" ? context.rightNodes : context.leftNodes;
+    const related = context.ribbons
+      .filter((ribbon) => (context.side === "left" ? ribbon.left_id === node.id : ribbon.right_id === node.id))
+      .sort(alignmentRibbonPriority);
+
+    if (related.length > 0) {
+      details.push({
+        title: node.kind === "file" ? "归属与错放" : context.side === "left" ? "对接的逻辑域" : "来源物理目录",
+        items: related.map((ribbon) => {
+          const opposite = alignmentOppositeLabel(ribbon, oppositeNodes, context.side);
+          const misplaced = ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
+          const note = node.kind === "file"
+            ? ribbon.is_misplaced
+              ? `错放 · ${misplaced}/${ribbon.file_count} · ${ribbon.loc} LOC`
+              : `一致 · ${ribbon.loc} LOC`
+            : `${ribbon.file_count} 文件 · ${ribbon.loc} LOC${ribbon.is_misplaced ? ` · 错放 ${misplaced}/${ribbon.file_count}` : " · 一致"}`;
+          return { label: opposite, note };
+        }),
+      });
+
+      // 样本文件按错放优先、流带规模从大到小汇总去重；每行带真实路径可直接打开源码。
+      const samples = new Map<string, string>();
+      for (const ribbon of related) {
+        const opposite = alignmentOppositeLabel(ribbon, oppositeNodes, context.side);
+        const misplaced = Math.min(
+          ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0),
+          ribbon.file_count,
+        );
+        ribbon.sample_files.forEach((file, index) => {
+          if (!file || file === filePath || samples.has(file)) return;
+          samples.set(file, misplaced > 0 && index < misplaced
+            ? `错放 · ${opposite}`
+            : `正常 · ${opposite}`);
+        });
+      }
+      if (samples.size > 0) {
+        details.push({
+          title: "样本文件",
+          items: [...samples.entries()].slice(0, 40).map(([file, note]) => ({
+            label: file,
+            note,
+            file,
+            line: 1,
+          })),
+        });
+      }
+    }
+  }
+
   return {
     id: `alignment:${node.id}`,
     label: node.label,
-    kind: node.kind === "domain" ? "domain" : "group",
-    file: null,
-    line: 0,
-    end_line: node.loc,
-    in_degree: node.file_count,
-    out_degree: node.loc,
+    kind: alignmentNodeKind(node.kind),
+    file: filePath,
+    line: filePath ? 1 : 0,
+    end_line: filePath ? 1 : 0,
+    file_count: node.file_count,
+    loc: node.loc,
+    ...(details.length > 0 ? { details } : {}),
   };
 }
 
@@ -450,6 +611,20 @@ export function commonModulePrefix(files: readonly string[]): string | null {
     if (shared.length === 0) return null;
   }
   return shared.join("/");
+}
+
+/**
+ * 画布 / 大纲可展示的业务域：过滤「无直接文件且存在子域」的纯分组容器（如 core / parsers）。
+ *
+ * 后端 `governance.domains` 仍保留这些容器，供 `parent` 父链查找与 Alluvial 全局折叠根域使用；
+ * 展示层不把它们渲染成空壳卡片或空壳大纲项。
+ */
+export function displayableDomains(domains: readonly DomainGovernanceDomain[]): DomainGovernanceDomain[] {
+  const parentIds = new Set<string>();
+  for (const domain of domains) {
+    if (domain.parent) parentIds.add(domain.parent);
+  }
+  return domains.filter((domain) => !(domain.file_count === 0 && parentIds.has(domain.id)));
 }
 
 /** 视图配方里 `focus` 存的是业务域 id；导航时用它记录“当前聚焦域”。 */

@@ -150,4 +150,37 @@ describe("审计队列五信号证据截断口径", () => {
     expect(html).toContain("封装泄露证据");
     expect(html).toContain("src/orders/internal/store.go:37");
   });
+
+  it("人工改派目标域下拉不展示零文件且有子域的纯分组容器", () => {
+    const view: DomainGovernanceProjection = {
+      ...PROJECTION,
+      domains: [
+        {
+          id: "core",
+          label: "核心图引擎",
+          kind: "closed",
+          file_count: 0,
+          loc: 0,
+          files: [],
+          smells: [],
+        },
+        { ...PROJECTION.domains[0]!, parent: "core" },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <DomainAuditQueue
+        client={client()}
+        view={view}
+        filters={defaultRecipe().filters}
+        selectedFile="src/orders/service.go"
+        onSelectFile={noop}
+        onSource={noop}
+        onNode={noop}
+        onApplied={noop}
+      />,
+    );
+    expect(html).toContain('<option value="orders">订单</option>');
+    expect(html).not.toContain('<option value="core">');
+    expect(html).not.toContain("核心图引擎");
+  });
 });

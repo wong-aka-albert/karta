@@ -19,6 +19,7 @@ import {
   DOMAIN_ROLE_ORDER,
   DOCK_LABELS,
   confidencePercent,
+  displayableDomains,
 } from "../../shared/domainGovernanceShared";
 import { shortPath } from "../../shared/ui";
 import { SidebarTreeOutline, type SidebarTreeGroup, type SidebarTreeItem } from "../../components/shell/SidebarTreeOutline";
@@ -135,7 +136,8 @@ export function DomainOutline({
       />
     );
   }
-  if (view.domains.length === 0) {
+  const domains = displayableDomains(view.domains);
+  if (domains.length === 0) {
     return (
       <SidebarTreeOutline
         ariaLabel="业务域大纲"
@@ -144,7 +146,7 @@ export function DomainOutline({
       />
     );
   }
-  const items: SidebarTreeItem[] = view.domains.map((domain) => {
+  const items: SidebarTreeItem[] = domains.map((domain) => {
     const active = domain.id === activeId;
     const expanded = openDomains[domain.id] ?? active;
     const drillTitle = "展开/聚焦该域的四角色文件边界";
@@ -217,7 +219,7 @@ export function DomainOutline({
   return (
     <SidebarTreeOutline
       ariaLabel="业务域大纲"
-      heading={{ label: "业务域", count: view.domains.length }}
+      heading={{ label: "业务域", count: domains.length }}
       {...(dock.length > 0 ? {
         groupsHeading: { label: "共享 Dock", count: dock.reduce((sum, group) => sum + group.files.length, 0) },
       } : {})}

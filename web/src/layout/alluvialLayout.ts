@@ -68,6 +68,8 @@ export interface AlluvialRibbonBox {
   file_count: number;
   loc: number;
   is_misplaced: boolean;
+  /** 该流带内精确错放文件数（缺省时旧输入按整条流带计）。 */
+  misplaced_file_count: number;
   sample_files: string[];
   left: AlluvialPort;
   right: AlluvialPort;
@@ -81,7 +83,7 @@ export interface AlluvialLayout {
   ribbons: AlluvialRibbonBox[];
   /** 两侧共用的总权重。 */
   totalWeight: number;
-  /** 错放流带的权重占比（0..=1）。 */
+  /** 错放权重占比（0..=1）：文件数口径按 misplaced_file_count 精确计，LOC 口径按流带内错放文件比例折算。 */
   misplacedRatio: number;
   width: number;
   height: number;
@@ -359,7 +361,15 @@ export function layoutAlluvial(
     const rightPort = rightPorts.get(ribbon.right_id)?.get(id);
     if (!leftPort || !rightPort) continue;
     total += value;
-    if (ribbon.is_misplaced) misplaced += value;
+    const misplacedFileCount = ribbon.misplaced_file_count
+      ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
+    if (misplacedFileCount > 0) {
+      misplaced += weight === "file_count"
+        ? misplacedFileCount
+        : ribbon.file_count > 0
+          ? value * (misplacedFileCount / ribbon.file_count)
+          : 0;
+    }
     ribbons.push({
       id,
       leftId: ribbon.left_id,
@@ -368,6 +378,7 @@ export function layoutAlluvial(
       file_count: ribbon.file_count,
       loc: ribbon.loc,
       is_misplaced: ribbon.is_misplaced,
+      misplaced_file_count: misplacedFileCount,
       sample_files: [...ribbon.sample_files],
       left: leftPort,
       right: rightPort,
