@@ -9,7 +9,7 @@
 //! - [`changed_paths`]/[`touched_modules`] —`--changed` 的 Git 增量口径;
 //! - [`arch_init`]/[`arch_spec`] —草案生成与 ArchSpec JSON 导出。
 //!
-//! 边界:规则判定与 SARIF 序列化都在 `karta-core`;本文件只做参数、`git diff`
+//! 边界:规则判定与 SARIF 序列化都在 `karta-view`;本文件只做参数、`git diff`
 //! 文件列表采集、格式化与退出码。`--format sarif` 即使有违规也会**先完整写出**
 //! SARIF 文档再返回非零退出码,保证 CI 能在 `if: always()` 步骤里上传结果。
 
@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use karta_core::{
+use karta_view::{
     ARCH_SPEC_FILE, ArchBaseline, ArchInitOptions, BaselineDiff, ClusterOptions, FilterOptions,
     GraphFile, ReflexionEdge, ReflexionOptions, ReflexionState, ReflexionView, arch_init_draft,
     compare_baseline, display_path, find_arch_spec, load_arch_baseline, load_arch_spec,
@@ -500,7 +500,7 @@ pub(crate) fn changed_paths(root: &Path) -> Result<Vec<String>, Box<dyn std::err
 }
 
 /// 变更文件波及的模块集合;规则文件自身改动视为"全模块受影响"。
-fn touched_modules(spec: &karta_core::ArchSpec, paths: &[String]) -> BTreeSet<String> {
+fn touched_modules(spec: &karta_view::ArchSpec, paths: &[String]) -> BTreeSet<String> {
     let mut touched = BTreeSet::new();
     for path in paths {
         if path == ARCH_SPEC_FILE {
@@ -585,7 +585,7 @@ fn arch_init(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{Confidence, Edge, Graph, Node, NodeKind, Relation};
+    use karta_view::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 
     /// 一个 `web → core` 违规的已索引工作区(含规则文件)。
     struct Fixture {
@@ -815,21 +815,21 @@ mod tests {
 
     #[test]
     fn touched_modules_respect_global_pin_priority() {
-        let spec = karta_core::ArchSpec {
+        let spec = karta_view::ArchSpec {
             domains: vec![
-                karta_core::ArchDomain {
+                karta_view::ArchDomain {
                     id: "first".into(),
                     include_globs: vec!["src/**".into()],
-                    ..karta_core::ArchDomain::default()
+                    ..karta_view::ArchDomain::default()
                 },
-                karta_core::ArchDomain {
+                karta_view::ArchDomain {
                     id: "second".into(),
                     include_globs: vec!["other/**".into()],
                     pinned_files: vec!["src/pinned.rs".into()],
-                    ..karta_core::ArchDomain::default()
+                    ..karta_view::ArchDomain::default()
                 },
             ],
-            ..karta_core::ArchSpec::default()
+            ..karta_view::ArchSpec::default()
         };
         let touched = touched_modules(&spec, &["src/pinned.rs".to_string()]);
         assert_eq!(touched, BTreeSet::from(["second".to_string()]));

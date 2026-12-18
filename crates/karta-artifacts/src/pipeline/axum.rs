@@ -27,18 +27,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_core::{
+use karta_index::{
     DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, MiddlewareScope, Node, PipelineSlot,
     SourceFile, http_endpoint_id,
 };
 
-use super::{
+use super::common::{
     CodeStyle, MiddlewareSpec, body_lines, brace_delta, code_only, find_needle, path_literal,
     status_from_http_const, status_from_number, unique_node,
 };
-use crate::methods::{join_path, standard_method};
-use crate::prefix::{Prefix, Prefixes};
-use crate::text;
+use crate::contracts::prefix::{Prefix, Prefixes};
+use crate::support::methods::{join_path, standard_method};
+use crate::support::text;
 
 /// 一条 Axum `route` 声明。
 #[derive(Debug, Clone)]

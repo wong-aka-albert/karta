@@ -6,14 +6,14 @@
 //! - 条目处理:`class` / `def` / 装饰器包装 / 导入;
 //! - 字段处理:类体注解与 `__init__` 里 `self.x: T` 的 `has_field`;
 //! - 调用处理:同文件能唯一定位就落 `EXTRACTED` 边,否则记
-//!   [`karta_core::UnresolvedRef`]。
+//!   [`karta_analysis::UnresolvedRef`]。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、限定路径防误连、内建过滤、统一产出)全部交给
-//! [`karta_core::FragmentBuilder`];本文件只负责 Python 自己的语法判断与导入路径
+//! [`karta_analysis::FragmentBuilder`];本文件只负责 Python 自己的语法判断与导入路径
 //! 策略,不依赖任何跨语言 spec。
 //!
 //! 纪律:
-//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_core::link`;
+//! - **不做跨文件猜测**:函数体里解析不到的目标只留名字,交给 `karta_analysis::link`;
 //! - **receiver 类型未知的方法调用直接丢**:`store.save()` 里的 `store` 只是个名字,
 //!   名字对上不等于同一个实体;
 //! - **函数体不下钻**:函数体内联的 `def` / `class` 不是本文件的条目,它们内部的
@@ -44,7 +44,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use karta_core::{
+use karta_analysis::{
     FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy, Relation,
     make_symbol_id,
 };
@@ -58,7 +58,7 @@ use crate::paths::dotted_candidates;
 /// Python 的限定路径策略(`self` / `cls` 段过滤,限定段至少保留 1 个)。
 const POLICY: QualifierPolicy = QualifierPolicy::Standard;
 
-/// 节点上的语言标签(与 `karta_core::Language::Python` 的展示名一致)。
+/// 节点上的语言标签(与 `karta_analysis::Language::Python` 的展示名一致)。
 const LANGUAGE: &str = "python";
 
 /// 单行签名口径:折叠空白后按 160 个字符截断(超出补 `...`)。
@@ -529,7 +529,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
 
     /// `self.m()` / `cls.m()`:只绑**当前类**的方法;本类没有时按本文件里的直接基类收窄。
     ///
-    /// 为什么不用 [`karta_core::FragmentBuilder::emit_call`] 的空限定路径:它最后会退到
+    /// 为什么不用 [`karta_analysis::FragmentBuilder::emit_call`] 的空限定路径:它最后会退到
     /// 「本文件唯一同名」,把 `self.save()` 连到另一个类的 `save`(甚至模块级自由函数)。
     /// L1 的语义是「self 就是当前实例」,候选只有当前类与它的基类。
     fn emit_self_call(

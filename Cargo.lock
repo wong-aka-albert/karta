@@ -427,10 +427,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "karta-analysis"
+version = "0.1.0"
+dependencies = [
+ "karta-index",
+ "karta-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "karta-artifacts"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-index",
  "oxc_resolver",
  "serde_json",
  "sqlparser",
@@ -444,7 +456,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "karta-artifacts",
- "karta-core",
  "karta-cpp",
  "karta-go",
  "karta-java",
@@ -452,6 +463,7 @@ dependencies = [
  "karta-mcp",
  "karta-python",
  "karta-rust",
+ "karta-view",
  "karta-viz-server",
  "notify",
  "serde_json",
@@ -459,23 +471,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "karta-core"
-version = "0.1.0"
-dependencies = [
- "ignore",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
- "toml_edit",
-]
-
-[[package]]
 name = "karta-cpp"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-cpp",
@@ -485,17 +484,29 @@ dependencies = [
 name = "karta-go"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-go",
 ]
 
 [[package]]
+name = "karta-index"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "karta-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "karta-java"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-java",
@@ -505,7 +516,7 @@ dependencies = [
 name = "karta-js"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-javascript",
@@ -516,17 +527,27 @@ dependencies = [
 name = "karta-mcp"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-view",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
+name = "karta-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "karta-python"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "tempfile",
  "tree-sitter-python",
@@ -536,7 +557,7 @@ dependencies = [
 name = "karta-rust"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-analysis",
  "karta-treesitter",
  "serde_json",
  "tempfile",
@@ -548,15 +569,29 @@ dependencies = [
 name = "karta-treesitter"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-model",
  "tree-sitter",
+]
+
+[[package]]
+name = "karta-view"
+version = "0.1.0"
+dependencies = [
+ "karta-analysis",
+ "karta-index",
+ "karta-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
 name = "karta-viz-server"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-view",
  "serde",
  "serde_json",
  "tempfile",
@@ -568,7 +603,7 @@ dependencies = [
 name = "karta-viz-web"
 version = "0.1.0"
 dependencies = [
- "karta-core",
+ "karta-view",
  "serde",
  "serde_json",
  "wasm-bindgen",

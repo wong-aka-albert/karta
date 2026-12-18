@@ -1,7 +1,7 @@
 //! JavaScript / TypeScript 的业务 CFG 降级器:AST → 语言无关的 [`CfgOutline`]。
 //!
 //! 本文件只做 JS/TS 自己的语法归类,控制流拼装(分支扇出、循环回边、早退终态、
-//! 稳定 ID)全部交给 [`karta_core::CfgBuilder`]。JS 与 TS 共用同一套语句映射,
+//! 稳定 ID)全部交给 [`karta_analysis::CfgBuilder`]。JS 与 TS 共用同一套语句映射,
 //! 具体 grammar 与 `.tsx` 选择由调用方传入的语言决定。
 //!
 //! 覆盖面:
@@ -27,7 +27,7 @@
 //!   注释既不生成 `ActionBlock` 也不影响分支;
 //! - 嵌套函数/标签跳转、生成器等未覆盖语法安全落 `OpaqueStep`。
 
-use karta_core::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, EffectKind,
     FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
 };
@@ -787,7 +787,7 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{CfgEdgeKind, CfgNodeKind};
+    use karta_analysis::{CfgEdgeKind, CfgNodeKind};
 
     fn lower_source(source: &str, target: FnCfgTarget, language: Language) -> BusinessCfg {
         let file = SourceFile {
@@ -845,7 +845,7 @@ mod tests {
             .unwrap_or_else(|| panic!("缺少节点 {needle}:{:?}", labels(cfg)))
     }
 
-    fn switch_head(cfg: &BusinessCfg) -> karta_core::CfgNode {
+    fn switch_head(cfg: &BusinessCfg) -> karta_analysis::CfgNode {
         cfg.nodes
             .iter()
             .find(|node| node.kind == CfgNodeKind::BranchHead)
@@ -1143,7 +1143,7 @@ export async function middleware(req: Request) {
             .find(|node| node.kind == CfgNodeKind::Continuation)
             .expect("next.run 必须标续体");
         assert_eq!(continuation.label, "next.run(req)");
-        assert!(karta_core::split_onion_cfg(&cfg).has_post_phase);
+        assert!(karta_analysis::split_onion_cfg(&cfg).has_post_phase);
     }
 
     #[test]
@@ -1201,7 +1201,7 @@ class Handler {
         );
         // `finally` 体在源码里只有一份;核心会按"每条早退各自走一遍 `finally`"
         // 复制节点以保留各自的终态语义,因此这里只断言来源唯一(同一行)。
-        let finally_nodes: Vec<&karta_core::CfgNode> = cfg
+        let finally_nodes: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.label.starts_with("metrics.inc("))
@@ -1392,7 +1392,7 @@ function run(code) {
             "`case 1` 必须是一路独立分支:{:?}",
             labels(&cfg)
         );
-        let tails: Vec<&karta_core::CfgEdge> = cfg.outgoing(&log).collect();
+        let tails: Vec<&karta_analysis::CfgEdge> = cfg.outgoing(&log).collect();
         assert_eq!(
             tails.len(),
             1,
@@ -1566,7 +1566,7 @@ export async function middleware(ctx, next) {
             .find(|node| node.kind == CfgNodeKind::Continuation)
             .expect("裸 next() 必须标续体");
         assert_eq!(continuation.label, "next()");
-        assert!(karta_core::split_onion_cfg(&cfg).has_post_phase);
+        assert!(karta_analysis::split_onion_cfg(&cfg).has_post_phase);
     }
 
     /// `R2-M4①`:`NextResponse.next()` 是 Next.js 中间件的续体点。

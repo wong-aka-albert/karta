@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-karta-core = { path = "../karta-core" }
+karta-view = { path = "../karta-view" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

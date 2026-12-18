@@ -22,18 +22,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use karta_core::{
+use karta_index::{
     DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, MiddlewareScope, PipelineSlot,
     SourceFile, http_endpoint_id,
 };
 
-use super::{
+use super::common::{
     CodeStyle, MiddlewareSpec, body_lines, code_only, find_needle, path_literal,
     status_from_http_const, status_from_number, strip_comments, unique_node,
 };
-use crate::methods::{join_path, standard_method};
-use crate::prefix::{Prefix, Prefixes};
-use crate::text;
+use crate::contracts::prefix::{Prefix, Prefixes};
+use crate::support::methods::{join_path, standard_method};
+use crate::support::text;
 
 /// 一条 `Use(...)` 声明(隐式 `gin.Default()` 预置链也归入此结构)。
 #[derive(Debug, Clone)]

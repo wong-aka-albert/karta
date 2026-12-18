@@ -8,7 +8,7 @@
 //! - [`type_name`] —从类型语法节点取展示名;
 //!
 //! 所有函数都是纯字符串运算:解析器不碰 I/O,"文件是否存在"由索引在合并边时
-//! 丢弃(见 `karta_core::index`)。
+//! 丢弃(见 `karta_analysis::index`)。
 //! 候选文件按 Rust 模块约定给出(`a/b.rs` 与 `a/b/mod.rs`),不做大小写转换。
 
 /// 目录分隔符统一用 `/`。
@@ -193,7 +193,7 @@ fn file_module_parts(caller: &str) -> Option<(&str, Vec<&str>)> {
 ///
 /// 候选不存在就由索引丢掉,所以宁可把布局列全。
 ///
-/// 包名里的 `-` 在 `use` 里写成 `_`(`karta-core` → `karta_core`),
+/// 包名里的 `-` 在 `use` 里写成 `_`(`karta-model` → `karta_model`),
 /// 两种拼法都要给:只按 `use` 里的写法找,带连字符的 crate 目录永远匹配不上。
 fn cross_crate_roots(name: &str) -> Vec<String> {
     let hyphenated = name.replace('_', "-");

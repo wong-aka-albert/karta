@@ -3,12 +3,12 @@
 //! 测试夹具刻意使用"真实框架写法"的最小片段,并覆盖动态 URL 不误报、路径归一、
 //! 无 handler 的保守回退与结果确定性。
 
-use karta_core::{
+use karta_index::{
     ArtifactExtractor, Confidence, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
 };
 
 use crate::ContractExtractor;
-use crate::text;
+use crate::support::text;
 
 /// 构造一个最小 AST 既有节点(函数/方法)。
 fn function(id: &str, label: &str, file: &str, line: u32, end_line: u32) -> Node {
@@ -89,11 +89,11 @@ fn contract_extractor_claims_only_proto_and_openapi() {
     assert_eq!(extractor.name(), "contracts");
     assert_eq!(
         extractor.detect_artifact("api/service.proto"),
-        Some(karta_core::ArtifactFileKind::Proto)
+        Some(karta_index::ArtifactFileKind::Proto)
     );
     assert_eq!(
         extractor.detect_artifact("docs/openapi.json"),
-        Some(karta_core::ArtifactFileKind::OpenApiJson)
+        Some(karta_index::ArtifactFileKind::OpenApiJson)
     );
     assert_eq!(extractor.detect_artifact("db/migrations/001.sql"), None);
     assert_eq!(extractor.detect_artifact("prisma/schema.prisma"), None);
@@ -113,17 +113,17 @@ fn registry_registers_contract_and_data_extractors_exactly() {
         .artifact_for("db/migrations/001.sql")
         .expect("sql 归数据提取器");
     assert_eq!(sql.0.name(), "data");
-    assert_eq!(sql.1, karta_core::ArtifactFileKind::Sql);
+    assert_eq!(sql.1, karta_index::ArtifactFileKind::Sql);
     let prisma = registry
         .artifact_for("prisma/schema.prisma")
         .expect("prisma 归数据提取器");
     assert_eq!(prisma.0.name(), "data");
-    assert_eq!(prisma.1, karta_core::ArtifactFileKind::Prisma);
+    assert_eq!(prisma.1, karta_index::ArtifactFileKind::Prisma);
     let asyncapi = registry
         .artifact_for("docs/asyncapi.json")
         .expect("asyncapi 归事件提取器");
     assert_eq!(asyncapi.0.name(), "events");
-    assert_eq!(asyncapi.1, karta_core::ArtifactFileKind::AsyncApiJson);
+    assert_eq!(asyncapi.1, karta_index::ArtifactFileKind::AsyncApiJson);
     // OpenAPI 仍归契约提取器,两者不许抢。
     let openapi = registry
         .artifact_for("docs/openapi.json")
@@ -153,11 +153,11 @@ fn data_extractor_claims_only_sql_and_prisma() {
     assert_eq!(extractor.name(), "data");
     assert_eq!(
         extractor.detect_artifact("db/migrations/001.sql"),
-        Some(karta_core::ArtifactFileKind::Sql)
+        Some(karta_index::ArtifactFileKind::Sql)
     );
     assert_eq!(
         extractor.detect_artifact("prisma/schema.prisma"),
-        Some(karta_core::ArtifactFileKind::Prisma)
+        Some(karta_index::ArtifactFileKind::Prisma)
     );
     assert_eq!(extractor.detect_artifact("api/service.proto"), None);
     assert_eq!(extractor.detect_artifact("docs/openapi.json"), None);
@@ -276,7 +276,7 @@ fn openapi_malformed_json_is_an_error() {
 #[test]
 fn cross_file_nest_records_a_mount_fact() {
     // `.nest("/api", routes::public::router())`:被挂载的是**另一个文件里的函数**,
-    // 单文件视野解不出前缀,只能记事实,由 `karta_core::mount` 合并后落到端点上。
+    // 单文件视野解不出前缀,只能记事实,由 `karta_index::mount` 合并后落到端点上。
     let source = r#"
 fn app() -> Router {
     Router::new()
@@ -1006,7 +1006,7 @@ app.get("/api/real", real);
 #[test]
 fn masking_preserves_line_numbers() {
     let source = "let a = 1;\nlet raw = r#\"\nline\nline\n\"#;\nlet b = 2;\n";
-    let masked = crate::mask::mask(Language::Rust, source);
+    let masked = crate::support::mask::mask(Language::Rust, source);
     assert_eq!(masked.lines().count(), source.lines().count());
     assert!(!masked.contains("line\nline"));
     assert!(masked.contains("let b = 2;"));
@@ -1079,7 +1079,7 @@ fn cross_file_named_handler_becomes_a_handled_by_reference_not_a_guess() {
         vec!["endpoint:http:GET:/api/users"]
     );
     assert!(fragment.edges.is_empty(), "不猜同文件处理器");
-    let references: Vec<&karta_core::UnresolvedRef> = fragment
+    let references: Vec<&karta_index::UnresolvedRef> = fragment
         .unresolved
         .iter()
         .filter(|reference| reference.relation == Relation::HandledBy)

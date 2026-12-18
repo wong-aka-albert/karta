@@ -2,8 +2,8 @@
 //!
 //! 每个用例都是"一段源码 → 断言节点/边集合",不依赖文件系统。
 
-use karta_core::UnresolvedRef;
-use karta_core::{
+use karta_analysis::UnresolvedRef;
+use karta_analysis::{
     Confidence, EdgeScope, Extractor, FileFragment, Language, Node, NodeKind, Relation, SourceFile,
 };
 
@@ -463,7 +463,7 @@ fn pub_use_reexports_become_file_imports() {
 fn hyphenated_crate_directories_are_candidates() {
     // 包名带连字符时 `use` 里写的是下划线,目录名是连字符:
     // 只按下划线找会一条边都落不下来。
-    let source = "use karta_core::graph::Graph;\n";
+    let source = "use karta_model::graph::Graph;\n";
     let fragment = fragment("crates/karta-rust/src/walk.rs", source);
     let mut imports: Vec<String> = fragment
         .edges
@@ -473,8 +473,8 @@ fn hyphenated_crate_directories_are_candidates() {
         .collect();
     imports.sort();
     for expected in [
-        "file:crates/karta-core/src/graph.rs",
-        "file:crates/karta-core/src/graph/mod.rs",
+        "file:crates/karta-model/src/graph.rs",
+        "file:crates/karta-model/src/graph/mod.rs",
     ] {
         assert!(
             imports.iter().any(|import| import == expected),
@@ -485,7 +485,7 @@ fn hyphenated_crate_directories_are_candidates() {
     assert!(
         !imports
             .iter()
-            .any(|import| import == "file:crates/karta-core/src/lib.rs"),
+            .any(|import| import == "file:crates/karta-model/src/lib.rs"),
         "不该再有 crate 根边:{imports:?}"
     );
 }

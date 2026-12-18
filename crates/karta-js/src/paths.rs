@@ -8,7 +8,7 @@
 //! 候选不存在时由索引统一丢弃,所以这里可以宽容地多给几个
 //! (`x`、`x.js`、`x/index.js`)。
 
-use karta_core::{dir_of, strip_quotes};
+use karta_analysis::{dir_of, strip_quotes};
 
 /// JS/TS 相对导入可以省略的扩展名。
 pub(crate) const MODULE_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "d.ts"];

@@ -1,20 +1,20 @@
 //! MCP 宿主侧的受控源码读取器。
 //!
 //! 本文件包含:
-//! - [`WorkspaceSourceReader`] —工作区相对路径 → [`karta_core::SourceSlice`] 的唯一入口;
-//! - [`fnv1a64_hex`] —与 `karta_core` 清单 `FileStamp::hash` 同算法的内容戳。
+//! - [`WorkspaceSourceReader`] —工作区相对路径 → [`karta_view::SourceSlice`] 的唯一入口;
+//! - [`fnv1a64_hex`] —与 `karta_view` 清单 `FileStamp::hash` 同算法的内容戳。
 //!
 //! 边界:这里只做"安全读盘 + 语言识别 + 内容戳",不做任何图算法;ICFG 构建在
-//! `karta_core::build_business_icfg`。安全规则与 `karta-viz-server` 的同名读取器一致
+//! `karta_view::build_business_icfg`。安全规则与 `karta-viz-server` 的同名读取器一致
 //! (绝对路径/盘符/`..`/符号链接逃逸/超限文件全部拒绝),两个宿主 crate 不互相依赖,
 //! 所以各留一份实现。
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use karta_core::{IndexOptions, KartaError, Language, SourceReader, SourceSlice};
+use karta_view::{IndexOptions, KartaError, Language, SourceReader, SourceSlice};
 
-/// 单文件 FNV-1a 64 内容戳;必须与 `karta_core` 的清单算法逐字节一致。
+/// 单文件 FNV-1a 64 内容戳;必须与 `karta_view` 的清单算法逐字节一致。
 pub fn fnv1a64_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -77,7 +77,7 @@ impl WorkspaceSourceReader {
     }
 
     /// 校验并读取字节;工作区外文件报错,缺失/超限文件返回 `Ok(None)`。
-    fn load(&self, rel_path: &str) -> karta_core::Result<Option<(String, Vec<u8>)>> {
+    fn load(&self, rel_path: &str) -> karta_view::Result<Option<(String, Vec<u8>)>> {
         let relative = Self::relative(rel_path)
             .ok_or_else(|| KartaError::Unsupported(format!("拒绝不安全的源码路径: {rel_path}")))?;
         let Ok(root) = fs::canonicalize(&self.root) else {
@@ -109,7 +109,7 @@ impl WorkspaceSourceReader {
 }
 
 impl SourceReader for WorkspaceSourceReader {
-    fn read_source(&self, rel_path: &str) -> karta_core::Result<Option<SourceSlice>> {
+    fn read_source(&self, rel_path: &str) -> karta_view::Result<Option<SourceSlice>> {
         let Some((path, bytes)) = self.load(rel_path)? else {
             return Ok(None);
         };

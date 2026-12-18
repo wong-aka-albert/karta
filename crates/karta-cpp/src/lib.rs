@@ -5,7 +5,7 @@
 //! - 模块装配:`walk`(AST 遍历)、`paths`(`#include` → 候选文件)、`builtins`(内建名表);
 //! - 测试模块声明。
 //!
-//! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
+//! 解析纪律与 ID/作用域/消歧规则由 [`karta_analysis::FragmentBuilder`] 提供,
 //! 本 crate 只负责 C/C++ 自己的 AST 判断与导入路径策略。
 //!
 //! 抽取范围:
@@ -29,7 +29,7 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use karta_core::{
+use karta_analysis::{
     BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
 };
 

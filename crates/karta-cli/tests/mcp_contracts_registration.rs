@@ -1,6 +1,6 @@
 //! 组装层(`karta-cli`)的 MCP 制品注册与契约可见性集成测试。
 //!
-//! `karta-mcp` 只向下依赖 `karta-core`,不直接依赖 `karta-artifacts`;制品注册表由
+//! `karta-mcp` 只向下依赖 `karta-view`,不直接依赖 `karta-artifacts`;制品注册表由
 //! 组装层 `karta-cli` 统一装配并用于建图,再交给 `GraphService` 消费。本文件包含:
 //! - [`artifact_registry_is_the_shared_contract_and_data_extractor`] —注册名与认领口径;
 //! - [`index_with_artifacts_makes_contracts_visible_to_graph_service`] —用
@@ -12,11 +12,11 @@
 use std::collections::BTreeSet;
 
 use karta_artifacts::{ContractExtractor, registry};
-use karta_core::{
+use karta_mcp::tools;
+use karta_view::{
     ArtifactExtractor, Extractor, ExtractorRegistry, IndexOptions, Language, NodeKind, SourceFile,
     build_index_with_artifacts,
 };
-use karta_mcp::tools;
 
 const MCP_TOOLS_RS: &str = include_str!("../../karta-mcp/src/tools.rs");
 
@@ -101,10 +101,10 @@ fn mcp_definitions_match_discovered_tool_contracts() {
         .iter()
         .filter(|node| node.kind == NodeKind::ApiEndpoint)
     {
-        let handled: Vec<&karta_core::Edge> = fragment
+        let handled: Vec<&karta_view::Edge> = fragment
             .edges
             .iter()
-            .filter(|edge| edge.src == node.id && edge.relation == karta_core::Relation::HandledBy)
+            .filter(|edge| edge.src == node.id && edge.relation == karta_view::Relation::HandledBy)
             .collect();
         assert_eq!(handled.len(), 1, "{} 应有一条 handled_by", node.id);
         let handler = parsed
@@ -136,7 +136,7 @@ fn mcp_definitions_match_discovered_tool_contracts() {
     let handled = fragment
         .edges
         .iter()
-        .find(|edge| edge.src == trace.id && edge.relation == karta_core::Relation::HandledBy)
+        .find(|edge| edge.src == trace.id && edge.relation == karta_view::Relation::HandledBy)
         .expect("trace_path 的 handled_by");
     assert!(
         handled.dst.ends_with("::trace_path_tool"),

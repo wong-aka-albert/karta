@@ -1,0 +1,19 @@
+[package]
+name = "karta-model"
+description = "Host-agnostic graph model, shared pure data contracts and low-level utilities"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["fs"]
+fs = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

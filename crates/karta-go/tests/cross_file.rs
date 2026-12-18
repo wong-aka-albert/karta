@@ -8,7 +8,7 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_analysis::{
     Confidence, EdgeScope, ExtractorRegistry, Graph, IndexCache, IndexOptions, IndexResult,
     Relation, build_index_cached,
 };

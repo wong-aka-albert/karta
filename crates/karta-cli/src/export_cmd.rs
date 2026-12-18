@@ -7,19 +7,19 @@
 //! - [`fences`] —Markdown 围栏解析(属性、代码块边界、错误定位)。
 //!
 //! 纪律:
-//! - 视图计算全部复用 `karta-core` 的既有投影,CLI 只做参数适配;
+//! - 视图计算全部复用 `karta-view` 的既有投影,CLI 只做参数适配;
 //! - 写文件一律临时文件 + 原子 rename;`--sync` 遇到未闭合/嵌套错乱直接报错,绝不改坏文档;
 //! - `--check` 只比对不写盘,任何过期围栏都以 `Err` 结束进程(CI 文档门禁)。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use karta_core::export::{
+use karta_view::export::{
     ExportDocument, ExportFormat, ExportRequest, ExportView, ExportViewOptions, export_view,
 };
-use karta_core::graph::Graph;
-use karta_core::view::ArchSpec;
-use karta_core::{GraphFile, find_arch_spec, load_arch_spec};
+use karta_view::graph::Graph;
+use karta_view::view::ArchSpec;
+use karta_view::{GraphFile, find_arch_spec, load_arch_spec};
 
 /// `karta export` 的 clap 参数。
 #[derive(Debug, Clone, clap::Args)]

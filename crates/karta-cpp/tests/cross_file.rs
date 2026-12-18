@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_analysis::{
     Confidence, ExtractorRegistry, Graph, IndexManifest, IndexOptions, Relation, build_index,
 };
 use karta_cpp::CppExtractor;

@@ -1,0 +1,29 @@
+[package]
+name = "karta-view"
+description = "Read-only graph projections, architecture reflection and diagram exports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["fs"]
+fs = [
+    "karta-analysis/fs",
+    "karta-index/fs",
+    "karta-model/fs",
+    "dep:toml",
+    "dep:toml_edit",
+]
+
+[dependencies]
+karta-model = { path = "../karta-model", default-features = false }
+karta-index = { path = "../karta-index", default-features = false }
+karta-analysis = { path = "../karta-analysis", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

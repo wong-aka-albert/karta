@@ -2,7 +2,7 @@
 //!
 //! 这张表只回答一个问题:「这个名字是不是语言/标准库自带的」。
 //! 真正决定是否丢掉一条类型关系的,是**定义感知**的过滤——本文件若真的声明了同名
-//! 类型,内建名照样要发射(见 [`karta_core::FragmentBuilder::emit_type_relation`])。
+//! 类型,内建名照样要发射(见 [`karta_analysis::FragmentBuilder::emit_type_relation`])。
 //!
 //! 边界:纯数据表 + 一次线性查找,不碰 AST、不认识节点种类。
 

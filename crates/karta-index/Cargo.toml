@@ -1,0 +1,21 @@
+[package]
+name = "karta-index"
+description = "File discovery, extraction protocol, linking, incremental sessions and graph persistence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["fs"]
+fs = ["karta-model/fs", "dep:ignore"]
+
+[dependencies]
+karta-model = { path = "../karta-model", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ignore = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

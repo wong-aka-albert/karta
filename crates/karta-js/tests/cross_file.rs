@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_analysis::{
     Confidence, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions, IndexResult,
     Relation, build_index_cached, display_path,
 };
@@ -79,8 +79,12 @@ fn targets(graph: &Graph, src: &str, relation: Relation) -> Vec<String> {
 }
 
 /// 边的目标 → 作用域(同一目标多行时取第一条,测试里都只有一条)。
-fn scopes(graph: &Graph, src: &str, relation: Relation) -> Vec<(String, karta_core::EdgeScope)> {
-    let mut edges: Vec<(String, karta_core::EdgeScope)> = graph
+fn scopes(
+    graph: &Graph,
+    src: &str,
+    relation: Relation,
+) -> Vec<(String, karta_analysis::EdgeScope)> {
+    let mut edges: Vec<(String, karta_analysis::EdgeScope)> = graph
         .out_edges(src)
         .filter(|edge| edge.relation == relation)
         .map(|edge| (edge.dst.clone(), edge.scope))
@@ -134,14 +138,14 @@ fn barrel_type_only_and_test_scopes_survive_indexing() {
         barrel
             .iter()
             .any(|(target, scope)| target == "file:web/lib/core.ts"
-                && *scope == karta_core::EdgeScope::Production),
+                && *scope == karta_analysis::EdgeScope::Production),
         "barrel 值重导出应为 Production:{barrel:?}"
     );
     assert!(
         barrel
             .iter()
             .any(|(target, scope)| target == "file:web/lib/types.ts"
-                && *scope == karta_core::EdgeScope::TypeOnly),
+                && *scope == karta_analysis::EdgeScope::TypeOnly),
         "barrel 类型重导出应为 TypeOnly:{barrel:?}"
     );
 
@@ -151,21 +155,21 @@ fn barrel_type_only_and_test_scopes_survive_indexing() {
         app_imports
             .iter()
             .any(|(target, scope)| target == "file:web/lib/types.ts"
-                && *scope == karta_core::EdgeScope::TypeOnly),
+                && *scope == karta_analysis::EdgeScope::TypeOnly),
         "`import type` 的导入边应为 TypeOnly:{app_imports:?}"
     );
     assert!(
         app_imports
             .iter()
             .any(|(target, scope)| target == "file:web/lib/core.ts"
-                && *scope == karta_core::EdgeScope::Production),
+                && *scope == karta_analysis::EdgeScope::Production),
         "普通导入应为 Production:{app_imports:?}"
     );
     assert_eq!(
         scopes(graph, "web/lib/app.ts::run", Relation::References),
         vec![(
             "web/lib/types.ts::Model".to_string(),
-            karta_core::EdgeScope::TypeOnly
+            karta_analysis::EdgeScope::TypeOnly
         )],
         "类型注解位置的跨文件引用要标 TypeOnly"
     );
@@ -173,7 +177,7 @@ fn barrel_type_only_and_test_scopes_survive_indexing() {
         scopes(graph, "web/lib/app.ts::run", Relation::Calls),
         vec![(
             "web/lib/core.ts::compute".to_string(),
-            karta_core::EdgeScope::Production
+            karta_analysis::EdgeScope::Production
         )]
     );
 
@@ -182,7 +186,7 @@ fn barrel_type_only_and_test_scopes_survive_indexing() {
         scopes(graph, "web/lib/app.test.ts::checks", Relation::Calls),
         vec![(
             "web/lib/core.ts::compute".to_string(),
-            karta_core::EdgeScope::Test
+            karta_analysis::EdgeScope::Test
         )],
         "`*.test.ts` 里的跨文件调用要标 Test"
     );

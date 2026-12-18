@@ -1,7 +1,7 @@
 //! Python 的导入路径 → 候选文件(纯字符串运算,不碰 I/O)。
 //!
 //! 本文件只保留 Python 自己的那条映射:[`dotted_candidates`]。
-//! `dir_of` / `strip_quotes` 这类通用纯函数直接用 [`karta_core`] 的公共版本,
+//! `dir_of` / `strip_quotes` 这类通用纯函数直接用 [`karta_analysis`] 的公共版本,
 //! 不再本地复制一份。
 //!
 //! 候选不存在时由索引统一丢弃,所以这里可以宽容地多给几个
@@ -15,7 +15,7 @@
 //!   `from .core import Thing` 会落成 `file:pkg/__init__.py --imports--> file:pkg/core.py`,
 //!   这就是「重导出事实」,跨文件的再导出传播由链接阶段(`link.rs`)完成。
 
-use karta_core::dir_of;
+use karta_analysis::dir_of;
 
 /// Python 点分模块 → 候选文件。
 ///

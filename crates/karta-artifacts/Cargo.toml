@@ -7,10 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-karta-core = { path = "../karta-core" }
+karta-index = { path = "../karta-index" }
 serde_json = { workspace = true }
 # 静态解析 Cargo.toml / pyproject.toml(`src/manifests.rs`)。
-# 绝不进 `karta-core` 默认特性或 `karta-viz-web` 依赖树;本 crate 也不执行任何构建命令。
+# 绝不进 `karta-view` 默认特性或 `karta-viz-web` 依赖树;本 crate 也不执行任何构建命令。
 toml = { workspace = true }
 # SQL DDL/迁移与源码嵌入式 SQL 的 AST 解析(Phase 2B)。
 # 只开 `std`;serde/bigdecimal/visitor/recursive-protection 等可选特性全部关闭。

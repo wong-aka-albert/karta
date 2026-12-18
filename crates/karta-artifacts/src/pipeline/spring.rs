@@ -26,16 +26,16 @@
 
 use std::collections::BTreeSet;
 
-use karta_core::{
+use karta_index::{
     DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, MiddlewareScope, PipelineSlot,
     SourceFile,
 };
 
-use super::{
+use super::common::{
     CodeStyle, MiddlewareSpec, brace_delta, code_only, is_test_path, status_from_http_const,
     status_from_number, unique_node,
 };
-use crate::text;
+use crate::support::text;
 
 /// 各阶段排序带宽(同一槽位内按带 + 组内序号稳定排序)。
 const BAND_FILTER: i32 = 1_000;

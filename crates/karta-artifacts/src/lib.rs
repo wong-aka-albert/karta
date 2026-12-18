@@ -1,7 +1,7 @@
 //! `karta-artifacts`:非 AST 制品的契约与数据模型提取(Phase 2A/2B)。
 //!
 //! 本 crate 只做「源码/工程制品 → [`FileFragment`]」,不实现图遍历、查询或落盘:
-//! 文件发现、增量缓存、链接与审计都在 `karta-core` 里。组装层宿主(`karta-cli`)通过
+//! 文件发现、增量缓存与链接在 `karta-index`,查询、审计与投影在 `karta-analysis`/`karta-view`。组装层宿主(`karta-cli`)通过
 //! [`registry`] 拿到统一的 [`ArtifactRegistry`],传给
 //! `build_index_cached_with_artifacts` 即可;`karta-mcp` 不直接依赖本 crate。
 //!
@@ -19,8 +19,8 @@
 //!   (+`app.use(prefix, router)`);Python FastAPI/Flask 装饰器(+`APIRouter(prefix=)`
 //!   /`include_router(prefix=)`);Go Gin 方法路由(+`Group(prefix)`);Java Spring
 //!   `@GetMapping`/`@RequestMapping`(+类级 `@RequestMapping` 前缀);注册与调用两侧
-//!   共用按 HTTP method 分桶的**段前缀 Trie**([`route_trie`],实现放在
-//!   `karta_core::route`):逐段匹配、重复 pattern 去重、同精度多义直接放弃,不做跨段
+//!   共用按 HTTP method 分桶的**段前缀 Trie**([`contracts::route_trie`],实现放在
+//!   `karta_index::route`):逐段匹配、重复 pattern 去重、同精度多义直接放弃,不做跨段
 //!   substring/regex 猜测;同一实现也供核心链接阶段做**跨文件**参数路由汇合;
 //! - **HTTP 客户端**:JS/TS `fetch`/`axios.*`/封装型 `this.request(...)`,Rust
 //!   `reqwest::get`/`reqwest::Client`/`.send()` 链;
@@ -31,46 +31,32 @@
 //!   Diesel `table!`/`joinable!`、Prisma `model`/`@@map`/`@relation`、SQLAlchemy
 //!   `__tablename__`/`ForeignKey`,以及 Rust/TS/JS/Python 源码里的嵌入式 SQL。
 //!
-//! 依赖纪律:本 crate 是**唯一**允许依赖 `sqlparser` 的地方;`karta-core` 与
+//! 依赖纪律:本 crate 是**唯一**允许依赖 `sqlparser` 的地方;四个引擎 crate 与
 //! `karta-viz-web` 的依赖树里不得出现本 crate 或 `sqlparser`。
 
 #![forbid(unsafe_code)]
 
-mod builder;
-mod cache;
-mod clients;
+mod contracts;
 mod data;
-mod embedded;
 mod events;
 pub mod manifests;
-mod mask;
-mod mcp;
-mod methods;
-pub mod module_resolver;
-mod openapi;
-mod orm;
 mod pipeline;
-mod prefix;
-mod proto;
-mod route_trie;
-mod routes;
-mod sql;
-mod state_effects;
-mod text;
+mod support;
 
 #[cfg(test)]
 mod tests;
 
 use std::path::Path;
 
-use karta_core::{
+use karta_index::{
     ArtifactExtractor, ArtifactFileKind, ArtifactRegistry, ExtractorRegistry, FileFragment, Graph,
     IndexCache, IndexManifest, IndexOptions, IndexResult, KartaError, Result, SourceFile,
     build_index_cached_with_artifacts_and_manifests,
 };
 
-pub use data::DataExtractor;
-pub use events::EventExtractor;
+pub use data::data::DataExtractor;
+pub use events::events::EventExtractor;
+pub use manifests::module_resolver;
 
 /// 2A 契约提取器。
 ///
@@ -109,8 +95,8 @@ impl ArtifactExtractor for ContractExtractor {
 
     fn extract_artifact(&self, path: &str, source: &str) -> Result<FileFragment> {
         match ArtifactFileKind::from_path(path) {
-            Some(ArtifactFileKind::Proto) => Ok(proto::extract(path, source)),
-            Some(ArtifactFileKind::OpenApiJson) => openapi::extract(path, source),
+            Some(ArtifactFileKind::Proto) => Ok(contracts::proto::extract(path, source)),
+            Some(ArtifactFileKind::OpenApiJson) => contracts::openapi::extract(path, source),
             Some(
                 ArtifactFileKind::Sql | ArtifactFileKind::Prisma | ArtifactFileKind::AsyncApiJson,
             ) => Err(KartaError::Unsupported(format!(
@@ -126,16 +112,16 @@ impl ArtifactExtractor for ContractExtractor {
         existing: &FileFragment,
     ) -> Result<FileFragment> {
         // 先遮蔽多行字符串/块注释:测试夹具与文档里的示例路由不能变成真实端点。
-        let masked = mask::mask(file.language, file.source);
+        let masked = support::mask::mask(file.language, file.source);
         let masked_file = SourceFile {
             path: file.path,
             source: masked.as_ref(),
             language: file.language,
         };
-        let mut builder = builder::Builder::new(file.path, &existing.nodes);
-        routes::scan(&masked_file, &mut builder);
-        clients::scan(&masked_file, &mut builder);
-        mcp::scan(&masked_file, &mut builder);
+        let mut builder = support::builder::Builder::new(file.path, &existing.nodes);
+        contracts::routes::scan(&masked_file, &mut builder);
+        contracts::clients::scan(&masked_file, &mut builder);
+        contracts::mcp::scan(&masked_file, &mut builder);
         let mut fragment = builder.finish();
         // 请求管道/DI/异常/前端拦截器:只读文本与既有 AST 元数据,不执行被索引代码。
         // 与主语言提取器已产出的流程事实合并(排序与去重由 `FlowFileFacts::merge` 保证)。
@@ -144,7 +130,7 @@ impl ArtifactExtractor for ContractExtractor {
             .merge(pipeline::scan(&masked_file, existing));
         fragment
             .flow_facts
-            .merge(state_effects::extract(file, existing));
+            .merge(data::state_effects::extract(file, existing));
         Ok(fragment)
     }
 }

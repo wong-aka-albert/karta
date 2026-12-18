@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-karta-core = { path = "../karta-core" }
+karta-analysis = { path = "../karta-analysis" }
 karta-treesitter = { path = "../karta-treesitter" }
 tree-sitter-python = { workspace = true }
 

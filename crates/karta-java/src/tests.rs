@@ -2,7 +2,9 @@
 //!
 //! 每个用例都是"一段源码 → 断言节点/边集合",不依赖文件系统。
 
-use karta_core::{EdgeScope, Extractor, FileFragment, Language, NodeKind, Relation, SourceFile};
+use karta_analysis::{
+    EdgeScope, Extractor, FileFragment, Language, NodeKind, Relation, SourceFile,
+};
 
 use crate::JavaExtractor;
 use crate::paths::java_import_candidates_for;

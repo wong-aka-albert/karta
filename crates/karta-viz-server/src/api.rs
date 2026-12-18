@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use karta_core::{
+use karta_view::{
     ARCH_SPEC_FILE, AnalysisMode, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView,
     ButterflyOptions, ClusterOptions, ContractHealth, ContractOptions, ContractProtocol,
     ContributingOptions, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS,
@@ -294,7 +294,7 @@ impl Bridge {
                 status.root = display_path(&snapshot.root);
                 status.stale = detect_stale(
                     &snapshot.root,
-                    &karta_core::IndexOptions::default(),
+                    &karta_view::IndexOptions::default(),
                     &snapshot.manifest,
                 )
                 .ok();
@@ -1614,7 +1614,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
 
-    use karta_core::{
+    use karta_view::{
         Confidence, Edge, Graph, GraphFile, IndexManifest, LanguageCoverage, Node, NodeKind,
         Relation, UnresolvedRef,
     };
@@ -3493,23 +3493,23 @@ reason = "a 不得依赖别人"
         let mut manifest = IndexManifest::new(&root, "rust");
         manifest.files.insert(
             handler_file.into(),
-            karta_core::FileStamp {
+            karta_view::FileStamp {
                 size: handler_source.len() as u64,
                 mtime_ms: 1,
                 // 故意写错:磁盘内容戳一定与它不同。
                 hash: "0000000000000000".into(),
                 lines: 3,
-                ..karta_core::FileStamp::default()
+                ..karta_view::FileStamp::default()
             },
         );
         manifest.files.insert(
             store_file.into(),
-            karta_core::FileStamp {
+            karta_view::FileStamp {
                 size: store_source.len() as u64,
                 mtime_ms: 1,
                 hash: crate::bridge::fnv1a64_hex(store_source.as_bytes()),
                 lines: 1,
-                ..karta_core::FileStamp::default()
+                ..karta_view::FileStamp::default()
             },
         );
         (dir, graph, manifest)
@@ -3612,11 +3612,11 @@ reason = "a 不得依赖别人"
         let mut bundle = FlowSnapshotBundle::default();
         let mut view = BusinessFlowView {
             analysis_mode: AnalysisMode::FullIcfg,
-            entry: Some(karta_core::EntryCandidate {
+            entry: Some(karta_view::EntryCandidate {
                 id: entry.into(),
                 label: "/api/orders".into(),
                 kind: NodeKind::ApiEndpoint,
-                entry_kind: karta_core::EntryKind::HttpEndpoint,
+                entry_kind: karta_view::EntryKind::HttpEndpoint,
                 file: "crates/api/src/handler.rs".into(),
                 line: 1,
                 group: "crates".into(),
@@ -3626,17 +3626,17 @@ reason = "a 不得依赖别人"
             }),
             ..BusinessFlowView::default()
         };
-        view.icfg_nodes.push(karta_core::IcfgNode {
+        view.icfg_nodes.push(karta_view::IcfgNode {
             id: node_id.into(),
             label: node_id.into(),
             file: "crates/api/src/handler.rs".into(),
             line: 1,
-            ..karta_core::IcfgNode::default()
+            ..karta_view::IcfgNode::default()
         });
-        view.decision_tree.push(karta_core::DecisionTreeNode {
+        view.decision_tree.push(karta_view::DecisionTreeNode {
             id: node_id.into(),
             label: node_id.into(),
-            ..karta_core::DecisionTreeNode::default()
+            ..karta_view::DecisionTreeNode::default()
         });
         bundle.views.insert(entry.into(), view);
         fs::create_dir_all(dir.path().join(".karta")).unwrap();
@@ -3896,7 +3896,7 @@ reason = "a 不得依赖别人"
 
     #[test]
     fn workspace_source_reader_rejects_escape_and_oversize() {
-        use karta_core::SourceReader;
+        use karta_view::SourceReader;
 
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("src")).unwrap();
@@ -3909,7 +3909,7 @@ reason = "a 不得依赖别人"
             .expect("文件存在");
         assert_eq!(slice.path, "src/a.rs");
         assert_eq!(slice.hash, crate::bridge::fnv1a64_hex(source.as_bytes()));
-        assert_eq!(slice.language, karta_core::Language::Rust);
+        assert_eq!(slice.language, karta_view::Language::Rust);
         assert_eq!(slice.source, source);
         assert_eq!(
             reader.digest("src/a.rs").as_deref(),
@@ -4080,11 +4080,11 @@ reason = "a 不得依赖别人"
         let mut manifest = IndexManifest::new(&root, extractor);
         manifest.files.insert(
             "src/lib.rs".into(),
-            karta_core::FileStamp {
+            karta_view::FileStamp {
                 size: source.len() as u64,
                 hash: crate::bridge::fnv1a64_hex(source.as_bytes()),
                 lines: 1,
-                ..karta_core::FileStamp::default()
+                ..karta_view::FileStamp::default()
             },
         );
         manifest.coverage.insert(

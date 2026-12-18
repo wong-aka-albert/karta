@@ -1,7 +1,7 @@
 //! C/C++ 的业务 CFG 降级器:AST → 语言无关的 [`CfgOutline`]。
 //!
 //! 本文件只做 C/C++ 自己的语法归类,控制流拼装(分支扇出、循环回边、早退终态、
-//! 稳定 ID)全部交给 [`karta_core::CfgBuilder`]。
+//! 稳定 ID)全部交给 [`karta_analysis::CfgBuilder`]。
 //!
 //! 覆盖面(保守但绝不空实现):
 //! - `if`/`switch`/`for`(区间 `for`)/`while`/`do` 覆盖分支与回边;循环的初始化、
@@ -15,7 +15,7 @@
 //! - `try`/`catch` 的异常边;函数级 `try`(`T f() try { … } catch (…) { … }`)的
 //!   `catch` 不再被当成普通语句丢掉;
 //! - `next(chain)` / `next->handle(req)` 标成
-//!   [`karta_core::CfgNodeKind::Continuation`](洋葱续体);C++ 没有统一的中间件语法,
+//!   [`karta_analysis::CfgNodeKind::Continuation`](洋葱续体);C++ 没有统一的中间件语法,
 //!   因此只认字面量 `next` 变量,`std::next(...)`、`iter.next()` 一律不猜;
 //! - 目标函数按 `name` + 行区间(`start_line`/`end_line`)选取:局部类方法、函数内
 //!   定义的内联回调不会被"包含回退"错选,名字不符时宁可显式降级;
@@ -24,7 +24,7 @@
 //! - 注释是具名 `extra` 节点:既不折叠成 `ActionBlock`,也不打断 `else`/`switch`/语句;
 //! - 模板、宏、lambda、`goto` 等未覆盖语法安全落 `OpaqueStep`(不崩溃、不静默跳过)。
 
-use karta_core::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, EffectKind,
     FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
 };
@@ -712,7 +712,7 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{CfgEdgeKind, CfgNodeKind, split_onion_cfg};
+    use karta_analysis::{CfgEdgeKind, CfgNodeKind, split_onion_cfg};
 
     fn lower_source(source: &str, target: FnCfgTarget) -> BusinessCfg {
         let file = SourceFile {
@@ -735,7 +735,7 @@ mod tests {
 
     /// 取标签以 `prefix` 开头的唯一节点 ID(重复即失败,防止穿透复制掩盖问题)。
     fn node_id(cfg: &BusinessCfg, prefix: &str) -> String {
-        let hits: Vec<&karta_core::CfgNode> = cfg
+        let hits: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.label.starts_with(prefix))
@@ -921,7 +921,7 @@ void pipeline(Request& req, Next* next) {
             source,
             FnCfgTarget::new("src/handler.cpp::pipeline", "pipeline", 2, 7),
         );
-        let continuations: Vec<&karta_core::CfgNode> = cfg
+        let continuations: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.kind == CfgNodeKind::Continuation)
@@ -1103,7 +1103,7 @@ Response run(int value) {
             .iter()
             .find(|node| node.kind == CfgNodeKind::BranchHead)
             .expect("缺少 switch 分支头");
-        let case_edges: Vec<&karta_core::CfgEdge> = cfg
+        let case_edges: Vec<&karta_analysis::CfgEdge> = cfg
             .outgoing(&control.id)
             .filter(|edge| edge.kind == CfgEdgeKind::BranchCase)
             .collect();
@@ -1113,7 +1113,7 @@ Response run(int value) {
             "case 1 / case 2 / default 应各一路:{case_edges:?}"
         );
         let log_id = node_id(&cfg, "log(");
-        let tails: Vec<&karta_core::CfgEdge> = cfg.outgoing(&log_id).collect();
+        let tails: Vec<&karta_analysis::CfgEdge> = cfg.outgoing(&log_id).collect();
         assert_eq!(
             tails.len(),
             1,
@@ -1320,7 +1320,7 @@ void run() {
             .iter()
             .find(|node| node.label.starts_with("next_index("))
             .unwrap_or_else(|| panic!("update 里的调用丢了:{:?}", labels(&cfg)));
-        let headers: Vec<&karta_core::CfgNode> = cfg
+        let headers: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.kind == CfgNodeKind::LoopHeader)

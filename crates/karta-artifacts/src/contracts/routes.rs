@@ -1,0 +1,1232 @@
+//! HTTP 服务端路由扫描:Rust(Axum/Actix/显式 method-path 分支)、JS/TS
+//! (Express/Fastify)、Python(FastAPI/Flask)、Go(Gin)、Java(Spring)。
+//!
+//! 本文件包含:
+//! - [`scan`] —按 [`Language`] 分派;
+//! - [`emit`]/[`emit_with_expr`] —端点 + `handled_by` 的统一落点(经
+//!   [`Builder::route`] 走段前缀 Trie,重复 pattern 去重);
+//! - `scan_rust`/`scan_js`/`scan_python`/`scan_go`/`scan_java` —各语言的保守扫描;
+//! - 前缀模型 [`super::prefix`] 的接线(`.nest`/`.use`/`Group`/`include_router`)。
+//!
+//! 保守边界:
+//! - 只有"方法 + 路径"都能静态确认才建 `ApiEndpoint`;
+//! - 路由挂在动态前缀(`nest(prefix, …)`、`Group(prefix)`、`include_router(prefix=…)`)下时,
+//!   整组路由丢弃,不退回局部路径(错误端点比漏端点更有害);
+//! - 同一归一 pattern(`/users/:id` 与 `/users/{userId}`)只登记一次,不会产出第二个端点;
+//! - handler 只认同文件唯一同名函数/方法;内联闭包/分发分支落到注册处所属函数或文件;
+//! - YAML、OpenAPI、`$ref`、运行时注册表、宏生成的路由一律不看。
+//!
+//! 精度:路由注册表 + 处理函数是源码静态归一化事实,`handled_by` 标
+//! [`karta_index::Provenance::StaticNormalized`];只能靠跨文件同名解析的具名 handler
+//! 保持默认的启发式档位,不抬精度。
+
+use karta_index::{Language, SourceFile};
+
+use super::prefix::{Prefix, Prefixes};
+use crate::support::builder::{Builder, Handler};
+use crate::support::methods::{join_path, standard_method};
+use crate::support::text;
+
+/// 扫描一个源码文件里的服务端路由。
+pub(crate) fn scan(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    match file.language {
+        Language::Rust => scan_rust(file, builder),
+        Language::TypeScript | Language::JavaScript => scan_js(file, builder),
+        Language::Python => scan_python(file, builder),
+        Language::Go => scan_go(file, builder),
+        Language::Java => scan_java(file, builder),
+        _ => {}
+    }
+}
+
+/// 产出一个端点与 `handled_by` 边。
+fn emit(
+    builder: &mut Builder<'_>,
+    prefix: &str,
+    raw_path: &str,
+    method: &str,
+    line: u32,
+    handler: Handler<'_>,
+) {
+    let full = join_path(prefix, raw_path);
+    let Some((id, first)) = builder.route(method, &full, line) else {
+        return;
+    };
+    if first {
+        builder.handled_by(&id, line, handler);
+    }
+}
+
+/// 同 [`emit`],但 handler 是一个表达式文本(标识符链 → 具名,否则内联)。
+fn emit_with_expr(
+    builder: &mut Builder<'_>,
+    prefix: &str,
+    raw_path: &str,
+    method: &str,
+    line: u32,
+    expression: &str,
+) {
+    let full = join_path(prefix, raw_path);
+    let Some((id, first)) = builder.route(method, &full, line) else {
+        return;
+    };
+    if !first {
+        return;
+    }
+    match text::ident_chain(expression) {
+        Some((qualifier, name)) => builder.handled_by(
+            &id,
+            line,
+            Handler::Named {
+                qualifier: &qualifier,
+                name: &name,
+            },
+        ),
+        None => builder.handled_by(&id, line, Handler::Inline),
+    }
+}
+
+/// 取参数区间里的整段路径字面量,并把行号落到字面量所在物理行。
+fn path_literal(text_line: &str, base_line: u32, span: (usize, usize)) -> Option<(String, u32)> {
+    let value = text::literal_arg(text_line, span)?;
+    let line = text::line_of_offset(text_line, base_line, span.0);
+    Some((value, line))
+}
+
+/// 前缀解析结果;`Unknown` 返回 `None`,调用方丢弃该变量上的路由。
+fn prefix_of(prefixes: &Prefixes, var: &str) -> Option<String> {
+    prefixes.of(var).value().map(str::to_string)
+}
+
+// ---------------------------------------------------------------------------
+// Rust
+// ---------------------------------------------------------------------------
+
+/// 一条待落地的 Axum 路由。
+struct AxumRoute {
+    line: u32,
+    raw_path: String,
+    methods: Vec<(String, String)>,
+    var: String,
+}
+
+/// Rust:Axum `.route`/`.nest`、Actix 属性、显式 `match (method, path)` 分支。
+fn scan_rust(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut prefixes = Prefixes::default();
+    let mut routes: Vec<AxumRoute> = Vec::new();
+    let mut chain_var: Option<String> = None;
+    let mut current_fn: Option<String> = None;
+    for (base, line_text) in text::logical_lines(file.source) {
+        let trimmed = line_text.trim_start();
+        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+            continue;
+        }
+        if let Some(name) = rust_fn_name(&line_text) {
+            current_fn = Some(name);
+        }
+        if let Some((var, target)) = rust_let_call(&line_text) {
+            prefixes.set_alias(&var, &target);
+        }
+        if line_text.contains("Router::new()") {
+            chain_var = let_var(&line_text);
+        } else if !line_text.trim_start().starts_with('.') && !line_text.trim().is_empty() {
+            chain_var = None;
+        }
+        let line_var = chain_var
+            .clone()
+            .or_else(|| current_fn.clone())
+            .unwrap_or_default();
+        for call in text::calls(&line_text) {
+            if call.name == "nest" {
+                let parent = call
+                    .receiver_tail()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| line_var.clone());
+                let Some(args) = text::split_args(&line_text, call.open) else {
+                    continue;
+                };
+                let Some(child_arg) = args.get(1) else {
+                    continue;
+                };
+                let child_text = line_text.get(child_arg.0..child_arg.1).unwrap_or("");
+                let Some(child) = text::last_ident_segment(child_text) else {
+                    continue;
+                };
+                let prefix = args
+                    .first()
+                    .and_then(|span| path_literal(&line_text, base, *span))
+                    .map_or(Prefix::Unknown, |(path, _)| Prefix::Static(path));
+                // `.nest("/api", routes::public::router())`:子路由是**另一个文件里的函数**,
+                // 单文件解不出前缀,记成挂载事实交给 `karta_index::mount`。
+                if let Some(target_text) = mount_target_path(child_text) {
+                    builder.mount(
+                        prefix.value().map(str::to_string),
+                        &target_text,
+                        current_fn.as_deref(),
+                        base,
+                    );
+                }
+                prefixes.add_nest(&parent, &child, prefix);
+            } else if call.name == "merge" {
+                // `.merge(child::router())`:不加前缀,但前缀要沿 router 树继续往下传。
+                let Some(args) = text::split_args(&line_text, call.open) else {
+                    continue;
+                };
+                let Some(child_arg) = args.first() else {
+                    continue;
+                };
+                let child_text = line_text.get(child_arg.0..child_arg.1).unwrap_or("");
+                if let Some(target_text) = mount_target_path(child_text) {
+                    builder.mount(
+                        Some(String::new()),
+                        &target_text,
+                        current_fn.as_deref(),
+                        base,
+                    );
+                }
+            } else if call.name == "route" {
+                let Some(args) = text::split_args(&line_text, call.open) else {
+                    continue;
+                };
+                let Some((raw_path, line)) = args
+                    .first()
+                    .and_then(|span| path_literal(&line_text, base, *span))
+                else {
+                    continue;
+                };
+                let Some(handler_arg) = args.get(1) else {
+                    continue;
+                };
+                let handler_text = line_text.get(handler_arg.0..handler_arg.1).unwrap_or("");
+                let mut methods = Vec::new();
+                for handler_call in text::calls(handler_text) {
+                    if handler_call.depth != 0 {
+                        continue;
+                    }
+                    let Some(method) = standard_method(&handler_call.name) else {
+                        continue;
+                    };
+                    let Some(handler_args) = text::split_args(handler_text, handler_call.open)
+                    else {
+                        continue;
+                    };
+                    let Some(expr_span) = handler_args.first() else {
+                        continue;
+                    };
+                    let expression = handler_text.get(expr_span.0..expr_span.1).unwrap_or("");
+                    methods.push((method.to_string(), expression.to_string()));
+                }
+                if methods.is_empty() {
+                    continue;
+                }
+                let route_var = call
+                    .receiver_tail()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| line_var.clone());
+                routes.push(AxumRoute {
+                    line,
+                    raw_path,
+                    methods,
+                    var: route_var,
+                });
+            }
+        }
+    }
+    for route in routes {
+        let Some(prefix) = prefix_of(&prefixes, &route.var) else {
+            continue;
+        };
+        for (method, expression) in &route.methods {
+            emit_with_expr(
+                builder,
+                &prefix,
+                &route.raw_path,
+                method,
+                route.line,
+                expression,
+            );
+        }
+    }
+    scan_actix(file, builder);
+    scan_match_arms(file, builder);
+}
+
+/// `.nest("/api", routes::public::router(…))` 的第二参数 → 挂载目标路径文本。
+///
+/// 只认 `a::b::c` 这种**模块路径**:纯变量名(`let api = …` 后 `.nest("/v1", api)`)由
+/// 同文件的 [`Prefixes`] 处理,不需要跨文件事实。
+fn mount_target_path(text: &str) -> Option<String> {
+    let head = text.split(['(', '<']).next()?.trim();
+    let head = head.trim_start_matches(['&', '*', ' ']).trim();
+    if !head.contains("::") {
+        return None;
+    }
+    let parts: Vec<&str> = head.split("::").map(str::trim).collect();
+    let valid = parts.iter().all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    });
+    valid.then(|| parts.join("::"))
+}
+
+/// Rust 函数名(`fn name(`);闭包不算。
+fn rust_fn_name(text_line: &str) -> Option<String> {
+    let mut index = 0usize;
+    while let Some(offset) = text_line.get(index..).and_then(|rest| rest.find("fn ")) {
+        let at = index.saturating_add(offset);
+        let before_ok = text_line
+            .get(..at)
+            .and_then(|prefix| prefix.chars().next_back())
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if before_ok && let Some((name, _)) = text::read_ident(text_line, at + 3) {
+            return Some(name.to_string());
+        }
+        index = at.saturating_add(3);
+    }
+    None
+}
+
+/// `let <var> = …` 的变量名(容忍 `mut` 与类型标注)。
+fn let_var(text_line: &str) -> Option<String> {
+    let at = text_line.find("let ")?;
+    let (name, mut end) = text::read_ident(text_line, at + 4)?;
+    let mut index = text::skip_trivia(text_line, end);
+    if text_line
+        .get(index..)
+        .is_some_and(|rest| rest.starts_with("mut "))
+    {
+        index += 4;
+    }
+    end = index;
+    let between = text_line.get(end..)?;
+    let equal = between.find('=')?;
+    let annotation = between.get(..equal).unwrap_or("");
+    if annotation.contains(';') || annotation.contains('(') {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// `let <var> = <function>(…)` 的变量名与函数名(路由别名)。
+fn rust_let_call(text_line: &str) -> Option<(String, String)> {
+    let at = text_line.find("let ")?;
+    let (var, ident_end) = text::read_ident(text_line, at + 4)?;
+    let mut index = text::skip_trivia(text_line, ident_end);
+    if text_line
+        .get(index..)
+        .is_some_and(|rest| rest.starts_with("mut "))
+    {
+        index += 4;
+    }
+    let rest = text_line.get(index..)?;
+    let equal = rest.find('=')?;
+    let annotation = rest.get(..equal).unwrap_or("");
+    if annotation.contains(';') || annotation.contains('(') {
+        return None;
+    }
+    let rhs = rest.get(equal + 1..)?.trim_start();
+    let (target, target_end) = text::read_ident(rhs, 0)?;
+    let after = text::skip_trivia(rhs, target_end);
+    (rhs.as_bytes().get(after) == Some(&b'(')).then(|| (var.to_string(), target.to_string()))
+}
+
+/// Actix 待绑定处理函数的路由。
+struct PendingRoute {
+    line: u32,
+    raw_path: String,
+    methods: Vec<String>,
+}
+
+/// Rust Actix 属性宏:`#[get("/x")]` / `#[route("/x", method = "GET")]`。
+fn scan_actix(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut pending: Vec<PendingRoute> = Vec::new();
+    let mut idle = 0u32;
+    for (line, text_line) in text::lines(file.source) {
+        let trimmed = text_line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') {
+            if !pending.is_empty() {
+                idle = idle.saturating_add(1);
+                if idle > 8 {
+                    pending.clear();
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            if let Some((raw_path, methods)) = actix_attribute(trimmed) {
+                pending.push(PendingRoute {
+                    line,
+                    raw_path,
+                    methods,
+                });
+            }
+            idle = 0;
+            continue;
+        }
+        if pending.is_empty() {
+            continue;
+        }
+        if let Some(name) = rust_fn_name(text_line) {
+            for route in pending.drain(..) {
+                for method in &route.methods {
+                    emit(
+                        builder,
+                        "",
+                        &route.raw_path,
+                        method,
+                        route.line,
+                        Handler::Named {
+                            qualifier: "",
+                            name: &name,
+                        },
+                    );
+                }
+            }
+            idle = 0;
+        } else {
+            pending.clear();
+        }
+    }
+}
+
+/// 解析一行 Actix 属性;非 HTTP 方法属性返回 `None`。
+fn actix_attribute(trimmed: &str) -> Option<(String, Vec<String>)> {
+    let body = trimmed.strip_prefix("#[")?;
+    let (name, end) = text::read_ident(body, 0)?;
+    let known = matches!(
+        name,
+        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "trace"
+    ) || name == "route";
+    if !known {
+        return None;
+    }
+    let open = text::skip_trivia(body, end);
+    if body.as_bytes().get(open) != Some(&b'(') {
+        return None;
+    }
+    let args = text::split_args(body, open)?;
+    if name == "route" {
+        let mut raw_path: Option<String> = None;
+        let mut methods: Vec<String> = Vec::new();
+        for span in args {
+            let arg = body.get(span.0..span.1)?;
+            let positional =
+                text::read_string_literal(body, span.0).filter(|literal| literal.end == span.1);
+            if let Some(literal) = positional {
+                if raw_path.is_none() {
+                    raw_path = Some(literal.value);
+                }
+                continue;
+            }
+            let Some(key_end) = arg.find('=') else {
+                continue;
+            };
+            let key = arg.get(..key_end).unwrap_or("").trim();
+            let value = arg.get(key_end + 1..).unwrap_or("").trim();
+            if key == "path"
+                && let Some(literal) = text::read_string_literal(value, 0)
+                && literal.end == value.len()
+            {
+                raw_path = Some(literal.value);
+            } else if key == "method"
+                && let Some(literal) = text::read_string_literal(value, 0)
+                && literal.end == value.len()
+                && let Some(method) = standard_method(&literal.value)
+            {
+                methods.push(method.to_string());
+            }
+        }
+        let raw_path = raw_path?;
+        return (!methods.is_empty()).then_some((raw_path, methods));
+    }
+    let first = args.first()?;
+    let literal = text::read_string_literal(body, first.0)?;
+    if literal.end != first.1 {
+        return None;
+    }
+    let method = standard_method(name)?;
+    Some((literal.value, vec![method.to_string()]))
+}
+
+/// Rust 显式 `("GET", "/api/x") => …` 分发分支。
+///
+/// handler 就是分支所在函数(本仓是 `Bridge::api`):内联分发没有独立处理函数名,
+/// 落到分发方法上是可核实的最精确事实。
+fn scan_match_arms(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    for (line, text_line) in text::lines(file.source) {
+        let trimmed = text_line.trim_start();
+        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
+            continue;
+        }
+        let mut index = 0usize;
+        while let Some(offset) = text_line.get(index..).and_then(|rest| rest.find('(')) {
+            let open = index.saturating_add(offset);
+            if let Some((method, raw_path)) = match_arm(text_line, open) {
+                emit(builder, "", &raw_path, &method, line, Handler::Inline);
+            }
+            index = open.saturating_add(1);
+        }
+    }
+}
+
+/// 识别 `("<METHOD>", "<path>") =>` / `(Method::GET, "<path>") =>`。
+fn match_arm(text_line: &str, open: usize) -> Option<(String, String)> {
+    let close = text::close_paren(text_line, open)?;
+    let rest = text_line.get(close + 1..)?;
+    let after = text::skip_trivia(rest, 0);
+    let rest = rest.get(after..)?;
+    if !rest.starts_with("=>") {
+        // 允许 `if <guard> =>`:守卫里出现 `;`/`,` 说明不是 match 分支。
+        let arrow = rest.find("=>")?;
+        let guard = rest.get(..arrow)?;
+        if guard.contains(';') || guard.contains(',') {
+            return None;
+        }
+    }
+    let args = text::split_args(text_line, open)?;
+    if args.len() < 2 {
+        return None;
+    }
+    let method_text = text_line.get(args[0].0..args[0].1)?;
+    let method = match text::read_string_literal(method_text, 0) {
+        Some(literal) if literal.end == method_text.len() => {
+            standard_method(&literal.value)?.to_string()
+        }
+        _ => {
+            let (_, name) = text::ident_chain(method_text)?;
+            standard_method(&name)?.to_string()
+        }
+    };
+    let raw_path = text::literal_arg(text_line, args[1])?;
+    Some((method, raw_path))
+}
+
+// ---------------------------------------------------------------------------
+// JavaScript / TypeScript
+// ---------------------------------------------------------------------------
+
+/// 服务端路由接收者的白名单。
+///
+/// 刻意不含 `api`/`client`:前端封装客户端也常叫 `api`,`api.get("/x")` 更可能是
+/// `HttpBridgeClient` 这类封装调用而不是 Express 路由。
+const JS_SERVER_RECEIVERS: [&str; 7] = [
+    "app", "router", "server", "routes", "fastify", "express", "route",
+];
+
+/// 一条待落地的 JS 路由。
+struct JsRoute {
+    line: u32,
+    raw_path: String,
+    method: String,
+    expression: String,
+    var: String,
+}
+
+/// JS/TS:Express/Fastify `app.get("/x", handler)` + `app.use("/api", router)` 前缀。
+fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut prefixes = Prefixes::default();
+    let mut routes: Vec<JsRoute> = Vec::new();
+    for (base, line_text) in text::logical_lines(file.source) {
+        for call in text::calls(&line_text) {
+            let Some(receiver) = call.receiver_tail().map(str::to_string) else {
+                continue;
+            };
+            if call.name == "use" {
+                let Some(args) = text::split_args(&line_text, call.open) else {
+                    continue;
+                };
+                if args.len() < 2 {
+                    continue;
+                }
+                // 多中间件写法 `app.use("/api", auth, router)`:最后一个参数才是被挂载的路由。
+                let Some(child_arg) = args.last() else {
+                    continue;
+                };
+                let Some(child) =
+                    text::last_ident_segment(line_text.get(child_arg.0..child_arg.1).unwrap_or(""))
+                else {
+                    continue;
+                };
+                let prefix = path_literal(&line_text, base, args[0])
+                    .map_or(Prefix::Unknown, |(path, _)| Prefix::Static(path));
+                prefixes.add_nest(&receiver, &child, prefix);
+                continue;
+            }
+            if !JS_SERVER_RECEIVERS.contains(&receiver.as_str()) {
+                continue;
+            }
+            let Some(method) = standard_method(&call.name) else {
+                continue;
+            };
+            let Some(args) = text::split_args(&line_text, call.open) else {
+                continue;
+            };
+            if args.len() < 2 {
+                continue;
+            }
+            let Some((raw_path, line)) = path_literal(&line_text, base, args[0]) else {
+                continue;
+            };
+            let Some(handler_arg) = args.last() else {
+                continue;
+            };
+            let expression = line_text
+                .get(handler_arg.0..handler_arg.1)
+                .unwrap_or("")
+                .to_string();
+            routes.push(JsRoute {
+                line,
+                raw_path,
+                method: method.to_string(),
+                expression,
+                var: receiver,
+            });
+        }
+    }
+    for route in routes {
+        let Some(prefix) = prefix_of(&prefixes, &route.var) else {
+            continue;
+        };
+        emit_with_expr(
+            builder,
+            &prefix,
+            &route.raw_path,
+            &route.method,
+            route.line,
+            &route.expression,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Python
+// ---------------------------------------------------------------------------
+
+/// 一条待绑定 `def` 的 Python 路由。
+struct PendingPython {
+    line: u32,
+    raw_path: String,
+    methods: Vec<String>,
+    receiver: String,
+}
+
+/// Python:FastAPI/Flask 装饰器 + `APIRouter(prefix=)`/`include_router(prefix=)` 前缀。
+fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut prefixes = Prefixes::default();
+    let mut pending: Vec<PendingPython> = Vec::new();
+    let mut idle = 0u32;
+    for (base, line_text) in text::logical_lines(file.source) {
+        let trimmed = line_text.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        for call in text::calls(&line_text) {
+            if call.name == "include_router" {
+                let Some(parent) = call.receiver_tail().map(str::to_string) else {
+                    continue;
+                };
+                let Some(args) = text::split_args(&line_text, call.open) else {
+                    continue;
+                };
+                let Some(child) = args
+                    .first()
+                    .and_then(|span| text::last_ident_segment(line_text.get(span.0..span.1)?))
+                else {
+                    continue;
+                };
+                let prefix = python_keyword_prefix(&line_text, call.open)
+                    .unwrap_or(Prefix::Static(String::new()));
+                prefixes.add_nest(&parent, &child, prefix);
+            }
+        }
+        if let Some((var, prefix)) = python_router_var(&line_text) {
+            prefixes.set_direct(&var, prefix);
+        }
+        if trimmed.starts_with('@') {
+            if let Some(route) = python_decorator(&line_text, base) {
+                pending.push(route);
+            }
+            idle = 0;
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !pending.is_empty() {
+                idle = idle.saturating_add(1);
+                if idle > 8 {
+                    pending.clear();
+                }
+            }
+            continue;
+        }
+        if let Some(name) = python_def_name(trimmed) {
+            for route in pending.drain(..) {
+                let Some(prefix) = prefix_of(&prefixes, &route.receiver) else {
+                    continue;
+                };
+                for method in &route.methods {
+                    emit(
+                        builder,
+                        &prefix,
+                        &route.raw_path,
+                        method,
+                        route.line,
+                        Handler::Named {
+                            qualifier: "",
+                            name: &name,
+                        },
+                    );
+                }
+            }
+            idle = 0;
+            continue;
+        }
+        pending.clear();
+        idle = 0;
+    }
+}
+
+/// `def name(` / `async def name(`。
+fn python_def_name(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("async ").unwrap_or(trimmed);
+    let rest = rest.strip_prefix("def ")?;
+    text::read_ident(rest, 0).map(|(name, _)| name.to_string())
+}
+
+/// `router = APIRouter(prefix="/api")` / `bp = Blueprint(..., url_prefix="/api")`。
+fn python_router_var(line_text: &str) -> Option<(String, Prefix)> {
+    let call_at = line_text
+        .find("APIRouter(")
+        .or_else(|| line_text.find("Blueprint("))?;
+    let equal = line_text.get(..call_at)?.rfind('=')?;
+    let head = line_text.get(..equal)?.trim_end();
+    let name_start = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .last()
+        .map(|(index, _)| index)?;
+    let var = head.get(name_start..)?;
+    if var.is_empty() {
+        return None;
+    }
+    for keyword in ["url_prefix", "prefix"] {
+        if let Some(prefix) = python_keyword_prefix_for(line_text, call_at, keyword) {
+            return Some((var.to_string(), prefix));
+        }
+    }
+    Some((var.to_string(), Prefix::Static(String::new())))
+}
+
+/// 装饰器:`@app.get("/x")` / `@router.post(...)` / `@app.api_route(..., methods=[...])`。
+fn python_decorator(line_text: &str, base: u32) -> Option<PendingPython> {
+    let trimmed = line_text.trim_start();
+    let offset = line_text.len().saturating_sub(trimmed.len());
+    let body = trimmed.strip_prefix('@')?;
+    let (first, mut end) = text::read_ident(body, 0)?;
+    let mut segments: Vec<String> = vec![first.to_string()];
+    while body.as_bytes().get(end) == Some(&b'.') {
+        let (segment, next) = text::read_ident(body, end + 1)?;
+        segments.push(segment.to_string());
+        end = next;
+    }
+    if segments.len() < 2 {
+        return None;
+    }
+    let method_name = segments.pop()?;
+    let receiver = segments.join(".");
+    let open = text::skip_trivia(body, end);
+    if body.as_bytes().get(open) != Some(&b'(') {
+        return None;
+    }
+    let close = text::close_paren(body, open)?;
+    let args = text::split_args(body, open)?;
+    let path_span = args.first()?;
+    let literal = text::read_string_literal(body, path_span.0)?;
+    if literal.end != path_span.1 {
+        return None;
+    }
+    let line = text::line_of_offset(
+        line_text,
+        base,
+        offset.saturating_add(1).saturating_add(literal.start),
+    );
+    let mut methods: Vec<String> = Vec::new();
+    if let Some(method) = standard_method(&method_name) {
+        methods.push(method.to_string());
+    } else if method_name == "route" {
+        match python_methods(body, open, close) {
+            Some(list) if !list.is_empty() => methods.extend(list),
+            Some(_) => return None,
+            None => methods.push("GET".to_string()),
+        }
+    } else if method_name == "api_route" {
+        methods.extend(python_methods(body, open, close)?);
+    } else {
+        return None;
+    }
+    if methods.is_empty() {
+        return None;
+    }
+    Some(PendingPython {
+        line,
+        raw_path: literal.value,
+        methods,
+        receiver,
+    })
+}
+
+/// 装饰器 `methods=[...]` 列表。
+fn python_methods(body: &str, open: usize, close: usize) -> Option<Vec<String>> {
+    let inner = body.get(open + 1..close)?;
+    let at = inner.find("methods")?;
+    let rest = inner.get(at + "methods".len()..)?;
+    let equal = rest.find('=')?;
+    let rest = rest.get(equal + 1..)?;
+    let start = rest.find('[')?;
+    let end = rest.get(start..)?.find(']')? + start;
+    let list = text::string_literals(rest.get(start..end)?);
+    let methods: Vec<String> = list
+        .iter()
+        .filter_map(|method| standard_method(method).map(str::to_string))
+        .collect();
+    (!methods.is_empty()).then_some(methods)
+}
+
+/// 从调用参数里取 `prefix=…`:关键字不存在返回 `None`,存在但不是字面量返回 `Unknown`。
+fn python_keyword_prefix(body: &str, from: usize) -> Option<Prefix> {
+    python_keyword_prefix_for(body, from, "prefix")
+}
+
+/// 取指定关键字前缀;关键字不存在返回 `None`。
+fn python_keyword_prefix_for(body: &str, from: usize, keyword: &str) -> Option<Prefix> {
+    let rest = body.get(from..)?;
+    let mut cursor = 0usize;
+    while let Some(offset) = rest.get(cursor..).and_then(|text| text.find(keyword)) {
+        let at = cursor.saturating_add(offset);
+        let boundary = rest
+            .get(..at)
+            .and_then(|head| head.chars().next_back())
+            .is_none_or(|ch| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')));
+        if !boundary {
+            cursor = at.saturating_add(keyword.len());
+            continue;
+        }
+        let Some(after) = rest.get(at + keyword.len()..) else {
+            return Some(Prefix::Unknown);
+        };
+        let Some(equal) = after.find('=') else {
+            return Some(Prefix::Unknown);
+        };
+        let value = after.get(equal + 1..)?.trim_start();
+        return Some(match text::read_string_literal(value, 0) {
+            Some(literal) => Prefix::Static(literal.value),
+            None => Prefix::Unknown,
+        });
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Go (Gin)
+// ---------------------------------------------------------------------------
+
+/// 一条待落地的 Go 路由。
+struct GoRoute {
+    line: u32,
+    raw_path: String,
+    method: String,
+    expression: String,
+    var: String,
+}
+
+/// Go:Gin `r.GET("/x", handler)` / `r.Handle("GET", "/x", handler)` + `Group(prefix)`。
+fn scan_go(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut prefixes = Prefixes::default();
+    let mut routes: Vec<GoRoute> = Vec::new();
+    for (base, line_text) in text::logical_lines(file.source) {
+        for call in text::calls(&line_text) {
+            let Some(receiver) = call.receiver_tail().map(str::to_string) else {
+                continue;
+            };
+            let Some(args) = text::split_args(&line_text, call.open) else {
+                continue;
+            };
+            if call.name == "Group" {
+                let Some(var) = go_assigned_var(&line_text, call.open) else {
+                    continue;
+                };
+                let prefix = args
+                    .first()
+                    .and_then(|span| path_literal(&line_text, base, *span))
+                    .map_or(super::prefix::Prefix::Unknown, |(path, _)| {
+                        super::prefix::Prefix::Static(path)
+                    });
+                prefixes.add_nest(&receiver, &var, prefix);
+                continue;
+            }
+            if call.name == "Handle" {
+                let Some(method) = args
+                    .first()
+                    .and_then(|span| text::literal_arg(&line_text, *span))
+                    .and_then(|method| standard_method(&method).map(str::to_string))
+                else {
+                    continue;
+                };
+                let Some((raw_path, line)) = args
+                    .get(1)
+                    .and_then(|span| path_literal(&line_text, base, *span))
+                else {
+                    continue;
+                };
+                let Some(handler_arg) = args.last() else {
+                    continue;
+                };
+                let expression = line_text
+                    .get(handler_arg.0..handler_arg.1)
+                    .unwrap_or("")
+                    .to_string();
+                routes.push(GoRoute {
+                    line,
+                    raw_path,
+                    method,
+                    expression,
+                    var: receiver,
+                });
+                continue;
+            }
+            let Some(method) = standard_method(&call.name) else {
+                continue;
+            };
+            if args.len() < 2 {
+                continue;
+            }
+            let Some((raw_path, line)) = path_literal(&line_text, base, args[0]) else {
+                continue;
+            };
+            let Some(handler_arg) = args.last() else {
+                continue;
+            };
+            let expression = line_text
+                .get(handler_arg.0..handler_arg.1)
+                .unwrap_or("")
+                .to_string();
+            routes.push(GoRoute {
+                line,
+                raw_path,
+                method: method.to_string(),
+                expression,
+                var: receiver,
+            });
+        }
+    }
+    for route in routes {
+        let Some(prefix) = prefix_of(&prefixes, &route.var) else {
+            continue;
+        };
+        emit_with_expr(
+            builder,
+            &prefix,
+            &route.raw_path,
+            &route.method,
+            route.line,
+            &route.expression,
+        );
+    }
+}
+
+/// `v1 := r.Group(...)` / `v1 = r.Group(...)` 里的接收变量名。
+fn go_assigned_var(line_text: &str, call_open: usize) -> Option<String> {
+    let head = line_text.get(..call_open)?;
+    let equal = head.rfind(":=").or_else(|| head.rfind('='))?;
+    let before = head.get(..equal)?.trim_end();
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .last()
+        .map(|(index, _)| index)?;
+    let var = before.get(start..)?;
+    (!var.is_empty()).then(|| var.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Java (Spring)
+// ---------------------------------------------------------------------------
+
+/// 一条 pending 的 Spring 映射注解。
+struct JavaMapping {
+    /// 注解所在行(端点与 `handled_by` 都以它为 `file:line`)。
+    line: u32,
+    raw_path: Option<String>,
+    methods: Vec<String>,
+    /// 是否显式写了 `method = …`;没有则可能是类级 `@RequestMapping`。
+    explicit_methods: bool,
+}
+
+/// Java:Spring `@GetMapping`/`@RequestMapping`(类级前缀 + 方法级路径)。
+fn scan_java(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
+    let mut class_prefix = Prefix::Static(String::new());
+    let mut pending: Vec<JavaMapping> = Vec::new();
+    let mut idle = 0u32;
+    for (line, text_line) in text::lines(file.source) {
+        let trimmed = text_line.trim_start();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("/*")
+        {
+            if !pending.is_empty() {
+                idle = idle.saturating_add(1);
+                if idle > 6 {
+                    pending.clear();
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with('@') {
+            if let Some(mapping) = java_mapping(trimmed, line) {
+                pending.push(mapping);
+            }
+            idle = 0;
+            continue;
+        }
+        if is_java_class_line(trimmed) {
+            if let Some(class_level) = pending
+                .iter()
+                .position(|mapping| !mapping.explicit_methods && mapping.methods.is_empty())
+            {
+                let mapping = pending.remove(class_level);
+                class_prefix = match mapping.raw_path {
+                    Some(path) => Prefix::Static(path),
+                    None => Prefix::Unknown,
+                };
+            } else {
+                class_prefix = Prefix::Static(String::new());
+            }
+            pending.clear();
+            idle = 0;
+            continue;
+        }
+        if let Some(name) = java_method_name(trimmed) {
+            let Some(prefix) = class_prefix.value().map(str::to_string) else {
+                pending.clear();
+                continue;
+            };
+            for mapping in pending.drain(..) {
+                let Some(raw_path) = mapping.raw_path.as_deref() else {
+                    continue;
+                };
+                for method in &mapping.methods {
+                    emit(
+                        builder,
+                        &prefix,
+                        raw_path,
+                        method,
+                        mapping.line,
+                        Handler::Named {
+                            qualifier: "",
+                            name: &name,
+                        },
+                    );
+                }
+            }
+            idle = 0;
+            continue;
+        }
+        pending.clear();
+        idle = 0;
+    }
+}
+
+/// 解析一行 Spring 映射注解;其他注解返回 `None`。
+fn java_mapping(trimmed: &str, line: u32) -> Option<JavaMapping> {
+    let body = trimmed.strip_prefix('@')?;
+    let (name, end) = text::read_ident(body, 0)?;
+    let implicit = match name {
+        "GetMapping" => Some("GET"),
+        "PostMapping" => Some("POST"),
+        "PutMapping" => Some("PUT"),
+        "DeleteMapping" => Some("DELETE"),
+        "PatchMapping" => Some("PATCH"),
+        "RequestMapping" => None,
+        _ => return None,
+    };
+    let open = text::skip_trivia(body, end);
+    if body.as_bytes().get(open) != Some(&b'(') {
+        return None;
+    }
+    let close = text::close_paren(body, open)?;
+    let inner = body.get(open + 1..close)?;
+    let raw_path = java_annotation_path(inner);
+    let (methods, explicit_methods) = match implicit {
+        Some(method) => (vec![method.to_string()], true),
+        None => java_request_methods(inner),
+    };
+    Some(JavaMapping {
+        line,
+        raw_path,
+        methods,
+        explicit_methods,
+    })
+}
+
+/// 注解里的路径:首个位置参数,或 `value =` / `path =` 的整段字面量。
+///
+/// 数组形式 `value = {"/a", "/b"}` 不在 2A 覆盖内:读不全就不产出,绝不挑一个。
+fn java_annotation_path(inner: &str) -> Option<String> {
+    let mut segments: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut index = 0usize;
+    let bytes = inner.as_bytes();
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' | b'\'' => {
+                let literal = text::read_string_literal(inner, index)?;
+                index = literal.end;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                index += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            b',' if depth == 0 => {
+                segments.push((start, index));
+                start = index + 1;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    segments.push((start, inner.len()));
+    for (start, end) in segments {
+        let segment = inner.get(start..end)?.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        if let Some(equal) = segment.find('=') {
+            let key = segment.get(..equal).unwrap_or("").trim();
+            let value = segment.get(equal + 1..).unwrap_or("").trim();
+            if matches!(key, "value" | "path") {
+                let literal = text::read_string_literal(value, 0)?;
+                if literal.end == value.len() {
+                    return Some(literal.value);
+                }
+            }
+        } else {
+            let literal = text::read_string_literal(segment, 0)?;
+            if literal.end == segment.len() {
+                return Some(literal.value);
+            }
+        }
+    }
+    None
+}
+
+/// `@RequestMapping(method = …)` 的方法集合与"是否显式写了 `method`"。
+fn java_request_methods(inner: &str) -> (Vec<String>, bool) {
+    let Some(value) = java_method_value(inner) else {
+        return (Vec::new(), false);
+    };
+    let mut methods: Vec<String> = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(offset) = value
+        .get(cursor..)
+        .and_then(|text| text.find("RequestMethod."))
+    {
+        let at = cursor
+            .saturating_add(offset)
+            .saturating_add("RequestMethod.".len());
+        let Some((name, next)) = text::read_ident(value, at) else {
+            break;
+        };
+        if let Some(method) = standard_method(name)
+            && !methods.iter().any(|existing| existing == method)
+        {
+            methods.push(method.to_string());
+        }
+        cursor = next;
+    }
+    for literal in text::string_literals(value) {
+        if let Some(method) = standard_method(&literal)
+            && !methods.iter().any(|existing| existing == method)
+        {
+            methods.push(method.to_string());
+        }
+    }
+    (methods, true)
+}
+
+/// 注解里 `method = …` 的值部分;键必须是独立单词(排除 `methods` 之类)。
+fn java_method_value(inner: &str) -> Option<&str> {
+    let mut cursor = 0usize;
+    while let Some(offset) = inner.get(cursor..).and_then(|text| text.find("method")) {
+        let at = cursor.saturating_add(offset);
+        let boundary = inner
+            .get(..at)
+            .and_then(|head| head.chars().next_back())
+            .is_none_or(|ch| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')));
+        let mut index = text::skip_trivia(inner, at + "method".len());
+        if boundary && inner.as_bytes().get(index) == Some(&b'=') {
+            index = text::skip_trivia(inner, index + 1);
+            return inner.get(index..);
+        }
+        cursor = at.saturating_add("method".len());
+    }
+    None
+}
+
+/// 是否类/接口声明行(`public class Foo {`)。
+fn is_java_class_line(trimmed: &str) -> bool {
+    if !trimmed.contains('{') {
+        return false;
+    }
+    trimmed
+        .split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .any(|token| matches!(token, "class" | "interface"))
+}
+
+/// Java 方法声明里的方法名;控制语句/字段/调用返回 `None`。
+fn java_method_name(trimmed: &str) -> Option<String> {
+    let open = trimmed.find('(')?;
+    let head = trimmed.get(..open)?.trim_end();
+    if head.contains('=') || head.contains(';') {
+        return None;
+    }
+    if trimmed.contains(';') && !trimmed.contains('{') {
+        return None;
+    }
+    let name_start = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$'))
+        .last()
+        .map(|(index, _)| index)?;
+    let name = head.get(name_start..)?;
+    if name.is_empty() {
+        return None;
+    }
+    const KEYWORDS: [&str; 12] = [
+        "if",
+        "for",
+        "while",
+        "switch",
+        "catch",
+        "synchronized",
+        "return",
+        "new",
+        "throw",
+        "else",
+        "do",
+        "try",
+    ];
+    if KEYWORDS.contains(&name) {
+        return None;
+    }
+    Some(name.to_string())
+}

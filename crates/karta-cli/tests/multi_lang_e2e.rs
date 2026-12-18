@@ -17,7 +17,7 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_view::{
     Confidence, ExtractorRegistry, IndexCache, IndexOptions, IndexResult, build_index_cached,
 };
 

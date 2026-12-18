@@ -5,7 +5,7 @@
 //! - [`extractors`] —宿主注册用的两个解析器;
 //! - 语法选择:`.tsx` 用 TSX grammar,其余 TS 用 TypeScript grammar。
 //!
-//! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
+//! 解析纪律与 ID/作用域/消歧规则由 [`karta_analysis::FragmentBuilder`] 提供,
 //! 本 crate 只负责 JS/TS 自己的 AST 判断与导入路径策略。
 //!
 //! 使用场景标注(`docs/phase1-deps-plan.md` Step 4):
@@ -28,7 +28,7 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use karta_core::{
+use karta_analysis::{
     BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
 };
 

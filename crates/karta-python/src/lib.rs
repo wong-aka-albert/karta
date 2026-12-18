@@ -4,7 +4,7 @@
 //! - [`PythonExtractor`] —[`Extractor`] 的 Python 实现;
 //! - 测试模块声明。
 //!
-//! 解析纪律与 ID/作用域/消歧规则由 [`karta_core::FragmentBuilder`] 提供,
+//! 解析纪律与 ID/作用域/消歧规则由 [`karta_analysis::FragmentBuilder`] 提供,
 //! 本 crate 只负责 Python 自己的 AST 判断与导入路径策略。
 //!
 //! 模块划分:
@@ -32,7 +32,7 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use karta_core::{
+use karta_analysis::{
     BusinessCfg, CfgExtractor, Extractor, FileFragment, FnCfgTarget, Language, Result, SourceFile,
 };
 

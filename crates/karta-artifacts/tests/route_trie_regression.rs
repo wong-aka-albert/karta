@@ -1,6 +1,6 @@
 //! 路由段匹配的端到端回归:走真实制品提取 → 分片合并 → 核心链接。
 //!
-//! 段归一/段 Trie 的唯一实现在 `karta_core::route`,制品侧生产入口只转出
+//! 段归一/段 Trie 的唯一实现在 `karta_index::route`,制品侧生产入口只转出
 //! `RouteTrie`/`Segments`。跨模块协作测试放在集成测试里,避免底层源文件的内联单测
 //! 反向引用 crate 根门面;覆盖同文件段级汇合、`method` 隔离、静态优先、跨文件参数路由
 //! 与无路由时的占位物化。
@@ -9,7 +9,7 @@ mod tests {
     //! 端到端:走真实 [`karta_artifacts::ContractExtractor`] 的分片产出,以及在核心链接阶段
     //! 跨文件汇合后的边(`calls_endpoint`)、精度与"无字面量占位"。
 
-    use karta_core::{
+    use karta_index::{
         ArtifactExtractor, FileFragment, Graph, Language, Node, NodeKind, Provenance, Relation,
         SourceFile, link_into_detailed, merge_fragment,
     };
@@ -84,7 +84,7 @@ mod tests {
     }
 
     /// 把若干分片合并成一张图并跑核心链接(与索引期同样的顺序:先节点边,再引用)。
-    fn link_fragments(fragments: Vec<FileFragment>) -> (Graph, karta_core::LinkOutcome) {
+    fn link_fragments(fragments: Vec<FileFragment>) -> (Graph, karta_index::LinkOutcome) {
         let mut merged = FileFragment::default();
         for fragment in fragments {
             merge_fragment(&mut merged, fragment);
@@ -123,7 +123,7 @@ fn app() -> Router {
             endpoint_ids(&fragment),
             vec!["endpoint:http:GET:/users/{param}".to_string()]
         );
-        let handled: Vec<&karta_core::Edge> = fragment
+        let handled: Vec<&karta_index::Edge> = fragment
             .edges
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy)
@@ -448,7 +448,7 @@ fn app() -> Router {
 "#;
         let nodes = vec![function("f::app", "app", "src/router.rs", 2, 4)];
         let fragment = enrich(Language::Rust, "src/router.rs", source, nodes);
-        let handled: Vec<&karta_core::UnresolvedRef> = fragment
+        let handled: Vec<&karta_index::UnresolvedRef> = fragment
             .unresolved
             .iter()
             .filter(|reference| reference.relation == Relation::HandledBy)
@@ -475,7 +475,7 @@ CREATE TABLE users (
         let fragment = DataExtractor::new()
             .extract_artifact("db/schema.sql", ddl)
             .expect("解析 DDL");
-        let foreign: Vec<&karta_core::UnresolvedRef> = fragment
+        let foreign: Vec<&karta_index::UnresolvedRef> = fragment
             .unresolved
             .iter()
             .filter(|reference| reference.relation == Relation::ForeignKey)
@@ -496,7 +496,7 @@ SELECT id FROM orgs;
         let fragment = DataExtractor::new()
             .extract_artifact("db/seed.sql", seed)
             .expect("解析迁移");
-        let uses: Vec<&karta_core::UnresolvedRef> = fragment
+        let uses: Vec<&karta_index::UnresolvedRef> = fragment
             .unresolved
             .iter()
             .filter(|reference| {

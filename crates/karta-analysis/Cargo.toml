@@ -1,0 +1,21 @@
+[package]
+name = "karta-analysis"
+description = "Graph queries, audits, CFG/ICFG and business-flow analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["fs"]
+fs = ["karta-index/fs", "karta-model/fs"]
+
+[dependencies]
+karta-model = { path = "../karta-model", default-features = false }
+karta-index = { path = "../karta-index", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

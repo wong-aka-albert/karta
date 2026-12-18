@@ -8,7 +8,7 @@
 //! `karta.arch.toml` 文本用 TypeScript 子集解析器解析):WASM 依赖树里没有 `toml`,
 //! 这里的 `export_diagram` 的 `reflexion` 视图因此仍返回明确错误(它没有 spec 入参)。
 //!
-//! 业务流(`flow`)与 Bridge 共用 `karta_core::BusinessFlowView`:宿主可把 CLI 预构的
+//! 业务流(`flow`)与 Bridge 共用 `karta_view::BusinessFlowView`:宿主可把 CLI 预构的
 //! `flow-snapshots.json` 原文交给 [`VizEngine::load_flow_snapshot`],命中入口返回
 //! `cached_snapshot`;没有快照时透明降级为 `degraded_summary_only`。快照只是 JSON 数据,
 //! WASM 端仍然零文件系统、零解析器依赖。
@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use karta_core::{
+use karta_view::{
     AnalysisMode, ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions,
     ContractOptions, ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions,
     DomainOptions, EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions,
@@ -669,7 +669,7 @@ fn to_json<T: serde::Serialize>(value: T) -> Result<String, JsValue> {
 #[cfg(test)]
 impl VizEngine {
     /// 只测试用：读取领域增量缓存计数（不进入 WASM 导出面，也不进 JSON 合约）。
-    fn domain_cache_stats(&self) -> Option<karta_core::IncrementalStats> {
+    fn domain_cache_stats(&self) -> Option<karta_view::IncrementalStats> {
         self.domain_cache
             .borrow()
             .as_ref()
@@ -677,7 +677,7 @@ impl VizEngine {
     }
 
     /// 只测试用：最近一次领域重算走的路径。
-    fn domain_cache_mode(&self) -> Option<karta_core::RecomputeMode> {
+    fn domain_cache_mode(&self) -> Option<karta_view::RecomputeMode> {
         self.domain_cache
             .borrow()
             .as_ref()
@@ -746,8 +746,8 @@ mod tests {
 
     #[test]
     fn incremental_recompute_reuses_domain_cache_and_moves_reassigned_file() {
-        use karta_core::RecomputeMode;
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::RecomputeMode;
+        use karta_view::{Confidence, Edge, Node};
 
         // 两个域 + 一条链 + 一个孤立文件：改派孤立文件，邻域结论完全稳定。
         let mut graph = Graph::new();
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn wasm_domains_contributing_and_domain_l3_share_cached_spec() {
-        use karta_core::{Confidence, Edge, Node, Provenance};
+        use karta_view::{Confidence, Edge, Node, Provenance};
 
         let mut graph = Graph::new();
         for file in [
@@ -1096,7 +1096,7 @@ mod tests {
 
     #[test]
     fn engine_projects_flow_and_domain_without_host_services() {
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for (id, label, kind, line) in [
@@ -1163,7 +1163,7 @@ mod tests {
 
     #[test]
     fn flow_uses_loaded_snapshot_and_degrades_without_one() {
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         graph.add_node(Node::file("src/main.rs"));
@@ -1279,7 +1279,7 @@ mod tests {
 
     #[test]
     fn arch_and_dsm_support_scope_and_unlimited_matrix() {
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for path in ["src/a/one.rs", "src/b/two.rs", "deploy/run.sh"] {
@@ -1346,7 +1346,7 @@ mod tests {
 
     #[test]
     fn engine_projects_contracts_purely_in_memory() {
-        use karta_core::{
+        use karta_view::{
             Confidence, ContractHealth, ContractProtocol, Edge, Node, Relation,
             UNRESOLVED_ENDPOINT_SIGNATURE, contracts_view, endpoint_label_from_id,
         };
@@ -1478,7 +1478,7 @@ mod tests {
 
     #[test]
     fn engine_projects_data_model_purely_in_memory() {
-        use karta_core::{Confidence, DataViewMode, Edge, Node, data_model_view, table_id};
+        use karta_view::{Confidence, DataViewMode, Edge, Node, data_model_view, table_id};
 
         let mut graph = Graph::new();
         let mut add_table = |name: &str, file: &str, line: u32, signature: Option<&str>| {
@@ -1638,7 +1638,7 @@ mod tests {
 
     #[test]
     fn reflexion_takes_host_parsed_spec_and_reports_four_states() {
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
         for (id, file, line) in [
@@ -1703,7 +1703,7 @@ mod tests {
 
     #[test]
     fn export_diagram_renders_every_wired_view() {
-        use karta_core::{Confidence, Edge, Node};
+        use karta_view::{Confidence, Edge, Node};
 
         // 最小图:一个文件 + 发布方/消费方 + 一条事件通道,足够验证导出链路。
         let mut graph = Graph::new();

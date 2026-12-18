@@ -13,10 +13,10 @@ use std::fs;
 use std::path::Path;
 
 use karta_artifacts::build_index;
-use karta_core::{
+use karta_go::GoExtractor;
+use karta_view::{
     ExtractorRegistry, Graph, IndexManifest, IndexOptions, NodeKind, Provenance, Relation,
 };
-use karta_go::GoExtractor;
 
 /// 建一个临时工作区(父目录按需创建)。
 fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {

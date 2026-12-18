@@ -22,13 +22,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use karta_core::{
+use karta_mcp::{GraphService, McpServer, Toolset};
+use karta_view::{
     AuditOptions, CallSite, CfgExtractorRegistry, DEFAULT_IMPACT_RELATIONS, ExtractorRegistry,
     Graph, GraphFile, Impact, IndexCache, IndexManifest, IndexOptions, IndexResult, QueryOptions,
     SymbolQuery, audit, callees, callers, display_path, impact_many, import_cycles, resolve_target,
     search,
 };
-use karta_mcp::{GraphService, McpServer, Toolset};
 use karta_viz_server::Bridge;
 
 mod arch_cmd;
@@ -688,7 +688,7 @@ fn index(
             &root,
             &out,
             &registry,
-            &karta_core::FlowOptions::default(),
+            &karta_view::FlowOptions::default(),
         )?;
     }
     Ok(())
@@ -933,7 +933,7 @@ fn code_map_cmd(
     budget: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(graph_path)?;
-    let map = karta_core::query::code_map(&graph, budget);
+    let map = karta_view::query::code_map(&graph, budget);
     println!("{}", map.render());
     Ok(())
 }
@@ -943,7 +943,7 @@ fn import_cycles_cmd(
     max: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(graph_path)?;
-    let cycles = karta_core::query::import_cycles(&graph, max);
+    let cycles = karta_view::query::import_cycles(&graph, max);
     if cycles.is_empty() {
         println!("(没有导入环)");
         return Ok(());
@@ -1175,7 +1175,7 @@ fn resolve(graph: &Graph, value: &str) -> Result<String, Box<dyn std::error::Err
     resolve_target(graph, value).map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
 }
 
-fn print_hits(hits: &[karta_core::SymbolHit]) {
+fn print_hits(hits: &[karta_view::SymbolHit]) {
     for hit in hits {
         let signature = hit.signature.as_deref().unwrap_or("");
         println!(
@@ -1283,7 +1283,7 @@ mod tests {
 
     #[test]
     fn flow_snapshots_are_written_next_to_graph_and_reload() {
-        use karta_core::{Confidence, Edge, Node, NodeKind, Relation};
+        use karta_view::{Confidence, Edge, Node, NodeKind, Relation};
 
         let dir = tempfile::tempdir().expect("临时目录");
         std::fs::create_dir_all(dir.path().join("src")).expect("创建目录");
@@ -1347,13 +1347,13 @@ mod tests {
             &root,
             &graph_path,
             &CfgExtractorRegistry::new(),
-            &karta_core::FlowOptions::default(),
+            &karta_view::FlowOptions::default(),
         )
         .expect("写快照");
         assert_eq!(written, 1);
         let path = graph_path.with_file_name(karta_viz_server::FLOW_SNAPSHOT_FILE);
         let text = std::fs::read_to_string(&path).expect("读取快照");
-        let bundle: karta_core::FlowSnapshotBundle =
+        let bundle: karta_view::FlowSnapshotBundle =
             serde_json::from_str(&text).expect("快照必须是合法 JSON");
         assert_eq!(bundle.schema, 1);
         assert!(bundle.views.contains_key("endpoint:http:GET:/api/orders"));
@@ -1363,7 +1363,7 @@ mod tests {
         );
         assert_eq!(
             bundle.views["endpoint:http:GET:/api/orders"].analysis_mode,
-            karta_core::AnalysisMode::DegradedSummaryOnly
+            karta_view::AnalysisMode::DegradedSummaryOnly
         );
     }
 
@@ -1409,7 +1409,7 @@ mod tests {
         assert!(plan.root().is_none(), "静态模式不能给出源码根");
 
         // 有 manifest.json 但与图不同源(记录的根是别处):仍然静态。
-        let manifest = karta_core::IndexManifest::new(&dir.path().join("somewhere-else"), "test");
+        let manifest = karta_view::IndexManifest::new(&dir.path().join("somewhere-else"), "test");
         manifest
             .save_atomic(&graph.with_file_name("manifest.json"))
             .expect("写清单");
@@ -1425,7 +1425,7 @@ mod tests {
     fn sync_attach_accepts_same_source_manifest() {
         let dir = tempfile::tempdir().expect("临时目录");
         let graph = dir.path().join("graph.json");
-        karta_core::IndexManifest::new(dir.path(), "test")
+        karta_view::IndexManifest::new(dir.path(), "test")
             .save_atomic(&graph.with_file_name("manifest.json"))
             .expect("写清单");
         assert_eq!(

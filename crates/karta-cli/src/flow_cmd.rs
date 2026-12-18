@@ -7,13 +7,13 @@
 //!   `flow-snapshots.json`(与图文件同目录);
 //! - 私有格式化辅助与原子写(只在本 crate 打印/写盘)。
 //!
-//! 边界:本文件不做图算法,也不实现 CFG 降级;决策树与终态投影都调 `karta_core`,
+//! 边界:本文件不做图算法,也不实现 CFG 降级;决策树与终态投影都调 `karta_view`,
 //! 源码读取走 [`karta_viz_server::WorkspaceSourceReader`](路径逃逸/超限文件都被拒绝)。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use karta_core::{
+use karta_view::{
     AnalysisMode, BusinessFlowView, CfgExtractorRegistry, FlowOptions, FlowSnapshotBundle, Graph,
     GraphFile, IcfgBuildOptions, IndexManifest, LazyCfgCache, NodeKind, build_business_icfg,
     business_flow_view, business_flow_view_from_icfg, decision_tree_text, display_path,
@@ -186,7 +186,7 @@ fn print_candidates(view: &BusinessFlowView) {
     println!("(把候选 ID 作为 entry 传入以展开业务流;`--mode` 选择输出形态)");
 }
 
-fn entry_kind_token(kind: karta_core::EntryKind) -> String {
+fn entry_kind_token(kind: karta_view::EntryKind) -> String {
     // 复用 core 的 serde snake_case token,避免 CLI 重抄枚举映射。
     serde_json::to_value(kind)
         .ok()
@@ -292,7 +292,7 @@ fn print_outcomes(view: &BusinessFlowView) {
 }
 
 fn print_side_effects(view: &BusinessFlowView) {
-    let nodes: Vec<&karta_core::IcfgNode> = view
+    let nodes: Vec<&karta_view::IcfgNode> = view
         .side_effect_slice
         .nodes
         .iter()

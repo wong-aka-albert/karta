@@ -1,7 +1,7 @@
 //! Python 的业务 CFG 降级器:AST → 语言无关的 [`CfgOutline`]。
 //!
 //! 本文件只做 Python 自己的语法归类,控制流拼装(分支扇出、循环回边、早退终态、
-//! 稳定 ID)全部交给 [`karta_core::CfgBuilder`]。
+//! 稳定 ID)全部交给 [`karta_analysis::CfgBuilder`]。
 //!
 //! 覆盖面:
 //! - `try`/`except`/`else`/`finally`:节点不分裂,`try` 体内的 `raise` 与调用点
@@ -23,7 +23,7 @@
 //!   (字典项按 key → value 求值顺序),注释既不生成 `ActionBlock` 也不影响分支;
 //! - 嵌套 `def` 有自己的符号与 CFG,只落 `OpaqueStep`;`lambda` 同理。
 
-use karta_core::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, CfgTry, EffectKind,
     FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
 };
@@ -719,7 +719,7 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{CfgEdgeKind, CfgNodeKind};
+    use karta_analysis::{CfgEdgeKind, CfgNodeKind};
 
     fn lower_source(source: &str, target: FnCfgTarget) -> BusinessCfg {
         let file = SourceFile {
@@ -781,7 +781,7 @@ def create(req):
         );
         // `finally` 体在源码里只有一份;核心会按"每条早退各自走一遍 `finally`"
         // 复制节点以保留各自的终态语义,因此这里只断言来源唯一(同一行)。
-        let finally_nodes: Vec<&karta_core::CfgNode> = cfg
+        let finally_nodes: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.label.starts_with("metrics.inc("))
@@ -848,7 +848,7 @@ def run(items, value):
                 .iter()
                 .any(|edge| edge.kind == CfgEdgeKind::LoopBack && edge.is_back_edge)
         );
-        let heads: Vec<&karta_core::CfgNode> = cfg
+        let heads: Vec<&karta_analysis::CfgNode> = cfg
             .nodes
             .iter()
             .filter(|node| node.kind == CfgNodeKind::BranchHead)
@@ -1174,7 +1174,7 @@ async def middleware(request, call_next):
             .find(|node| node.kind == CfgNodeKind::Continuation)
             .expect("call_next 必须标续体");
         assert_eq!(continuation.label, "call_next(request)");
-        let split = karta_core::split_onion_cfg(&cfg);
+        let split = karta_analysis::split_onion_cfg(&cfg);
         assert!(
             split.has_post_phase,
             "续体之后必须还有 PostPhase:{:?}",
@@ -1196,7 +1196,7 @@ def dependency(db):
             .find(|node| node.kind == CfgNodeKind::Continuation)
             .expect("yield 必须标续体");
         assert_eq!(continuation.label, "yield db");
-        assert!(karta_core::split_onion_cfg(&cfg).has_post_phase);
+        assert!(karta_analysis::split_onion_cfg(&cfg).has_post_phase);
     }
 
     #[test]
@@ -1248,7 +1248,7 @@ def dependency(db):
             labels(&cfg)
         );
         assert!(
-            karta_core::split_onion_cfg(&cfg).has_post_phase,
+            karta_analysis::split_onion_cfg(&cfg).has_post_phase,
             "yield 之后必须还有 PostPhase:{:?}",
             labels(&cfg)
         );

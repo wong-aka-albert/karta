@@ -8,10 +8,10 @@
 //! - 调用处理:`Helper.run()` 这类类型限定静态调用、`this.m()`/无 receiver 的隐式调用。
 //!
 //! 图谱纪律(稳定 ID、作用域消歧、限定路径收窄、内建过滤、统一产出)全部交给
-//! [`karta_core::FragmentBuilder`];本文件只负责 Java 的语法判断与路径策略。
+//! [`karta_analysis::FragmentBuilder`];本文件只负责 Java 的语法判断与路径策略。
 //!
 //! 纪律:
-//! - **不做跨文件猜测**:方法体里解析不到的目标只留名字,交给 `karta_core::link`;
+//! - **不做跨文件猜测**:方法体里解析不到的目标只留名字,交给 `karta_analysis::link`;
 //! - **receiver 类型未知就丢**:`store.save()` 的 `store` 是小写标识符、类型未知,
 //!   名字对上也不落边;只有首字母大写的 `Helper.run()` 才当类型限定;
 //! - **静态导入只补限定名**:`import static a.b.C.run;` 之后裸写的 `run()` 先按词法
@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use karta_core::{
+use karta_analysis::{
     EdgeScope, FileFragment, FragmentBuilder, LocalBindings, NodeId, NodeKind, QualifierPolicy,
     Relation, make_symbol_id,
 };

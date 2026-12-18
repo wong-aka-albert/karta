@@ -7,7 +7,7 @@
 //!
 //! 边界:本 crate 只做协议适配与工具调度,不实现图算法;业务流 ICFG 的按需源码读取
 //! 走 [`source::WorkspaceSourceReader`](受控:路径逃逸/超限文件都被拒绝),构建本身由
-//! `karta_core` 完成。图加载与状态在 [`service`],查询在 `karta-core`。
+//! `karta_view` 完成。图加载与状态在 [`service`],查询在 `karta-view`（下层查询定义在 `karta-analysis`）。
 //!
 //! 实时同步的**契约**也在这里(实现留给宿主 `karta-cli`):[`service::GraphSynchronizer`]
 //! 是查询前读屏障,宿主实现它并通过 [`GraphService::with_synchronizer`] /

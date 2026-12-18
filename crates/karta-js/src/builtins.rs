@@ -5,7 +5,7 @@
 //! - [`TS_BUILTINS`] —TypeScript 在 JS 基础上额外的内建类型。
 //!
 //! 语义是「定义感知过滤」:命中表中的名字不产生类型引用/边,除非**本文件**恰好
-//! 声明了同名类型(判定在 [`karta_core::FragmentBuilder::emit_type_relation`] 里)。
+//! 声明了同名类型(判定在 [`karta_analysis::FragmentBuilder::emit_type_relation`] 里)。
 
 /// JS 里不该占度数的内建对象/函数。
 pub(crate) const JS_BUILTINS: &[&str] = &[

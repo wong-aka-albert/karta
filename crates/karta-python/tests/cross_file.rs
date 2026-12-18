@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_analysis::{
     Confidence, Extractor, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions,
     IndexResult, Language, LinkStats, Linker, Node, NodeKind, Relation, SourceFile, build_index,
     build_index_cached, display_path,
@@ -31,7 +31,7 @@ fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// 全量索引一批文件。
-fn index(files: &[(&str, &str)]) -> (Graph, karta_core::IndexManifest) {
+fn index(files: &[(&str, &str)]) -> (Graph, karta_analysis::IndexManifest) {
     let dir = workspace(files);
     build_index(dir.path(), &IndexOptions::default(), &python_registry()).expect("索引失败")
 }
@@ -229,7 +229,7 @@ fn linker_resolves_python_reference_by_name() {
             symbol("pkg/app.py::run", "pkg/app.py"),
             symbol("pkg/util.py::helper", "pkg/util.py"),
         ],
-        vec![karta_core::Edge {
+        vec![karta_analysis::Edge {
             scope: Default::default(),
             provenance: Default::default(),
             src: "file:pkg/app.py".into(),

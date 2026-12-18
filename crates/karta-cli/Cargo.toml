@@ -22,7 +22,7 @@ lang-java = ["dep:karta-java"]
 lang-cpp = ["dep:karta-cpp"]
 
 [dependencies]
-karta-core = { path = "../karta-core" }
+karta-view = { path = "../karta-view" }
 karta-artifacts = { path = "../karta-artifacts" }
 karta-mcp = { path = "../karta-mcp" }
 karta-viz-server = { path = "../karta-viz-server" }

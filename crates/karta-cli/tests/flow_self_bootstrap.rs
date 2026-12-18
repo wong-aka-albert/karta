@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use karta_core::{
+use karta_view::{
     AnalysisMode, CfgExtractorRegistry, ExtractorRegistry, IcfgBuildOptions, IndexOptions,
     LazyCfgCache, build_business_icfg, business_flow_view_from_icfg,
 };

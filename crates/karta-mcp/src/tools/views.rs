@@ -20,13 +20,13 @@
 //! - 事件: `event_brokers`、`event_health`。
 //!
 //! 入口契约与分发臂留在 `tools.rs`;本文件不直接读磁盘源码,也不实现图算法
-//! (视图投影一律走 `karta_core::*_view`;业务流 ICFG 的按需源码读取由
+//! (视图投影一律走 `karta_view::*_view`;业务流 ICFG 的按需源码读取由
 //! [`crate::service::GraphService`] 的受控读取器完成)。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use karta_core::{
+use karta_view::{
     ArchOptions, BusinessFlowView, ClusterOptions, ContractHealth, ContractOptions,
     ContractPartyNode, ContractProtocol, ContractSide, ContributingOptions, DataModelEdge,
     DataModelOptions, DataModelView, DataPartyNode, DataTableNode, DataViewMode,
@@ -172,7 +172,7 @@ pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
         .iter()
         .take(limit)
         .map(|edge| {
-            let samples: Vec<&karta_core::PathEdge> =
+            let samples: Vec<&karta_view::PathEdge> =
                 edge.sample_callsites.iter().take(3).collect();
             json!({
                 "src": edge.src,
@@ -300,7 +300,7 @@ fn flow_options_from_args(args: &Value) -> Result<FlowOptions, ToolError> {
 }
 
 /// 一条副作用 → 紧凑单值 token(`kind:resource:status`),不倾倒完整结构。
-fn effect_token(effect: &karta_core::FlowEffect) -> String {
+fn effect_token(effect: &karta_view::FlowEffect) -> String {
     // 复用 core 的 serde snake_case token,避免在本层重抄一份枚举映射。
     let value = serde_json::to_value(effect).unwrap_or(Value::Null);
     let kind = value["kind"].as_str().unwrap_or("state_mut");
@@ -316,7 +316,7 @@ fn effect_token(effect: &karta_core::FlowEffect) -> String {
     token
 }
 
-fn effect_tokens(effects: &[karta_core::FlowEffect], max: usize) -> Vec<String> {
+fn effect_tokens(effects: &[karta_view::FlowEffect], max: usize) -> Vec<String> {
     effects.iter().take(max).map(effect_token).collect()
 }
 
@@ -377,10 +377,10 @@ fn side_effect_rows(view: &BusinessFlowView) -> Vec<Value> {
             !node.effects.is_empty()
                 || matches!(
                     node.kind,
-                    karta_core::IcfgNodeKind::EarlyExit
-                        | karta_core::IcfgNodeKind::NormalExit
-                        | karta_core::IcfgNodeKind::ExceptionExit
-                        | karta_core::IcfgNodeKind::Truncated
+                    karta_view::IcfgNodeKind::EarlyExit
+                        | karta_view::IcfgNodeKind::NormalExit
+                        | karta_view::IcfgNodeKind::ExceptionExit
+                        | karta_view::IcfgNodeKind::Truncated
                 )
         })
         .take(MAX_SIDE_EFFECT_NODES)
@@ -605,7 +605,7 @@ pub(super) fn domain_model(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
         hints.push("结果已到 limit；请用 scope 缩小范围或提高 limit。".into());
     }
     if view.nodes.is_empty() && view.scope.is_some() {
-        hints.push("scope 未命中任何类型；请使用顶层分组路径，如 crates/karta-core。".into());
+        hints.push("scope 未命中任何类型；请使用顶层分组路径，如 crates/karta-view。".into());
     }
     Ok(json_enveloped(
         qctx,
@@ -1016,7 +1016,7 @@ fn contract_health(args: &Value) -> Result<Vec<ContractHealth>, ToolError> {
     Ok(health)
 }
 
-fn current_spec(qctx: &QueryContext<'_>) -> Result<Option<karta_core::ArchSpec>, ToolError> {
+fn current_spec(qctx: &QueryContext<'_>) -> Result<Option<karta_view::ArchSpec>, ToolError> {
     let Some(path) = find_arch_spec(Path::new(&qctx.root())) else {
         return Ok(None);
     };
@@ -1044,7 +1044,7 @@ pub(super) fn query_domain_files(
     let spec = current_spec(qctx)?;
     let output = compute_domains_with_spec(&graph, spec.as_ref(), &DomainEngineOptions::default());
     let view = output.view;
-    let file_json = |file: &karta_core::DomainFile| {
+    let file_json = |file: &karta_view::DomainFile| {
         let mut value = json!({
             "file": file.file,
             "line": file.line,
@@ -1097,8 +1097,8 @@ pub(super) fn query_domain_files(
             .filter(|file| {
                 matches!(
                     file.boundary_role,
-                    karta_core::DomainBoundaryRole::Entrypoint
-                        | karta_core::DomainBoundaryRole::ExportedApi
+                    karta_view::DomainBoundaryRole::Entrypoint
+                        | karta_view::DomainBoundaryRole::ExportedApi
                 )
             })
             .take(5)
@@ -1136,7 +1136,7 @@ pub(super) fn query_domain_files(
             let entries = domain
                 .files
                 .iter()
-                .filter(|file| file.boundary_role == karta_core::DomainBoundaryRole::Entrypoint)
+                .filter(|file| file.boundary_role == karta_view::DomainBoundaryRole::Entrypoint)
                 .take(3)
                 .map(|file| json!({"file": file.file, "line": file.line}))
                 .collect::<Vec<_>>();
@@ -1288,7 +1288,7 @@ pub(super) fn query_architecture_check(
         let to = required_str(args, "to")?.to_string();
         let relation = match strict_text_argument(args, "relation")? {
             None => None,
-            Some(token) => Some(karta_core::relation_token(&token).ok_or_else(|| {
+            Some(token) => Some(karta_view::relation_token(&token).ok_or_else(|| {
                 ToolError::invalid(format!(
                     "未知关系 {token};用 imports/calls/writes_table 等规范短名"
                 ))

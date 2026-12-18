@@ -4,14 +4,14 @@
 
 use std::fs;
 
-use karta_core::{
+use karta_analysis::{
     Confidence, ExtractorRegistry, Graph, GraphFile, IndexCache, IndexOptions, IndexResult,
     Relation, build_index, build_index_cached, display_path,
 };
 use karta_rust::RustExtractor;
 
 /// 建一个临时工作区并索引,返回(图, 清单)。
-fn index(files: &[(&str, &str)]) -> (Graph, karta_core::IndexManifest) {
+fn index(files: &[(&str, &str)]) -> (Graph, karta_analysis::IndexManifest) {
     let dir = tempfile::tempdir().expect("临时目录");
     for (path, source) in files {
         let full = dir.path().join(path);
@@ -352,8 +352,8 @@ fn edges_from(
     graph: &Graph,
     src: &str,
     relation: Relation,
-) -> Vec<(String, karta_core::EdgeScope)> {
-    let mut edges: Vec<(String, karta_core::EdgeScope)> = graph
+) -> Vec<(String, karta_analysis::EdgeScope)> {
+    let mut edges: Vec<(String, karta_analysis::EdgeScope)> = graph
         .out_edges(src)
         .filter(|edge| edge.relation == relation)
         .map(|edge| (edge.dst.clone(), edge.scope))
@@ -378,14 +378,14 @@ fn test_scope_survives_linking() {
         edges_from(&graph, "src/consumer.rs::live", Relation::Calls),
         vec![(
             "src/helper.rs::helper".to_string(),
-            karta_core::EdgeScope::Production
+            karta_analysis::EdgeScope::Production
         )]
     );
     assert_eq!(
         edges_from(&graph, "src/consumer.rs::tests::t", Relation::Calls),
         vec![(
             "src/helper.rs::helper".to_string(),
-            karta_core::EdgeScope::Test
+            karta_analysis::EdgeScope::Test
         )]
     );
 }

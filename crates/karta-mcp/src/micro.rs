@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use karta_core::Graph;
+use karta_view::Graph;
 use serde_json::{Value, json};
 
 use crate::{protocol, resources};
@@ -232,7 +232,7 @@ fn recipe(name: &str, args: &Value, value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{Node, NodeKind};
+    use karta_view::{Node, NodeKind};
 
     #[test]
     fn micro_payload_is_bounded_and_text_is_unchanged() {

@@ -1,7 +1,7 @@
 //! Rust 的业务 CFG 降级器:AST → 语言无关的 [`CfgOutline`]。
 //!
 //! 本文件只做 Rust 自己的语法归类,控制流拼装(分支扇出、循环回边、早退终态、
-//! 稳定 ID)全部交给 [`karta_core::CfgBuilder`]。
+//! 稳定 ID)全部交给 [`karta_analysis::CfgBuilder`]。
 //!
 //! 覆盖面:
 //! - `expr?` 展开为隐式二分支:`Ok/Some` 沿主干,失败侧连出
@@ -17,14 +17,14 @@
 //! - `async { … }`/`async move { … }`/`unsafe`/`const`/`try` 块按块展开,
 //!   不退化成单个 `ActionBlock`;
 //! - 洋葱中间件的续体点 `next.run(request)` / `next.call(request)` 标记为
-//!   [`karta_core::CfgOutline::continuation`],供 `split_onion_cfg()` 拆前后阶段;
+//!   [`karta_analysis::CfgOutline::continuation`],供 `split_onion_cfg()` 拆前后阶段;
 //! - 注释(`line_comment`/`block_comment`)永不产出 `ActionBlock`,也不挡掉
 //!   `else /* … */ { … }` 这类分支;
 //! - 纯局部计算折叠为 `ActionBlock`;未支持的宏/语法安全落 `OpaqueStep`。
 
 use std::cell::{Cell, RefCell};
 
-use karta_core::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, EffectKind,
     FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
 };
@@ -871,7 +871,7 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{CfgEdgeKind, CfgNode, CfgNodeKind, EffectKind, split_onion_cfg};
+    use karta_analysis::{CfgEdgeKind, CfgNode, CfgNodeKind, EffectKind, split_onion_cfg};
 
     fn lower_source(source: &str, target: FnCfgTarget) -> BusinessCfg {
         let file = SourceFile {
@@ -1012,7 +1012,7 @@ fn handler(items: Vec<u32>) {
         assert!(
             cfg.edges
                 .iter()
-                .any(|edge| edge.kind == karta_core::CfgEdgeKind::LoopBack && edge.is_back_edge)
+                .any(|edge| edge.kind == karta_analysis::CfgEdgeKind::LoopBack && edge.is_back_edge)
         );
         // 纯局部计算折叠成操作块;带调用的语句保留调用点。
         assert!(

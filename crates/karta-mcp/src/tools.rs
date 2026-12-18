@@ -41,7 +41,7 @@ mod tests;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use karta_core::{
+use karta_view::{
     BusinessFlowView, FlowOptions, Graph, Node, NodeKind, ResolveError, UnresolvedRef,
     resolve_target,
 };
@@ -339,7 +339,7 @@ pub fn definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "description": "可选:顶层分组路径，如 crates/karta-core" },
+                    "scope": { "type": "string", "description": "可选:顶层分组路径，如 crates/karta-view" },
                     "limit": { "type": "integer", "minimum": 10, "maximum": 150, "default": 50 },
                     "hide_tests": { "type": "boolean", "default": true },
                     "hide_isolated": { "type": "boolean", "default": true },
@@ -695,7 +695,7 @@ impl<'a> QueryContext<'a> {
     }
 
     /// 当前图;未加载时给出可操作错误(同 [`GraphService::graph`] 语义)。
-    pub(super) fn graph(&self) -> karta_core::Result<Arc<Graph>> {
+    pub(super) fn graph(&self) -> karta_view::Result<Arc<Graph>> {
         self.snapshot.graph()
     }
 
@@ -720,7 +720,7 @@ impl<'a> QueryContext<'a> {
         entry: Option<&str>,
         options: &FlowOptions,
         expanded: &BTreeSet<String>,
-    ) -> karta_core::Result<BusinessFlowView> {
+    ) -> karta_view::Result<BusinessFlowView> {
         self.service
             .business_flow_in(&self.snapshot, entry, options, expanded)
     }
@@ -792,7 +792,7 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
 ///
 /// 覆盖纯路径语义的参数:`impact.target`/`targets`、`architecture.src`/`dst`/`expanded`、
 /// `entry_flow.expanded`、`export_diagram.expand`,以及治理类工具的 `scope`
-/// (`crates/karta-core` 这类顶层分组路径)。`file`/`path` 目前还没有工具暴露,保留在
+/// (`crates/karta-view` 这类顶层分组路径)。`file`/`path` 目前还没有工具暴露,保留在
 /// 这里是为了让将来新增的纯路径参数默认落在严格一侧。
 ///
 /// `changed_files` 同样是严格路径键,但它是**显式写入声明**,单独走
@@ -1498,7 +1498,7 @@ pub(super) fn strict_text_argument(args: &Value, key: &str) -> Result<Option<Str
 pub(super) fn graph(qctx: &QueryContext<'_>) -> Result<Arc<Graph>, ToolError> {
     qctx.graph().map_err(|error| match &error {
         // 未建索引是常态入口(agent 第一次调用还没 index),要可恢复而不是内部错误。
-        karta_core::KartaError::NotFound(_) => ToolError::graph_missing(error.to_string()),
+        karta_view::KartaError::NotFound(_) => ToolError::graph_missing(error.to_string()),
         _ => ToolError::internal(&error),
     })
 }

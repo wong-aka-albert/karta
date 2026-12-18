@@ -1,7 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/karta-core",
+    "crates/karta-model",
+    "crates/karta-index",
+    "crates/karta-analysis",
+    "crates/karta-view",
     "crates/karta-treesitter",
     "crates/karta-artifacts",
     "crates/karta-mcp",
@@ -30,14 +33,14 @@ thiserror = "2"
 clap = { version = "4.5", features = ["derive"] }
 ignore = "0.4"
 tempfile = "3"
-# `karta.arch.toml` 解析（MIT/Apache-2.0）；只允许出现在 core 的 fs 特性与宿主 crate，
+# `karta.arch.toml` 解析（MIT/Apache-2.0）；只允许出现在 karta-view 的 fs 特性与宿主 crate，
 # 严禁进入 karta-viz-web 的 WASM 依赖树。
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
-# `karta.arch.toml` 无损局部编辑（MIT/Apache-2.0）；只允许 core 的 fs 特性。
+# `karta.arch.toml` 无损局部编辑（MIT/Apache-2.0）；只允许 karta-view 的 fs 特性。
 toml_edit = { version = "0.22", default-features = false, features = ["parse", "display"] }
 tiny_http = "0.12"
 # 原生 OS 文件监听（inotify / ReadDirectoryChangesW / FSEvents；CC0-1.0 或 Artistic-2.0）；
-# 只允许出现在 karta-cli，严禁进入 karta-core / karta-mcp / karta-viz-web 依赖树。
+# 只允许出现在 karta-cli，严禁进入四个引擎 crate / karta-mcp / karta-viz-web 依赖树。
 notify = "8"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
@@ -49,7 +52,7 @@ tree-sitter-java = "0.23"
 tree-sitter-go = "0.25"
 # JS/TS 索引期模块解析（ESM/CJS + tsconfig paths/extends/references + package.json
 # exports；MIT，纯 Rust）。只允许出现在 karta-artifacts（`src/module_resolver.rs`），
-# 严禁进入 karta-core / karta-viz-web 依赖树；解析必须使用内存 FileSystem，绝不直连 OS FS。
+# 严禁进入 karta-view / karta-viz-web 依赖树；解析必须使用内存 FileSystem，绝不直连 OS FS。
 oxc_resolver = { version = "11.23", default-features = false }
 # 只为 wasm 包体优化的 profile:桌面端继续用普通 release。
 [profile.wasm-release]

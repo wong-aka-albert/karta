@@ -9,8 +9,8 @@
 //!   验证 27 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
 //! - [`mcp_tools_of_this_repository_are_all_discovered`] —真实 `karta-mcp/src/tools.rs`
 //!   的 20 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
-//! - [`root_arch_spec_maps_the_real_repository_into_fifteen_domains`] —用生产索引器
-//!   在进程内重建**真实本仓图**,再与工作区根 `karta.arch.toml` 做 15 域一致性对照
+//! - [`root_arch_spec_maps_the_real_repository_into_eighteen_domains`] —用生产索引器
+//!   在进程内重建**真实本仓图**,再与工作区根 `karta.arch.toml` 做 18 域一致性对照
 //!   (未归档、域覆盖、关键文件归属、守恒与确定性)。
 //!
 //! 前两个测试的真实文件通过 `include_str!` 在编译期嵌入:不依赖当前工作目录,也不读
@@ -20,7 +20,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use karta_core::{
+use karta_view::{
     DEFAULT_IMPACT_RELATIONS, DomainEngineOptions, ExtractorRegistry, FileGraph, FilterOptions,
     Graph, IndexOptions, NodeKind, QueryOptions, ReflexionOptions, Relation,
     compute_domains_with_spec, impact_many, parse_arch_spec, reflexion_view, trace_paths,
@@ -61,8 +61,8 @@ fn index(files: &[(&str, &str)]) -> Graph {
 }
 
 /// 端点节点(按 ID 排序)。
-fn endpoints(graph: &Graph) -> Vec<&karta_core::Node> {
-    let mut nodes: Vec<&karta_core::Node> = graph
+fn endpoints(graph: &Graph) -> Vec<&karta_view::Node> {
+    let mut nodes: Vec<&karta_view::Node> = graph
         .nodes()
         .filter(|node| node.kind == NodeKind::ApiEndpoint)
         .collect();
@@ -85,7 +85,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         ("crates/karta-viz-server/src/api.rs", VIZ_API_RS),
     ]);
     let endpoints = endpoints(&graph);
-    let http: Vec<&karta_core::Node> = endpoints
+    let http: Vec<&karta_view::Node> = endpoints
         .iter()
         .copied()
         .filter(|node| node.id.starts_with("endpoint:http:"))
@@ -132,7 +132,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         .unwrap_or_else(|| panic!("应能识别 Bridge::api 分发方法"));
     for node in &http {
         assert_eq!(node.signature, None, "{} 应是真实定义", node.id);
-        let handled: Vec<&karta_core::Edge> = graph
+        let handled: Vec<&karta_view::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)
@@ -153,7 +153,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
     // 同一方法可以按参数分支产生多个真实调用点（例如 gitDiff 的默认与带查询串请求），
     // 因此这里校验"至少一条"并逐条核验，而不是把边数锁死为 1。
     for node in &http {
-        let calls: Vec<&karta_core::Edge> = graph
+        let calls: Vec<&karta_view::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::CallsEndpoint && edge.dst == node.id)
@@ -228,7 +228,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
 #[test]
 fn mcp_tools_of_this_repository_are_all_discovered() {
     let graph = index(&[("crates/karta-mcp/src/tools.rs", MCP_TOOLS_RS)]);
-    let mcp: Vec<&karta_core::Node> = endpoints(&graph)
+    let mcp: Vec<&karta_view::Node> = endpoints(&graph)
         .into_iter()
         .filter(|node| node.id.starts_with("endpoint:mcp:"))
         .collect();
@@ -256,7 +256,7 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
         .expect("应识别 tools::call 分发器");
     for node in &mcp {
         let name = node.id.strip_prefix("endpoint:mcp:").unwrap_or("");
-        let handled: Vec<&karta_core::Edge> = graph
+        let handled: Vec<&karta_view::Edge> = graph
             .edges()
             .iter()
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)
@@ -300,9 +300,12 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
     assert_ne!(handled.dst, dispatcher.id);
 }
 
-/// 工作区根 `karta.arch.toml` 的 v2 单元清单(15 个领域,声明顺序无关)。
-const EXPECTED_DOMAINS: [&str; 15] = [
-    "core",
+/// 工作区根 `karta.arch.toml` 的 v2 单元清单(18 个领域,声明顺序无关)。
+const EXPECTED_DOMAINS: [&str; 18] = [
+    "model",
+    "index",
+    "analysis",
+    "view",
     "treesitter",
     "artifacts",
     "rust",
@@ -319,16 +322,16 @@ const EXPECTED_DOMAINS: [&str; 15] = [
     "tooling",
 ];
 
-/// 根配置的 15 域参照;编译期嵌入,配置改动会触发测试重编译。
+/// 根配置的 18 域参照;编译期嵌入,配置改动会触发测试重编译。
 const ROOT_ARCH_SPEC: &str = include_str!("../../../karta.arch.toml");
 
-/// 真实本仓图 + 根 `karta.arch.toml` 的 15 域一致性门禁。
+/// 真实本仓图 + 根 `karta.arch.toml` 的 18 域一致性门禁。
 ///
 /// 这里用生产索引器在进程内重建真实本仓图(只读仓内文件、不跑 git 共变、不递归 cargo),
 /// 因而不依赖 `target/` 里可能缺失或过期的图产物;真实文件缺失时测试直接失败,
 /// 不会退回合成夹具制造假通过。
 #[test]
-fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
+fn root_arch_spec_maps_the_real_repository_into_eighteen_domains() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(
         root.join("karta.arch.toml").is_file(),
@@ -346,7 +349,7 @@ fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
     assert_eq!(
         declared,
         EXPECTED_DOMAINS.into_iter().collect::<BTreeSet<_>>(),
-        "根配置的 15 个领域声明发生变化: {declared:?}"
+        "根配置的 18 个领域声明发生变化: {declared:?}"
     );
 
     // 生产索引器 + 默认排除规则(尊重 .gitignore、剪掉 target/node_modules)。
@@ -377,7 +380,7 @@ fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
     );
     assert_eq!(reflexion.summary.module_count, EXPECTED_DOMAINS.len());
 
-    // 2) 15 个声明域各自至少命中一个真实文件,不允许空 glob 蒙混。
+    // 2) 18 个声明域各自至少命中一个真实文件,不允许空 glob 蒙混。
     let mut per_domain = std::collections::BTreeMap::<&str, usize>::new();
     for file in &indexed_files {
         let domain = spec
@@ -394,9 +397,15 @@ fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
 
     // 3) 关键真实文件归属:跨 crate / web / 构建脚本的声明顺序回归会在这里暴露。
     for (file, domain) in [
-        ("crates/karta-core/src/view/reflexion.rs", "core"),
-        ("crates/karta-core/src/view/domain_engine/engine.rs", "core"),
-        ("crates/karta-artifacts/src/routes.rs", "artifacts"),
+        ("crates/karta-model/src/graph.rs", "model"),
+        ("crates/karta-index/src/link.rs", "index"),
+        ("crates/karta-analysis/src/query.rs", "analysis"),
+        ("crates/karta-view/src/view/reflexion.rs", "view"),
+        ("crates/karta-view/src/view/domain_engine/engine.rs", "view"),
+        (
+            "crates/karta-artifacts/src/contracts/routes.rs",
+            "artifacts",
+        ),
         ("crates/karta-cli/src/main.rs", "cli"),
         ("crates/karta-mcp/src/tools.rs", "mcp"),
         ("crates/karta-viz-server/src/api.rs", "viz_server"),
@@ -413,7 +422,7 @@ fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
         );
     }
 
-    // 4) 领域引擎在真实图上恰好落回 15 个声明域:无自动域、无空壳域、无 Dock 兜底。
+    // 4) 领域引擎在真实图上恰好落回 18 个声明域:无自动域、无空壳域、无 Dock 兜底。
     // `/api/arch/*` 的处理文件已锁入 viz_server，对应自动锚点不得再留下零文件 arch 域。
     let engine_options = DomainEngineOptions {
         include_tests: false,
@@ -437,7 +446,7 @@ fn root_arch_spec_maps_the_real_repository_into_fifteen_domains() {
         .collect::<BTreeSet<_>>();
     assert_eq!(
         populated, declared,
-        "真实图投影的有文件领域必须与根配置 15 域一致"
+        "真实图投影的有文件领域必须与根配置 18 域一致"
     );
     for domain in &view.domains {
         if declared.contains(domain.id.as_str()) {

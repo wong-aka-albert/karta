@@ -1,7 +1,7 @@
 //! Go 的业务 CFG 降级器:AST → 语言无关的 [`CfgOutline`]。
 //!
 //! 本文件只做 Go 自己的语法归类,控制流拼装(分支扇出、循环回边、早退终态、
-//! 稳定 ID)全部交给 [`karta_core::CfgBuilder`]。
+//! 稳定 ID)全部交给 [`karta_analysis::CfgBuilder`]。
 //!
 //! 覆盖面:
 //! - `v, err := call(); if err != nil { return …, err }` 折叠为紧凑的
@@ -25,12 +25,12 @@
 //! - `var`/`const` 声明下钻到 `var_spec`/`const_spec` 的取值表达式;
 //! - `panic(…)` 落 `EarlyExit(propagates_error: true)`;
 //! - gin 的续体点 `c.Next()` 与 net/http 中间件链的 `next.ServeHTTP(…)` 标记为
-//!   [`karta_core::CfgOutline::continuation`],供 `split_onion_cfg()` 拆出前置鉴权
+//!   [`karta_analysis::CfgOutline::continuation`],供 `split_onion_cfg()` 拆出前置鉴权
 //!   与后置审计;任意 `.Next()`(`rows.Next()`/`scanner.Next()`)不是续体;
 //! - 注释(`comment`)永不产出 `ActionBlock`,也不挡掉 `case`/`defer`/`else` 分支;
 //! - `go` 起协程按调用点保留;`goto`、函数字面量等安全落 `OpaqueStep`。
 
-use karta_core::{
+use karta_analysis::{
     BranchSemantic, BusinessCfg, CfgBranch, CfgBuilder, CfgEffect, CfgOutline, EffectKind,
     FnCfgTarget, Language, Result, SourceFile, normalize_predicate, truncate_label,
 };
@@ -896,7 +896,7 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_core::{CfgEdgeKind, CfgNode, CfgNodeKind, split_onion_cfg};
+    use karta_analysis::{CfgEdgeKind, CfgNode, CfgNodeKind, split_onion_cfg};
 
     fn lower_source(source: &str, target: FnCfgTarget) -> BusinessCfg {
         let file = SourceFile {

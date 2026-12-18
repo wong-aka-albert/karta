@@ -20,12 +20,12 @@
 
 use std::collections::BTreeMap;
 
-use karta_core::{ClientInterceptorFact, FileFragment, FlowFileFacts, PipelineSlot, SourceFile};
+use karta_index::{ClientInterceptorFact, FileFragment, FlowFileFacts, PipelineSlot, SourceFile};
 
-use super::{
+use super::common::{
     CodeStyle, code_only, is_rejected_status, is_test_path, owner_node, status_from_number,
 };
-use crate::text;
+use crate::support::text;
 
 /// 拦截器所在链。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,7 +195,7 @@ fn emit_fetch_guards(file: &SourceFile<'_>, existing: &FileFragment, facts: &mut
         if node.file != file.path
             || !matches!(
                 node.kind,
-                karta_core::NodeKind::Function | karta_core::NodeKind::Method
+                karta_index::NodeKind::Function | karta_index::NodeKind::Method
             )
         {
             continue;

@@ -3,11 +3,12 @@
 //! 夹具都是内联"真实框架写法"的最小片段;断言只看**确定性结论**
 //! (槽位、序号、作用域、标记、状态码),不依赖 HashMap 迭代序。
 
-use karta_core::{
+use karta_index::{
     ClientInterceptorFact, DiBinding, ExceptionMapping, FileFragment, FlowFileFacts, Language,
     MiddlewareBinding, Node, NodeKind, PipelineSlot, SourceFile,
 };
 
+use super::common::{CodeStyle, code_only, is_test_path, strip_comments};
 use super::scan;
 
 /// 构造一个最小 AST 既有节点(函数/方法)。
@@ -133,10 +134,10 @@ fn list_items() {}
         auth.endpoint_id.as_deref(),
         Some("endpoint:http:GET:/items")
     );
-    assert_eq!(auth.scope, karta_core::MiddlewareScope::Route);
+    assert_eq!(auth.scope, karta_index::MiddlewareScope::Route);
     let trace = binding(&facts, "TraceLayer", "pre");
     assert!(!trace.matched_routes_only, "layer 在路由未命中也执行");
-    assert_eq!(trace.scope, karta_core::MiddlewareScope::Router);
+    assert_eq!(trace.scope, karta_index::MiddlewareScope::Router);
 }
 
 /// `ServiceBuilder` 正序(a 外、b 内);`with_state` 是状态注入绑定;
@@ -1669,11 +1670,11 @@ fn x() {}
     // `route_layer` 的差异仍可分辨:只对已匹配路由生效,作用域是 Route。
     let middle = binding(&facts, "from_fn(middle)", "pre");
     assert!(middle.matched_routes_only);
-    assert_eq!(middle.scope, karta_core::MiddlewareScope::Route);
+    assert_eq!(middle.scope, karta_index::MiddlewareScope::Route);
     assert!(!binding(&facts, "from_fn(outer)", "pre").matched_routes_only);
     assert_eq!(
         binding(&facts, "from_fn(outer)", "pre").scope,
-        karta_core::MiddlewareScope::Router
+        karta_index::MiddlewareScope::Router
     );
 }
 
@@ -1786,7 +1787,7 @@ func listItems(c *gin.Context) {}
     );
     assert_eq!(
         binding(&facts, "Tenant", "pre").scope,
-        karta_core::MiddlewareScope::Group
+        karta_index::MiddlewareScope::Group
     );
 }
 
@@ -2098,7 +2099,7 @@ public class GlobalBinder {
 
     let local = binding(&facts, "UserController.initBinder", "pre");
     assert_eq!(local.slot, PipelineSlot::PreTransform);
-    assert_eq!(local.scope, karta_core::MiddlewareScope::Route);
+    assert_eq!(local.scope, karta_index::MiddlewareScope::Route);
     assert_eq!(
         local.handler_id.as_deref(),
         Some("UserController.java::get"),
@@ -2106,7 +2107,7 @@ public class GlobalBinder {
     );
 
     let global = binding(&facts, "GlobalBinder.globalBinder", "pre");
-    assert_eq!(global.scope, karta_core::MiddlewareScope::Global);
+    assert_eq!(global.scope, karta_index::MiddlewareScope::Global);
     assert_eq!(global.handler_id, None);
 }
 
@@ -2415,7 +2416,7 @@ app.include_router(router, dependencies=[Depends(verify_token)])
 
     let dep = binding(&facts, "Depends(verify_token)", "pre");
     assert_eq!(dep.handler_id.as_deref(), Some("main.py::list_items"));
-    assert_eq!(dep.scope, karta_core::MiddlewareScope::Router);
+    assert_eq!(dep.scope, karta_index::MiddlewareScope::Router);
     assert_eq!(dep.order, 2_000);
 }
 
@@ -2652,19 +2653,13 @@ async function load() {
 /// 测试路径判定:TS 测试文件与 Java `*Test.java` 命中,`Latest.java` 不命中。
 #[test]
 fn test_path_detection_keeps_java_case() {
-    assert!(super::is_test_path("web/src/api/client.test.ts"));
-    assert!(super::is_test_path("web/src/api/client.spec.tsx"));
-    assert!(super::is_test_path("web/src/__tests__/client.ts"));
-    assert!(super::is_test_path(
-        "src/main/java/com/example/UserTest.java"
-    ));
-    assert!(super::is_test_path(
-        "src/test/java/com/example/UserService.java"
-    ));
-    assert!(!super::is_test_path(
-        "src/main/java/com/example/Latest.java"
-    ));
-    assert!(!super::is_test_path("web/src/api/client.ts"));
+    assert!(is_test_path("web/src/api/client.test.ts"));
+    assert!(is_test_path("web/src/api/client.spec.tsx"));
+    assert!(is_test_path("web/src/__tests__/client.ts"));
+    assert!(is_test_path("src/main/java/com/example/UserTest.java"));
+    assert!(is_test_path("src/test/java/com/example/UserService.java"));
+    assert!(!is_test_path("src/main/java/com/example/Latest.java"));
+    assert!(!is_test_path("web/src/api/client.ts"));
 }
 
 /// 工作区根相对路径(`__tests__/…`、`tests/…`)没有前导 `/` 也要命中,
@@ -2681,7 +2676,7 @@ fn test_path_detection_accepts_workspace_relative_paths() {
         "src\\tests\\handler.go",
         "tests/",
     ] {
-        assert!(super::is_test_path(path), "应命中测试路径: {path}");
+        assert!(is_test_path(path), "应命中测试路径: {path}");
     }
     for path in [
         "Latest.java",
@@ -2692,7 +2687,7 @@ fn test_path_detection_accepts_workspace_relative_paths() {
         "src/latest.ts",
         "testing/tests_runner.rs",
     ] {
-        assert!(!super::is_test_path(path), "不应命中测试路径: {path}");
+        assert!(!is_test_path(path), "不应命中测试路径: {path}");
     }
 }
 
@@ -2704,7 +2699,7 @@ fn test_path_detection_accepts_workspace_relative_paths() {
 #[test]
 fn code_only_stops_line_comment_at_newline() {
     let logical = "let status = 200; // 注释里的 401 不是语义\n    return 401;";
-    let code = super::code_only(logical, super::CodeStyle::SlashChar);
+    let code = code_only(logical, CodeStyle::SlashChar);
     assert_eq!(code.len(), logical.len(), "遮罩后字节长度必须不变");
     assert!(code.contains("let status = 200;"), "{code:?}");
     assert!(!code.contains("注释"), "行尾注释要被遮掉: {code:?}");
@@ -2715,7 +2710,7 @@ fn code_only_stops_line_comment_at_newline() {
 
     // Python 的 `#` 行注释同样只到行尾。
     let python = "status = 200  # 注释里的 401\nraise HTTPException(status_code=401)";
-    let code = super::code_only(python, super::CodeStyle::Hash);
+    let code = code_only(python, CodeStyle::Hash);
     assert_eq!(code.len(), python.len());
     assert!(
         code.contains("raise HTTPException(status_code=401)"),
@@ -2728,7 +2723,7 @@ fn code_only_stops_line_comment_at_newline() {
 #[test]
 fn code_only_keeps_utf8_bytes_and_masks_block_comments() {
     let line = "let note = \"中文 401\"; // 尾注释 403\nreturn 401;";
-    let code = super::code_only(line, super::CodeStyle::SlashChar);
+    let code = code_only(line, CodeStyle::SlashChar);
     assert_eq!(code.len(), line.len(), "中文按字节遮罩,长度不变");
     assert!(
         !code.contains("中文"),
@@ -2743,14 +2738,14 @@ fn code_only_keeps_utf8_bytes_and_masks_block_comments() {
 
     // 块注释跨行:从 `/*` 遮到 `*/`,后面的代码保留。
     let block = "let a = 1; /* 401\n 402 */ return 403;";
-    let code = super::code_only(block, super::CodeStyle::SlashChar);
+    let code = code_only(block, CodeStyle::SlashChar);
     assert_eq!(code.len(), block.len());
     assert!(code.contains("return 403;"), "{code:?}");
     assert!(!code.contains("401"), "{code:?}");
 
     // 字符字面量按 UTF-8 字符遮罩;生命周期 `&'static` 不是字符字面量,不能遮。
     let chars = "let emoji = '中'; let name: &'static str = \"x\"; // 尾";
-    let code = super::code_only(chars, super::CodeStyle::SlashChar);
+    let code = code_only(chars, CodeStyle::SlashChar);
     assert_eq!(code.len(), chars.len());
     assert!(code.contains("&'static str"), "{code:?}");
     assert!(!code.contains("'中'"), "字符字面量要被遮罩: {code:?}");
@@ -2761,7 +2756,7 @@ fn code_only_keeps_utf8_bytes_and_masks_block_comments() {
 #[test]
 fn code_only_hash_style_keeps_floor_division_and_block_like_slashes() {
     let line = "pages = total // size  # 分页";
-    let code = super::code_only(line, super::CodeStyle::Hash);
+    let code = code_only(line, CodeStyle::Hash);
     assert_eq!(code.len(), line.len(), "遮罩后字节长度不变");
     assert!(
         code.contains("pages = total // size"),
@@ -2771,7 +2766,7 @@ fn code_only_hash_style_keeps_floor_division_and_block_like_slashes() {
 
     // 同一物理行:整除之后还有真实调用,不能被截断。
     let call_after = "if page // size > 0: raise HTTPException(status_code=409)";
-    let code = super::code_only(call_after, super::CodeStyle::Hash);
+    let code = code_only(call_after, CodeStyle::Hash);
     assert!(
         code.contains("raise HTTPException(status_code=409)"),
         "整除后面的调用要保留: {code:?}"
@@ -2779,7 +2774,7 @@ fn code_only_hash_style_keeps_floor_division_and_block_like_slashes() {
 
     // `/*` 在 Python 里也不是块注释开头,不能把后面整段遮掉。
     let block_like = "ratio = a /* b // c; cache.set(\"k\", 1)";
-    let code = super::code_only(block_like, super::CodeStyle::Hash);
+    let code = code_only(block_like, CodeStyle::Hash);
     assert!(
         code.contains("cache.set(\"k\", 1)") || code.contains("cache.set("),
         "`/*` 不是 Python 注释: {code:?}"
@@ -2787,12 +2782,12 @@ fn code_only_hash_style_keeps_floor_division_and_block_like_slashes() {
 
     // `#` 行注释仍只遮到换行,后续物理行照常保留。
     let logical = "items = total // size  # 分页\nreturn repo.find(items)";
-    let code = super::code_only(logical, super::CodeStyle::Hash);
+    let code = code_only(logical, CodeStyle::Hash);
     assert!(code.contains("return repo.find(items)"), "{code:?}");
 
     // C 系语言(`Slash`/`SlashChar`)的 `//` 仍然遮到行尾。
-    for style in [super::CodeStyle::Slash, super::CodeStyle::SlashChar] {
-        let code = super::code_only("let n = a / b; // 注释里的 401", style);
+    for style in [CodeStyle::Slash, CodeStyle::SlashChar] {
+        let code = code_only("let n = a / b; // 注释里的 401", style);
         assert!(!code.contains("401"), "{style:?}: {code:?}");
         assert!(code.contains("let n = a / b;"), "{style:?}: {code:?}");
     }
@@ -2802,7 +2797,7 @@ fn code_only_hash_style_keeps_floor_division_and_block_like_slashes() {
 #[test]
 fn strip_comments_keeps_string_literals_for_import_evidence() {
     let source = "import g \"github.com/gin-gonic/gin\"\n// import \"github.com/gin-gonic/gin\"\n";
-    let stripped = super::strip_comments(source, super::CodeStyle::SlashChar);
+    let stripped = strip_comments(source, CodeStyle::SlashChar);
     assert_eq!(stripped.len(), source.len(), "去注释后字节长度不变");
     assert_eq!(
         stripped.matches("github.com/gin-gonic/gin").count(),
@@ -2811,7 +2806,7 @@ fn strip_comments_keeps_string_literals_for_import_evidence() {
     );
     // 反过来:`code_only` 会把导入路径遮成空格,所以门禁不能对着它找路径。
     let single = "import \"github.com/gin-gonic/gin\"";
-    let code = super::code_only(single, super::CodeStyle::SlashChar);
+    let code = code_only(single, CodeStyle::SlashChar);
     assert_eq!(code.len(), single.len());
     assert!(!code.contains("gin-gonic"), "{code:?}");
 }

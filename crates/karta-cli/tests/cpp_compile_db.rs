@@ -16,11 +16,11 @@ use std::fs;
 use std::path::Path;
 
 use karta_artifacts::{build_index, build_index_cached};
-use karta_core::{
+use karta_cpp::CppExtractor;
+use karta_view::{
     ExtractorRegistry, Graph, GraphFile, IndexCache, IndexManifest, IndexOptions, IndexResult,
     Provenance, Relation, detect_stale, display_path,
 };
-use karta_cpp::CppExtractor;
 
 /// 建一个临时工作区(父目录按需创建)。
 fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {

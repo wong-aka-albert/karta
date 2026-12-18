@@ -5,13 +5,13 @@
 //! 语法常量由各语言 crate 自己传进来。
 //!
 //! 纪律(见 `docs/lang-extractors-split-plan.md` §0):
-//! - 只依赖 `karta-core` 与 `tree-sitter`;
-//! - 不得出现语言名、AST 节点种类字符串或 `karta_core::Language` 分支;
+//! - 只依赖 `karta-model` 与 `tree-sitter`;
+//! - 不得出现语言名、AST 节点种类字符串或 `karta_model::Language` 分支;
 //! - 非测试源码 ≤ 250 行。
 
 #![forbid(unsafe_code)]
 
-use karta_core::{KartaError, Result};
+use karta_model::{KartaError, Result};
 use tree_sitter::Parser;
 
 pub use tree_sitter::{Language as TsLanguage, Node as TsNode, Tree};

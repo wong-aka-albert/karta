@@ -3,7 +3,7 @@
 //! 每个用例都是「一段源码 → 断言节点/边集合」,不依赖文件系统。
 //! 这些用例迁自拆分前的 `karta-langs`,断言口径未放宽:迁移只换了调用入口。
 
-use karta_core::{Extractor, FileFragment, Language, NodeKind, Relation, SourceFile};
+use karta_analysis::{Extractor, FileFragment, Language, NodeKind, Relation, SourceFile};
 
 use crate::CppExtractor;
 use crate::paths::include_candidates;

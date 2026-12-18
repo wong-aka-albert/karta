@@ -11,7 +11,7 @@
 //! 已保证确定性。
 
 use karta_artifacts::ContractExtractor;
-use karta_core::{
+use karta_index::{
     ArtifactExtractor, EffectKind, FileFragment, FlowFileFacts, Language, Node, NodeKind,
     RawEffect, SourceFile, StateScope,
 };

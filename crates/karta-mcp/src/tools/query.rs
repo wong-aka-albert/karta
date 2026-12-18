@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use karta_core::{
+use karta_view::{
     CallSite, ContextSide, DEFAULT_IMPACT_RELATIONS, Graph, Node, NodeKind, QueryOptions, Relation,
     SymbolQuery, callees, callers, code_map as core_code_map, impact_many,
     import_cycles as core_import_cycles, search, symbol_context as core_symbol_context,
@@ -422,7 +422,7 @@ pub(super) fn symbol_context(qctx: &QueryContext<'_>, args: &Value) -> Result<Va
         .iter()
         .find(|node| node.id == target)
         .ok_or_else(|| ToolError::not_found(format!("未找到符号: {target}")))?;
-    let node_map: std::collections::BTreeMap<&str, &karta_core::ContextNode> = ctx
+    let node_map: std::collections::BTreeMap<&str, &karta_view::ContextNode> = ctx
         .nodes
         .iter()
         .map(|node| (node.id.as_str(), node))
@@ -438,7 +438,7 @@ pub(super) fn symbol_context(qctx: &QueryContext<'_>, args: &Value) -> Result<Va
         json: Value,
     }
 
-    let make_entry = |peer_id: &str, edge: &karta_core::PathEdge| -> Option<SideEntry> {
+    let make_entry = |peer_id: &str, edge: &karta_view::PathEdge| -> Option<SideEntry> {
         let peer_node = graph.node(peer_id)?;
         let is_test = peer_node.is_test_heuristic();
         if hide_tests && is_test {

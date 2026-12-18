@@ -2,7 +2,7 @@
 //!
 //! 这些名字几乎出现在每个 Java 文件里(`List`/`Optional`/`String`),但它们不是
 //! 本仓库定义的实体,连成边只会制造噪音。过滤是**定义感知**的:同名类型在本文件
-//! 里被定义时不过滤,这一判断由 [`karta_core::FragmentBuilder::emit_type_relation`]
+//! 里被定义时不过滤,这一判断由 [`karta_analysis::FragmentBuilder::emit_type_relation`]
 //! 完成,本表只回答"这个名字是不是 JDK 常见的"。
 
 /// JDK 常见类型名。
