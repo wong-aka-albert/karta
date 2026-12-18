@@ -97,21 +97,6 @@ export const DOMAIN_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "hollow", color: "var(--sem-mod)", label: "类型继承" },
   { swatch: "text", symbol: "⋯", color: "var(--text-muted)", label: "签名引用" },
 ];
-/** 业务域聚类：节点含义、边粗细分、内聚条与「可能放错」角标。 */
-export const CLUSTER_LEGEND_ITEMS: readonly LegendItem[] = [
-  { swatch: "text", symbol: "▭", label: "节点 = 一个业务域（文件多的排前面）" },
-  { swatch: "solid", label: "实线 = 跨域依赖，越粗引用越多" },
-  { swatch: "text", symbol: "▬", color: "var(--sem-fn)", label: "内聚 = 域内部权重占比" },
-  { swatch: "text", symbol: "⚠", color: "var(--sem-risk)", label: "可能放错目录的文件数" },
-];
-
-/** 逻辑反射：三种四态线型。 */
-export const REFLEX_LEGEND_ITEMS: readonly LegendItem[] = [
-  { swatch: "solid", color: "var(--sem-trait)", label: "青色 = 一致（规则允许的依赖）" },
-  { swatch: "solid", color: "var(--sem-risk)", label: "红色 = 违规越界（带 file:line 证据）" },
-  { swatch: "dashed", color: "var(--sem-external)", label: "虚线 = 缺失（规则允许但代码里没有）" },
-];
-
 /** 依赖矩阵：编号口径、方向配色、SCC/MFAS、排序与下钻手势。 */
 export const DSM_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "text", symbol: "↕", label: "编号 = 拓扑序：被依赖的在前，同环成员连号" },

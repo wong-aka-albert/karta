@@ -70,7 +70,7 @@ const VIEW_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   contracts: ["ContractsView.tsx", "EventsView.tsx"],
   "data-model": ["DataModelView.tsx"],
   explore: ["ButterflyView.tsx", "PathView.tsx"],
-  domains: ["DomainGovernanceView.tsx", "DomainAlignmentView.tsx", "TreemapView.tsx", "ReflexionView.tsx"],
+  domains: ["DomainGovernanceView.tsx", "DomainAlignmentView.tsx", "TreemapView.tsx"],
   flow: ["FlowView.tsx"],
 };
 
@@ -276,6 +276,7 @@ describe("web/src 分层与视图分域守卫（案例 03 + 案例 09）", () =>
       seen.add(target);
     }
     expect(violations).toEqual([]);
-    expect(seen.size).toBeGreaterThanOrEqual(12);
+    // 门面导入覆盖全部 11 个子形态入口（含域面板与对齐视图）。
+    expect(seen.size).toBeGreaterThanOrEqual(11);
   });
 });

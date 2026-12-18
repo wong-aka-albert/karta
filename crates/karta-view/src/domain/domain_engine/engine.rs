@@ -20,7 +20,7 @@ use super::types::{
 };
 use super::weights::{attach_cochange, build_structural_affinity};
 use crate::domain::shared::arch_spec::{
-    ArchDomainKind, ArchSpec, ReflexionOptions, ReflexionState, reflexion_view,
+    ArchDomainKind, ArchSpec, ReflexionEdgeStates, ReflexionState, evaluate_reflexion,
 };
 use crate::domain::shared::file_graph::dependency_links;
 use karta_model::filter::FilterOptions;
@@ -353,11 +353,28 @@ fn project_state(
         ));
     }
     let metrics = alignment_metrics(&files);
-    let reflexion = spec.map(|spec| reflexion_view(graph, spec, &ReflexionOptions::default()));
+    let reflexion = spec.map(|spec| {
+        let filters = FilterOptions {
+            hide_tests: !options.include_tests,
+            extracted_only: options.exact_only,
+            ..FilterOptions::default()
+        };
+        let evaluation = evaluate_reflexion(graph, spec, &filters);
+        let states = evaluation.edge_states();
+        let view = evaluation.into_view(&crate::domain::shared::arch_spec::ReflexionOptions {
+            filters,
+            ..crate::domain::shared::arch_spec::ReflexionOptions::default()
+        });
+        (view, states)
+    });
     // 文件边的边界越界标记依赖角色与归属（增量改派也会改变角色），因此在投影层现算。
     let mut file_edges = state.file_edges.clone();
     annotate_boundary_violations(&mut file_edges, &files);
-    let edges = build_domain_edges(&file_edges, &files, reflexion.as_ref());
+    let edges = build_domain_edges(
+        &file_edges,
+        &files,
+        reflexion.as_ref().map(|(_, states)| states),
+    );
     let (mut domains, dock) = build_domain_groups(
         &files,
         &domain_ids,
@@ -395,7 +412,7 @@ fn project_state(
         symbol_edges,
         audit_queue,
         metrics,
-        reflexion,
+        reflexion: reflexion.map(|(view, _)| view),
         warnings: state.warnings.clone(),
         truncated: state.edges_truncated || audit_truncated,
     }
@@ -1060,7 +1077,7 @@ struct DomainEdgeAccumulator {
 fn build_domain_edges(
     file_edges: &[DomainFileEdge],
     files: &[DomainFile],
-    reflexion: Option<&crate::domain::shared::arch_spec::ReflexionView>,
+    rule_states: Option<&ReflexionEdgeStates>,
 ) -> Vec<DomainGovernanceEdge> {
     let domains = files
         .iter()
@@ -1098,16 +1115,12 @@ fn build_domain_edges(
     aggregated
         .into_iter()
         .map(|((src, dst), accumulator)| {
-            let rule = reflexion.and_then(|view| {
-                view.edges
-                    .iter()
-                    .find(|edge| edge.src == src && edge.dst == dst)
-            });
+            let rule = rule_states.and_then(|states| states.get(&(src.clone(), dst.clone())));
             DomainGovernanceEdge {
                 src,
                 dst,
                 state: rule
-                    .map(|edge| edge.state)
+                    .map(|(state, _)| *state)
                     .unwrap_or(ReflexionState::Unmapped),
                 ref_count: accumulator.ref_count,
                 unique_file_pairs: accumulator.file_pairs.len(),
@@ -1115,7 +1128,7 @@ fn build_domain_edges(
                 inferred_ref_count: accumulator.inferred_ref_count,
                 test_ref_count: accumulator.test_ref_count,
                 sample_callsites: accumulator.samples,
-                reason: rule.and_then(|edge| edge.reason.clone()),
+                reason: rule.and_then(|(_, reason)| reason.clone()),
             }
         })
         .collect()
@@ -2264,5 +2277,124 @@ mod tests {
         );
         assert_eq!(hidden_file.inferred_ref_count, 1);
         assert_eq!(hidden_file.test_ref_count, 0);
+    }
+
+    #[test]
+    fn governance_edges_use_unbounded_rule_states_beyond_the_200_edge_budget() {
+        let mut graph = Graph::new();
+        let mut spec = ArchSpec {
+            mode: crate::domain::shared::arch_spec::ArchMode::Denylist,
+            domains: vec![closed_domain("a", &["a/**"], &[])],
+            forbid: vec![crate::domain::shared::arch_spec::ArchRule {
+                from: "a".into(),
+                to: "*".into(),
+                relations: Vec::new(),
+                reason: Some("a 不得到处乱连".into()),
+            }],
+            ..ArchSpec::default()
+        };
+        let source = "a/src/lib.rs";
+        let targets: Vec<String> = (0..201)
+            .map(|index| format!("m{index:03}/src/lib.rs"))
+            .collect();
+        let mut files = vec![source];
+        files.extend(targets.iter().map(String::as_str));
+        files_and_symbols(&mut graph, &files);
+        for (index, target) in targets.iter().enumerate() {
+            let id = format!("m{index:03}");
+            let glob = format!("{id}/**");
+            spec.domains.push(closed_domain(&id, &[glob.as_str()], &[]));
+            graph.add_edge(call(source, target));
+        }
+        spec.normalize();
+        spec.rebuild_allow_rules();
+
+        let output =
+            compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default());
+        let view = output.view;
+        let reflexion = view.reflexion.as_ref().expect("配置了规则就应有规则投影");
+        assert_eq!(reflexion.summary.divergent_count, 201);
+        assert!(reflexion.truncated);
+        assert_eq!(reflexion.edges.len(), 200);
+        assert!(
+            !reflexion
+                .edges
+                .iter()
+                .any(|edge| edge.src == "a" && edge.dst == "m200"),
+            "展示预算内无法容纳全部 201 条违规"
+        );
+        let canvas_edge = view
+            .edges
+            .iter()
+            .find(|edge| edge.src == "a" && edge.dst == "m200")
+            .expect("主画布必须保留第 201 条违规边");
+        assert_eq!(canvas_edge.state, ReflexionState::Divergent);
+        assert_eq!(canvas_edge.reason.as_deref(), Some("a 不得到处乱连"));
+    }
+
+    #[test]
+    fn governance_reflexion_honors_include_tests_and_exact_only_filters() {
+        let mut graph = Graph::new();
+        files_and_symbols(
+            &mut graph,
+            &[
+                "a/src/lib.rs",
+                "b/src/lib.rs",
+                "c/src/lib.rs",
+                "qa/tests/it.rs",
+            ],
+        );
+        graph.add_edge(call("a/src/lib.rs", "b/src/lib.rs"));
+        graph.add_edge(Edge {
+            confidence: Confidence::Inferred,
+            provenance: Provenance::HeuristicAst,
+            ..call("a/src/lib.rs", "c/src/lib.rs")
+        });
+        graph.add_edge(test_call("qa/tests/it.rs", "b/src/lib.rs"));
+        let spec = ArchSpec {
+            domains: vec![
+                closed_domain("a", &["a/**"], &[]),
+                closed_domain("b", &["b/**"], &[]),
+                closed_domain("c", &["c/**"], &[]),
+                closed_domain("tests", &["qa/tests/**"], &[]),
+            ],
+            ..ArchSpec::default()
+        };
+
+        for (include_tests, exact_only, expected_files, expected_edges) in [
+            (true, false, 4, 3),
+            (false, false, 3, 2),
+            (true, true, 4, 2),
+            (false, true, 3, 1),
+        ] {
+            let options = DomainEngineOptions {
+                include_tests,
+                exact_only,
+                ..DomainEngineOptions::default()
+            };
+            let output = compute_domains_with_spec(&graph, Some(&spec), &options);
+            let reflexion = output.view.reflexion.expect("规则投影");
+            let filters = FilterOptions {
+                hide_tests: !include_tests,
+                extracted_only: exact_only,
+                ..FilterOptions::default()
+            };
+            let full = evaluate_reflexion(&graph, &spec, &filters);
+            assert_eq!(reflexion.summary, full.summary);
+            assert_eq!(reflexion.summary.file_count, expected_files, "{options:?}");
+            assert_eq!(
+                reflexion.summary.convergent_count + reflexion.summary.divergent_count,
+                expected_edges,
+                "{options:?}"
+            );
+            for edge in &output.view.edges {
+                let state = full
+                    .edge_states()
+                    .get(&(edge.src.clone(), edge.dst.clone()))
+                    .map(|(state, _)| *state)
+                    .unwrap_or(ReflexionState::Unmapped);
+                assert_eq!(edge.state, state, "画布与规则求值同口径: {options:?}");
+            }
+        }
     }
 }

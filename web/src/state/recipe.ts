@@ -4,7 +4,6 @@ import type {
   DataViewMode,
   DsmGranularity,
   DsmSequencing,
-  ReflexionMode,
   Relation,
   TreemapMode,
   ViewFilters,
@@ -126,18 +125,6 @@ export interface ViewRecipe {
   dataLimit: number;
   /** 数据模型独立隐藏测试开关；与 core `DataModelOptions` 默认一致为 true。 */
   dataHideTests: boolean;
-  /** 视图 10 模式：业务域聚类 / 逻辑反射。 */
-  reflexionMode: ReflexionMode;
-  /** 聚类分辨率 γ（0.4..=2.5）；越大越倾向细粒度子域。 */
-  clusterResolution: number;
-  /** 聚类是否隐藏零连边的孤立文件。 */
-  clusterHideIsolated: boolean;
-  /** 聚类最小域文件数。 */
-  clusterMinSize: number;
-  /** 逻辑反射只返回违规边。 */
-  reflexionViolationsOnly: boolean;
-  /** 逻辑反射作用域（模块 ID 或文件路径前缀）。 */
-  reflexionScope: string | null;
   /** Treemap 视角：物理目录分布 / 逻辑域热点。 */
   treemapMode: TreemapMode;
   /** 事件流协议家族筛选；空数组表示全部。 */
@@ -152,9 +139,11 @@ export interface ViewRecipe {
   eventsLimit: number;
   /** 事件流独立隐藏测试开关；与 core `EventsOptions` 默认一致为 true。 */
   eventsHideTests: boolean;
-  /** 业务域边界：四态叠加与共享 Dock 是构图投影，收进左栏并随配方持久化。 */
+  /** 业务域边界：四态叠加、共享 Dock 与「只看违规」是构图投影，收进左栏并随配方持久化。 */
   domainShowRules: boolean;
   domainShowDock: boolean;
+  /** 全景只保留违规越界的域间边（隐藏正常边、缺失虚线边与容器级缺失规则）。 */
+  domainViolationsOnly: boolean;
   /** 物理→逻辑 Alluvial：面积口径、只看错放与当前流带选择。 */
   alignmentWeight: AlignmentWeightKey;
   alignmentOnlyMisplaced: boolean;
@@ -253,12 +242,6 @@ export function defaultRecipe(): ViewRecipe {
     dataErdHops: 1,
     dataLimit: 80,
     dataHideTests: true,
-    reflexionMode: "cluster",
-    clusterResolution: 1,
-    clusterHideIsolated: true,
-    clusterMinSize: 2,
-    reflexionViolationsOnly: false,
-    reflexionScope: null,
     treemapMode: "physical",
     eventsBrokers: [],
     eventsHealth: [],
@@ -268,6 +251,7 @@ export function defaultRecipe(): ViewRecipe {
     eventsHideTests: true,
     domainShowRules: true,
     domainShowDock: true,
+    domainViolationsOnly: false,
     alignmentWeight: "file_count",
     alignmentOnlyMisplaced: false,
     alignmentSelected: null,
@@ -366,9 +350,6 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     dataScope: recipe.dataScope?.trim() || null,
     dataErdHops: Math.max(1, Math.min(2, Math.round(recipe.dataErdHops))),
     dataLimit: Math.max(10, Math.min(200, Math.round(recipe.dataLimit))),
-    clusterResolution: Math.max(0.4, Math.min(2.5, Number.isFinite(recipe.clusterResolution) ? recipe.clusterResolution : 1)),
-    clusterMinSize: Math.max(1, Math.min(1000, Math.round(recipe.clusterMinSize))),
-    reflexionScope: recipe.reflexionScope?.trim() || null,
     treemapMode: recipe.treemapMode === "logical" ? "logical" : "physical",
     eventsBrokers: uniqueSorted(recipe.eventsBrokers),
     eventsHealth: uniqueSorted(recipe.eventsHealth),
@@ -377,6 +358,7 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     eventsLimit: Math.max(10, Math.min(200, Math.round(recipe.eventsLimit))),
     domainShowRules: recipe.domainShowRules !== false,
     domainShowDock: recipe.domainShowDock !== false,
+    domainViolationsOnly: recipe.domainViolationsOnly === true,
     alignmentWeight: recipe.alignmentWeight === "loc" ? "loc" : "file_count",
     alignmentOnlyMisplaced: recipe.alignmentOnlyMisplaced === true,
     alignmentSelected: recipe.alignmentSelected?.trim() || null,

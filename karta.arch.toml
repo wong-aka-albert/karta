@@ -246,8 +246,7 @@ parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/domains/**"]
-# ReflexionView 运行时导入 api/archSpec.ts（离线 TOML 解析），其余视图域对 api 仅类型依赖。
-allowed_dependencies = ["web_api", "web_state", "web_layout", "web_shell"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_flow]
 label = "工作台·业务流程与状态"

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { DataModelParams, DataModelView, ExportParams, ReflexionParams } from "../api/types";
+import type { ArchDraft, ArchDraftParams, DataModelParams, DataModelView, ExportParams } from "../api/types";
 import type { GraphProjection, GraphProjectionMethod } from "../api/graphProtocol";
-import { dataModelOptions, reflexionOptions } from "../api/client";
+import { archDraftOptions, dataModelOptions } from "../api/client";
 import { applyProjection, type WasmEngine } from "./wasmProjection";
 
-/** `VizEngine` 的 19 个投影方法（wasm-bindgen 导出名）。 */
+/** `VizEngine` 投影方法（wasm-bindgen 导出名；`archDraft` 动作映射到 `arch_draft`）。 */
 const METHODS: readonly GraphProjectionMethod[] = [
   "status",
   "search",
@@ -19,8 +19,7 @@ const METHODS: readonly GraphProjectionMethod[] = [
   "treemap",
   "contracts",
   "data_model",
-  "cluster",
-  "reflexion",
+  "archDraft",
   "events",
   "export_diagram",
   "audit",
@@ -33,8 +32,10 @@ interface RecordedCall {
 }
 
 /**
- * 记录型假引擎：只实现 18 个方法名，返回值里带回方法名，
+ * 记录型假引擎：按 [`METHODS`] 挂方法名，返回值里带回方法名，
  * 这样「分发到哪个方法」可以在断言里直接看出来（名字写错会 TypeError，而不是静默通过）。
+ *
+ * 唯一不是逐字同名的是 `archDraft` 动作 → wasm-bindgen 导出 `arch_draft`。
  */
 function recordingEngine(
   calls: RecordedCall[],
@@ -47,7 +48,8 @@ function recordingEngine(
       return run(...args);
     };
   for (const method of METHODS) {
-    engine[method] = record(method, () => JSON.stringify({ engine: method }));
+    const exportName = method === "archDraft" ? "arch_draft" : method;
+    engine[exportName] = record(method, () => JSON.stringify({ engine: method }));
   }
   for (const [method, run] of Object.entries(overrides)) {
     engine[method] = record(method, run);
@@ -70,8 +72,7 @@ const PROJECTIONS: readonly GraphProjection[] = [
   { method: "treemap", options: "{}" },
   { method: "contracts", options: "{}" },
   { method: "data_model", options: "{}" },
-  { method: "cluster", options: "{}" },
-  { method: "reflexion", spec: "{\"version\":1}", options: "{}" },
+  { method: "archDraft", options: "{}" },
   { method: "events", options: "{}" },
   { method: "export_diagram", request: "{\"view\":\"events\"}" },
   { method: "audit" },
@@ -79,7 +80,7 @@ const PROJECTIONS: readonly GraphProjection[] = [
 ];
 
 describe("Worker 侧投影分发", () => {
-  it("19 个投影方法逐个路由到同名 wasm-bindgen 导出，且只调用一次", () => {
+  it("全部投影方法逐个路由到对应 wasm-bindgen 导出，且只调用一次", () => {
     expect(PROJECTIONS.map((projection) => projection.method).sort()).toEqual([...METHODS].sort());
     for (const projection of PROJECTIONS) {
       const calls: RecordedCall[] = [];
@@ -88,6 +89,7 @@ describe("Worker 侧投影分发", () => {
       // 所有方法都把引擎返回值原样送回（`load_flow_snapshot` 也不例外：装载状态由 Rust 给）。
       expect(JSON.parse(json)).toEqual({ engine: projection.method });
       expect(calls).toHaveLength(1);
+      // 线协议动作名与 wasm-bindgen 导出名逐字一致（`archDraft` 在引擎侧是 `arch_draft`，另测）。
       expect(calls[0]?.method).toBe(projection.method);
     }
   });
@@ -107,8 +109,7 @@ describe("Worker 侧投影分发", () => {
       treemap: ["{}"],
       contracts: ["{}"],
       data_model: ["{}"],
-      cluster: ["{}"],
-      reflexion: ["{\"version\":1}", "{}"],
+      archDraft: ["{}"],
       events: ["{}"],
       export_diagram: ["{\"view\":\"events\"}"],
       audit: [],
@@ -268,32 +269,25 @@ describe("Worker 侧投影分发", () => {
       .toThrow(/arch\.toml/);
   });
 
-  it("reflexion 的 ArchSpec JSON 与 ReflexionOptions 分别作为第一/第二参数", () => {
-    const params: ReflexionParams = {
-      hide_tests: true,
-      extracted_only: false,
-      relations: ["imports", "calls"],
-      scope: "core",
-      violations_only: true,
-      limit: 120,
+  it("archDraft 动作映射到 wasm-bindgen 的 arch_draft：唯一 options JSON 字符串进、草案 JSON 原样出", () => {
+    const draft: ArchDraft = {
+      content: "version = 2\nmode = \"allowlist\"\n\n[domains.order]\nlabel = \"订单\"\n",
+      modules: 1,
+      format: "toml",
     };
-    const spec = JSON.stringify({ version: 1, mode: "allowlist", modules: [], allow: [], forbid: [] });
+    const params: ArchDraftParams = { hide_tests: false, max_modules: 12, max_rules: 80 };
     const calls: RecordedCall[] = [];
-    const engine = recordingEngine(calls);
-    applyProjection(engine, {
-      method: "reflexion",
-      spec,
-      options: JSON.stringify(reflexionOptions(params)),
+    const engine = recordingEngine(calls, { arch_draft: () => JSON.stringify(draft) });
+    const json = applyProjection(engine, {
+      method: "archDraft",
+      options: JSON.stringify(archDraftOptions(params)),
     });
+    expect(JSON.parse(json)).toEqual(draft);
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.args[0]).toBe(spec);
-    expect(JSON.parse(calls[0]!.args[1] as string)).toEqual(reflexionOptions(params));
-    // 选项结构逐字段对齐 core ReflexionOptions。
-    expect(Object.keys(JSON.parse(calls[0]!.args[1] as string) as object).sort()).toEqual([
-      "filters",
-      "limit",
-      "scope",
-      "violations_only",
-    ]);
+    // 引擎导出是 Rust 的 snake_case 方法名，不是线协议动作名 `archDraft`。
+    expect(calls[0]?.method).toBe("arch_draft");
+    expect(calls[0]?.args).toEqual([JSON.stringify({ hide_tests: false, max_modules: 12, max_rules: 80 })]);
+    // 缺失的可选预算不写进 options JSON：由 Rust `ArchInitOptions::default()` 统一补齐。
+    expect(JSON.parse(JSON.stringify(archDraftOptions({ hide_tests: true })))).toEqual({ hide_tests: true });
   });
 });

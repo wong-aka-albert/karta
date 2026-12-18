@@ -7,7 +7,7 @@ import { LeftSidebar, type SidebarPanel } from "./LeftSidebar";
 const noop = () => {};
 
 function markup(options: {
-  view: "contracts" | "data_model" | "architecture" | "dsm" | "path" | "flow" | "treemap";
+  view: "contracts" | "data_model" | "architecture" | "dsm" | "path" | "flow" | "treemap" | "domain_governance";
   recipe?: Partial<ReturnType<typeof defaultRecipe>>;
   businessEmpty?: boolean;
   activePanel?: SidebarPanel;
@@ -144,6 +144,29 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     expect(html).toContain('class="contract-field filter-field"');
     expect(html).toContain('class="filter-label"');
     expect(html).toContain('class="field-control"');
+  });
+
+  it("业务域边界投影区：四态叠加 / 只看违规 / 共享 Dock 都是配方开关，隐藏测试与仅精确解析同区", () => {
+    const html = markup({ view: "domain_governance" });
+    expect(html).toContain('data-section="projection"');
+    expect(html).toContain('data-section="filter"');
+    expect(html).toContain("四态叠加");
+    expect(html).toContain("只看违规");
+    expect(html).toContain("共享 Dock");
+    expect(html).toContain("隐藏测试");
+    expect(html).toContain("仅精确解析");
+    // 默认只看违规关闭：复选框不带 checked。
+    expect(html).toMatch(/<input type="checkbox"\/>只看违规/);
+    const violations = markup({ view: "domain_governance", recipe: { domainViolationsOnly: true } });
+    expect(violations).toMatch(/<input type="checkbox" checked=""/);
+    expect(violations).toMatch(/只看违规/);
+    // 旧聚类与反射控件不再出现。
+    expect(html).not.toContain("聚类参数");
+    expect(html).not.toContain("分辨率");
+    expect(html).not.toContain("逻辑反射");
+    expect(html).not.toContain("反射范围");
+    // 只看违规在投影区：位于业务域大纲之后、降噪与高级之前（结构视图不重复高级区）。
+    expect(html.indexOf("四态叠加")).toBeGreaterThan(html.indexOf("业务域大纲"));
   });
 
   it("仓库没有该类资产时，左栏只留一句说明而不是整套无效筛选", () => {

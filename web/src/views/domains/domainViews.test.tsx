@@ -11,12 +11,15 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type {
+  AbsentRule,
+  ArchDraft,
   DataClient,
   DomainAlignmentView as DomainAlignmentProjection,
   DomainAuditItem,
   DomainGovernanceView as DomainGovernanceProjection,
   DomainFile,
 } from "../../api/types";
+import type { LayoutEdgeRoute } from "../../layout/types";
 import { defaultRecipe } from "../../state/recipe";
 import {
   AlignmentMisplacedPanel,
@@ -25,7 +28,8 @@ import {
   alignmentLoadingTitle,
   alignmentScopeTrail,
 } from "./DomainAlignmentView";
-import { DomainGovernanceView, domainMiniMapNodeColor } from "./DomainGovernanceView";
+import { ArchDraftDialog } from "./ArchDraftDialog";
+import { DomainGovernanceView, domainMiniMapNodeColor, renderedAbsentEdges } from "./DomainGovernanceView";
 import { DomainOutline } from "./DomainOutline";
 import { TreemapView } from "./TreemapView";
 import { DomainAuditQueue } from "./DomainAuditQueue";
@@ -177,6 +181,74 @@ describe("形态 1：四角色边界图渲染", () => {
     );
     expect(html).toContain("订单");
     expect(html).not.toContain("核心图引擎");
+  });
+});
+
+describe("形态 1：业务域边界迁入的 arch 草案与可见缺失虚线边", () => {
+  it("加载期画布头即挂唯一主动作「生成 arch 草案」，不新增第二套工具栏", () => {
+    const html = renderToStaticMarkup(
+      <DomainGovernanceView
+        client={fakeClient()}
+        recipe={{ ...defaultRecipe(), view: "domain_governance" }}
+        filters={defaultRecipe().filters}
+        onRecipe={noop}
+        onNode={noop}
+        onEdge={noop}
+        onBusinessEmpty={noop}
+      />,
+    );
+    expect(html).toContain('class="view-header-primary"');
+    expect(html).toContain('class="view-action"');
+    expect(html).toContain("生成 arch 草案");
+    expect(html).not.toContain("业务域聚类");
+    expect(html).not.toContain("生成中");
+  });
+
+  it("ArchDraftDialog 只做草案预览/复制/下载：不出现写盘入口或无关说明", () => {
+    const draft: ArchDraft = {
+      content: "version = 2\nmode = \"allowlist\"\n\n[domains.order]\nlabel = \"订单\"\n",
+      modules: 1,
+      format: "toml",
+    };
+    const html = renderToStaticMarkup(<ArchDraftDialog draft={draft} onClose={noop} />);
+    expect(html).toContain('class="draft-dialog"');
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-label="karta.arch.toml"');
+    expect(html).toContain("karta.arch.toml 草案");
+    expect(html).toContain("1 个模块");
+    expect(html).toContain("[domains.order]");
+    expect(html).toContain(">复制</button>");
+    expect(html).toContain(">下载</button>");
+    expect(html).toContain('aria-label="关闭"');
+    expect(html).not.toContain("写入 karta.arch.toml");
+    // 只读弹窗不堆额外说明文字：动作区只有复制/下载两个按钮。
+    expect((html.match(/class="summary-pill"/g) ?? []).length).toBe(2);
+  });
+
+  it("可见缺失虚线边只为拿到 ELK 路由的规则成线：渲染条数严格等于全局可见缺失边数", () => {
+    const rules: AbsentRule[] = [
+      { from: "order", to: "billing", relations: ["calls"] },
+      { from: "billing", to: "shipping", relations: ["calls"] },
+      { from: "mcp", to: "core", relations: ["calls"] },
+    ];
+    const route: LayoutEdgeRoute = {
+      points: [{ x: 0, y: 0 }, { x: 10, y: 10 }],
+      labelPos: { x: 5, y: 5 },
+    };
+    const visible = rules.slice(0, 2);
+    const rendered = renderedAbsentEdges(visible, { ab0: route, ab1: route });
+    expect(rendered.map((item) => [item.index, item.rule.from, item.rule.to])).toEqual([
+      [0, "order", "billing"],
+      [1, "billing", "shipping"],
+    ]);
+    expect(rendered.map((item) => item.route)).toEqual([route, route]);
+    // 容器级规则从不传入；即使路由表里多出 ab2 也不会被画线。
+    expect(renderedAbsentEdges(visible, { ab0: route, ab1: route, ab2: route })).toHaveLength(2);
+    // ELK 尚未给出路由的规则不成线：实际渲染条数跟着路由走，不虚报。
+    expect(renderedAbsentEdges(visible, { ab0: route }).map((item) => item.rule.from)).toEqual(["order"]);
+    expect(renderedAbsentEdges(rules, { ab0: route, ab2: route }).map((item) => item.rule.from)).toEqual(["order", "mcp"]);
+    expect(renderedAbsentEdges(rules, {})).toEqual([]);
   });
 });
 

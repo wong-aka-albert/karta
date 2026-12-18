@@ -48,21 +48,18 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
       "domain_governance",
       "treemap",
       "alignment",
-      "reflexion",
     ] as const;
     for (const view of logicalDomainViews) {
       expect(categoryOfView(view)).toBe("domains");
     }
-    expect(viewsOfCategory("domains")).toContain("domain_governance");
-    expect(viewsOfCategory("domains")).toContain("treemap");
-    expect(viewsOfCategory("domains")).toContain("alignment");
-    expect(viewsOfCategory("domains")).toContain("reflexion");
+    // 业务领域与治理只有三形态；旧「域聚类与反射」不再有平行入口。
+    expect(viewsOfCategory("domains")).toEqual(["domain_governance", "treemap", "alignment"]);
     expect(viewsOfCategory("domains")).not.toContain("domain");
     const dependencyViews = [...viewsOfCategory("dependencies")];
     for (const view of logicalDomainViews) {
       expect(dependencyViews).not.toContain(view);
     }
-    // 三个工作台主菜单保持 7 / 4 / 1；隐藏的 domain 仅通过业务域边界或目录节点进入。
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 4, 1]);
+    // 三个工作台主菜单保持 7 / 3 / 1；隐藏的 domain 仅通过业务域边界或目录节点进入。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 3, 1]);
   });
 });

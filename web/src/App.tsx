@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { clientFromLocation } from "./api/client";
 import { archParams } from "./state/params";
 import type {
+  AbsentRule,
   AlignmentRibbon,
   ArchEdge,
   ArchNode,
@@ -47,6 +48,7 @@ import { commonDirectory } from "./shared/dsmDrill";
 import { initialImpactTargets } from "./shared/overlayStyle";
 import {
   focusedDomain,
+  inspectorFromAbsentRule,
   inspectorFromAlignmentRibbon,
   inspectorFromDock,
   inspectorFromDomain,
@@ -80,8 +82,6 @@ const ContractsView = lazy(() =>
   import("./views/contracts/ContractsView").then((module) => ({ default: module.ContractsView })));
 const DataModelView = lazy(() =>
   import("./views/data-model/DataModelView").then((module) => ({ default: module.DataModelView })));
-const ReflexionView = lazy(() =>
-  import("./views/domains/ReflexionView").then((module) => ({ default: module.ReflexionView })));
 const EventsView = lazy(() =>
   import("./views/contracts/EventsView").then((module) => ({ default: module.EventsView })));
 
@@ -389,6 +389,16 @@ function Workbench({ client }: { client: DataClient }) {
       openInspector();
     });
   };
+  /**
+   * 业务域边界（L1）可见缺失边 → 规则原文检视器。
+   *
+   * 缺失规则没有调用点证据（代码里没有这条依赖），不查 contributing、不伪造源码行。
+   */
+  const chooseAbsentRule = (rule: AbsentRule) => {
+    setInspector(inspectorFromAbsentRule(rule));
+    setSourceRequest(null);
+    openInspector();
+  };
   /** 业务域边界（L2）域内文件边 → 标准 contributing 文件对证据树。 */
   const chooseDomainFileEdge = (edge: DomainFileEdge, _domain: DomainGovernanceDomain) => {
     const title = `文件依赖 · ${edge.src} → ${edge.dst}`;
@@ -527,10 +537,9 @@ function Workbench({ client }: { client: DataClient }) {
       && recipe.view !== "alignment"
       && recipe.view !== "contracts"
       && recipe.view !== "data_model"
-      && recipe.view !== "reflexion"
       && recipe.view !== "events"
     ) {
-      // 依赖全景里的搜索命中进入蝴蝶流；领域/契约/数据/聚类/事件各有自己的落点。
+      // 依赖全景里的搜索命中进入蝴蝶流；领域/契约/数据/事件各有自己的落点。
       commit({ ...recipe, view: "butterfly", focus: hit.id });
     }
   };
@@ -798,18 +807,6 @@ function Workbench({ client }: { client: DataClient }) {
                 />
               </Suspense>
             )}
-            {recipe.view === "reflexion" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载业务域聚类…</div>}>
-                <ReflexionView
-                  client={client}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                  onBusinessEmpty={setBusinessEmpty}
-                />
-              </Suspense>
-            )}
             {recipe.view === "events" && (
               <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载异步事件流…</div>}>
                 <EventsView
@@ -883,6 +880,7 @@ function Workbench({ client }: { client: DataClient }) {
                   onRecipe={commit}
                   onNode={chooseNode}
                   onEdge={chooseDomainEdge}
+                  onAbsentRule={chooseAbsentRule}
                   onFileEdge={chooseDomainFileEdge}
                   onSelectFile={(file) => {
                     setAuditFile(file);

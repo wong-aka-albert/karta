@@ -290,8 +290,8 @@ describe("架构/DSM 作用域与矩阵上限的 URL 往返", () => {
   });
 });
 
-describe("v1 URL 协议：12 个子形态与三工作台", () => {
-  /** 12 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
+describe("v1 URL 协议：11 个子形态与三工作台", () => {
+  /** 11 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
   const VIEW_WORKBENCH: ReadonlyArray<[string, string]> = [
     ["architecture", "dependencies"],
     ["dsm", "dependencies"],
@@ -303,12 +303,11 @@ describe("v1 URL 协议：12 个子形态与三工作台", () => {
     ["domain_governance", "domains"],
     ["treemap", "domains"],
     ["alignment", "domains"],
-    ["reflexion", "domains"],
     ["flow", "flow"],
   ];
 
-  it("12 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
-    expect(VIEW_WORKBENCH).toHaveLength(12);
+  it("11 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
+    expect(VIEW_WORKBENCH).toHaveLength(11);
     for (const [view, workbench] of VIEW_WORKBENCH) {
       const parsed = parseRecipe(`#v=${view}`);
       expect(parsed.view).toBe(view);
@@ -329,8 +328,8 @@ describe("v1 URL 协议：12 个子形态与三工作台", () => {
       ["#v=butterfly&focus=src/lib.rs::run", "butterfly", "dependencies"],
       ["#v=path&from=a&to=b&depth=3", "path", "dependencies"],
       ["#v=domain_governance&treemap_mode=logical", "domain_governance", "domains"],
+      ["#v=domain_governance&domain_violations_only=1", "domain_governance", "domains"],
       ["#v=alignment&treemap_mode=logical", "alignment", "domains"],
-      ["#v=reflexion&reflexion_mode=reflect", "reflexion", "domains"],
       ["#v=treemap&audit=1", "treemap", "domains"],
       ["#v=flow&lane=file&flow_mode=topology", "flow", "flow"],
     ];
@@ -341,8 +340,8 @@ describe("v1 URL 协议：12 个子形态与三工作台", () => {
     }
   });
 
-  it("工作台 ID 与未知 v= 都不是合法形态：回退默认形态", () => {
-    for (const hash of ["#v=dependencies", "#v=domains", "#v=unknown", ""]) {
+  it("工作台 ID、未知 v= 与已下线的旧形态都不是合法形态：回退默认形态", () => {
+    for (const hash of ["#v=dependencies", "#v=domains", "#v=reflexion", "#v=unknown", ""]) {
       const parsed = parseRecipe(hash);
       expect(isViewKind(parsed.view)).toBe(true);
       expect(parsed.view).toBe("architecture");

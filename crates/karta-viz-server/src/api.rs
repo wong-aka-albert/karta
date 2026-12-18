@@ -15,19 +15,17 @@ use karta_model::filter::FilterOptions;
 use karta_model::{KartaError, NodeKind, Provenance, Relation};
 use karta_view::{
     ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView, ButterflyOptions,
-    ClusterOptions, ContractHealth, ContractOptions, ContractProtocol, ContributingOptions,
-    DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DEFAULT_MODULE_FILES,
-    DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DataModelOptions, DataViewMode,
-    DomainAssignment, DomainEngineOptions, DomainGovernanceView, DomainOptions, DsmGranularity,
-    DsmOptions, DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat,
-    ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode,
-    IncrementalDomainCache, ReflexionOptions, TreemapMode, TreemapOptions, apply_arch_patch_atomic,
-    arch_init_draft, architecture_view_with_spec, audit_overlay, business_flow_view,
-    business_flow_view_from_icfg, butterfly_view, cluster_view, contracts_view,
-    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
-    domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
-    impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
-    reflexion_view, sha256_hex, treemap_view_with_spec,
+    ContractHealth, ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
+    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataModelOptions, DataViewMode, DomainAssignment,
+    DomainEngineOptions, DomainGovernanceView, DomainOptions, DsmGranularity, DsmOptions,
+    DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat, ExportRequest,
+    ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode, IncrementalDomainCache,
+    TreemapMode, TreemapOptions, apply_arch_patch_atomic, arch_init_draft,
+    architecture_view_with_spec, audit_overlay, business_flow_view, business_flow_view_from_icfg,
+    butterfly_view, contracts_view, contributing_view_with_spec, data_model_view,
+    domain_alignment_view_scoped, domain_model_view_with_spec, dsm_view, events_view, export_view,
+    find_arch_spec, human_patch, impact_overlay, is_business_entry_kind, load_arch_spec,
+    parse_arch_spec, preview_arch_patch, sha256_hex, treemap_view_with_spec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -680,75 +678,6 @@ impl Bridge {
                 self.store_spec(&result.sha256, result.spec.clone())?;
                 Ok(ApiResponse::json(200, result))
             }
-            ("GET", "/api/view/cluster") => {
-                let defaults = ClusterOptions::default();
-                let resolution = match query.get("resolution").map(str::trim) {
-                    Some(raw) if !raw.is_empty() => raw
-                        .parse::<f64>()
-                        .map_err(|_| ApiError::new(400, "resolution 必须是数字"))?,
-                    _ => defaults.resolution,
-                };
-                let view = cluster_view(
-                    &snapshot.graph,
-                    &ClusterOptions {
-                        filters: filters(&query, defaults.filters)?,
-                        resolution,
-                        hide_isolated: query.flag_or("hide_isolated", defaults.hide_isolated),
-                        min_cluster_size: query
-                            .usize("min_cluster_size", defaults.min_cluster_size)?,
-                        max_files: query.usize("max_files", defaults.max_files)?,
-                        limit: query.usize("limit", defaults.limit)?,
-                        max_iterations: defaults.max_iterations,
-                    },
-                );
-                Ok(ApiResponse::json(200, view))
-            }
-            ("GET", "/api/view/reflexion") => {
-                // 配置文件只从工作区根读取;缺失是正常状态(零配置仓库直接进聚类模式)。
-                let Some(path) = find_arch_spec(&self.root) else {
-                    return Ok(ApiResponse::json(
-                        200,
-                        json!({
-                            "configured": false,
-                            "config_path": ARCH_SPEC_FILE,
-                            "view": Value::Null,
-                            "error": Value::Null,
-                            "hints": [format!(
-                                "工作区根没有 {ARCH_SPEC_FILE};先运行 `karta arch init` 生成草案,或继续使用业务域聚类模式"
-                            )],
-                        }),
-                    ));
-                };
-                let spec =
-                    load_arch_spec(&path).map_err(|error| ApiError::new(400, error.to_string()))?;
-                let defaults = ReflexionOptions::default();
-                let view = reflexion_view(
-                    &snapshot.graph,
-                    &spec,
-                    &ReflexionOptions {
-                        filters: filters(&query, defaults.filters)?,
-                        scope: query
-                            .get("scope")
-                            .map(str::trim)
-                            .filter(|scope| !scope.is_empty())
-                            .map(str::to_string),
-                        violations_only: query.flag("violations_only"),
-                        limit: query.usize("limit", DEFAULT_REFLEXION_LIMIT)?,
-                        max_files: query.usize("max_files", DEFAULT_MODULE_FILES)?,
-                        max_unmapped: query.usize("max_unmapped", DEFAULT_UNMAPPED_LIMIT)?,
-                    },
-                );
-                Ok(ApiResponse::json(
-                    200,
-                    json!({
-                        "configured": true,
-                        "config_path": ARCH_SPEC_FILE,
-                        "view": view,
-                        "error": Value::Null,
-                        "hints": Vec::<String>::new(),
-                    }),
-                ))
-            }
             ("GET", "/api/view/events") => {
                 let defaults = EventsOptions::default();
                 let view = events_view(
@@ -875,28 +804,13 @@ impl Bridge {
             ("GET", "/api/git-diff") => Ok(ApiResponse::json(200, self.git_diff(&query)?)),
             ("GET", "/api/arch/draft") => {
                 // 草案只读生成:不写磁盘,由用户复制或 `karta arch init` 落盘。
-                let defaults = ClusterOptions::default();
-                let resolution = match query.get("resolution").map(str::trim) {
-                    Some(raw) if !raw.is_empty() => raw
-                        .parse::<f64>()
-                        .map_err(|_| ApiError::new(400, "resolution 必须是数字"))?,
-                    _ => defaults.resolution,
+                let defaults = ArchInitOptions::default();
+                let options = ArchInitOptions {
+                    hide_tests: query.flag_or("hide_tests", defaults.hide_tests),
+                    max_modules: query.usize("max_modules", defaults.max_modules)?,
+                    max_rules: query.usize("max_rules", defaults.max_rules)?,
                 };
-                let draft = arch_init_draft(
-                    &snapshot.graph,
-                    &ArchInitOptions {
-                        cluster: ClusterOptions {
-                            filters: filters(&query, defaults.filters.clone())?,
-                            resolution,
-                            min_cluster_size: query
-                                .usize("min_cluster_size", defaults.min_cluster_size)?,
-                            hide_isolated: true,
-                            ..defaults
-                        },
-                        max_modules: query.usize("max_modules", 40)?,
-                        max_rules: query.usize("max_rules", 400)?,
-                    },
-                );
+                let draft = arch_init_draft(&snapshot.graph, &options);
                 Ok(ApiResponse::json(
                     200,
                     json!({
@@ -2423,9 +2337,7 @@ include_globs = ["crates/b/**"]
             ("GET", "/api/view/domain?scope=crates/b&hide_isolated=1", ""),
             ("GET", "/api/view/contracts?limit=10", ""),
             ("GET", "/api/view/data?mode=ownership&limit=10", ""),
-            ("GET", "/api/view/cluster?resolution=1", ""),
-            ("GET", "/api/view/reflexion", ""),
-            ("GET", "/api/arch/draft?resolution=1&min_cluster_size=2", ""),
+            ("GET", "/api/arch/draft", ""),
             // 追加在末尾:下标断言与顺序绑定,新端点不许挤动已有响应。
             ("GET", "/api/view/events?limit=10", ""),
             ("GET", "/api/export?view=events&format=mermaid", ""),
@@ -2484,25 +2396,15 @@ include_globs = ["crates/b/**"]
                 .is_some_and(|hint| hint.contains("没有扫描到数据库表")),
             "无表的仓库要给诚实空态说明"
         );
-        assert_eq!(responses[16]["summary"]["file_count"], 2);
-        assert_eq!(responses[16]["clusters"].as_array().map(Vec::len), Some(1));
-        assert_eq!(responses[16]["clusters"][0]["file_count"], 2);
-        // 没有 karta.arch.toml 时是明确的未配置状态,不是 500 / 空视图。
-        assert_eq!(responses[17]["configured"], false);
         assert!(
-            responses[17]["hints"][0]
-                .as_str()
-                .is_some_and(|hint| hint.contains("arch init")),
-            "{}",
-            responses[17]
-        );
-        assert!(
-            responses[18]["content"].as_str().is_some_and(
+            responses[16]["content"].as_str().is_some_and(
                 |content| content.contains("[domains.") && content.contains("version = 2")
             ),
             "{}",
-            responses[18]
+            responses[16]
         );
+        assert!(responses[16]["modules"].as_u64().is_some_and(|n| n > 0));
+        assert_eq!(responses[16]["format"], "toml");
 
         let (flow_status, flow) = request(
             address,
@@ -3359,83 +3261,6 @@ include_globs = ["crates/b/**"]
         }
         let (status, _) = request(address, "POST", "/api/view/data", "{\"mode\":\"erd\"}");
         assert_eq!(status, 404);
-    }
-
-    #[test]
-    fn reflexion_api_reads_workspace_spec_and_reports_four_states() {
-        let (dir, bridge) = fixture();
-        let server = bridge.spawn(0).unwrap();
-        let address = server.local_addr();
-
-        let (status, missing) = request(address, "GET", "/api/view/reflexion", "");
-        assert_eq!(status, 200);
-        assert_eq!(missing["configured"], false);
-
-        fs::write(
-            dir.path().join("karta.arch.toml"),
-            r#"
-version = 2
-mode = "allowlist"
-
-[domains.a]
-label = "A"
-include_globs = ["crates/a/**"]
-allowed_dependencies = ["b"]
-
-[domains.b]
-label = "B"
-include_globs = ["crates/b/**"]
-"#,
-        )
-        .unwrap();
-        let (status, configured) = request(address, "GET", "/api/view/reflexion?limit=10", "");
-        assert_eq!(status, 200, "{configured}");
-        assert_eq!(configured["configured"], true);
-        assert_eq!(configured["view"]["summary"]["convergent_count"], 1);
-        assert_eq!(configured["view"]["summary"]["divergent_count"], 0);
-        assert_eq!(configured["view"]["summary"]["unmapped_files"], 0);
-        assert_eq!(configured["view"]["edges"][0]["src"], "a");
-        assert_eq!(configured["view"]["edges"][0]["dst"], "b");
-        assert_eq!(
-            configured["view"]["edges"][0]["sample_callsites"][0]["line"],
-            2
-        );
-
-        // 违规规则:同一条真实边命中 forbid → 400 之外的正常 200 + Divergent。
-        fs::write(
-            dir.path().join("karta.arch.toml"),
-            r#"
-version = 2
-[domains.a]
-include_globs = ["crates/a/**"]
-[domains.b]
-include_globs = ["crates/b/**"]
-[[forbid]]
-from = "a"
-to = "*"
-reason = "a 不得依赖别人"
-"#,
-        )
-        .unwrap();
-        let (status, divergent) = request(address, "GET", "/api/view/reflexion", "");
-        assert_eq!(status, 200, "{divergent}");
-        assert_eq!(divergent["view"]["summary"]["divergent_count"], 1);
-        assert_eq!(divergent["view"]["edges"][0]["reason"], "a 不得依赖别人");
-
-        // 坏配置要有明确 400,不能 500 或静默空视图。
-        fs::write(
-            dir.path().join("karta.arch.toml"),
-            "version = 2\n[domains.a]\nlabel = \"A\"\n",
-        )
-        .unwrap();
-        let (status, invalid) = request(address, "GET", "/api/view/reflexion", "");
-        assert_eq!(status, 400);
-        assert!(
-            invalid["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("include")),
-            "{invalid}"
-        );
     }
 
     #[test]

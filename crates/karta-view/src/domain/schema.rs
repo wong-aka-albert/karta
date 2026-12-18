@@ -129,8 +129,6 @@ pub enum ViewKind {
     Contracts,
     /// 数据模型与表读写所有权。
     DataModel,
-    /// 业务域聚类与逻辑反射。
-    Reflexion,
     /// 异步事件流。
     Events,
 }
@@ -179,19 +177,6 @@ pub enum DataViewMode {
     Ownership,
     /// 局部聚合 ERD(Viewpoint)。
     Erd,
-}
-
-/// 业务域聚类与逻辑反射视图的模式(视图 10)。
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ReflexionMode {
-    /// 零配置:确定性聚类发现真实业务域。
-    #[default]
-    Cluster,
-    /// 有 `karta.arch.toml` 时:四态逻辑反射。
-    Reflect,
 }
 
 /// 可复制到 URL 或 MCP Apps 的语义视图配方。
@@ -252,14 +237,6 @@ pub struct ViewRecipe {
     pub shared_writes_only: bool,
     /// 数据模型 ERD 的外键展开跳数(1..=2)。
     pub erd_hops: usize,
-    /// 视图 10 模式:业务域聚类 / 逻辑反射。
-    pub reflexion_mode: ReflexionMode,
-    /// 聚类分辨率 γ(0.4..=2.5)。
-    pub cluster_resolution: f64,
-    /// 聚类是否隐藏零连边的孤立文件。
-    pub cluster_hide_isolated: bool,
-    /// 聚类最小域文件数。
-    pub cluster_min_size: usize,
     /// 事件视图协议过滤(空 = 全部)。
     pub events_brokers: Vec<EventBroker>,
     /// 事件视图健康态过滤(空 = 全部)。
@@ -306,10 +283,6 @@ impl Default for ViewRecipe {
             data_scope: None,
             shared_writes_only: false,
             erd_hops: 1,
-            reflexion_mode: ReflexionMode::Cluster,
-            cluster_resolution: 1.0,
-            cluster_hide_isolated: true,
-            cluster_min_size: 2,
             events_brokers: Vec::new(),
             events_health: Vec::new(),
             events_scope: None,
@@ -339,11 +312,6 @@ impl ViewRecipe {
         self.contract_protocols.dedup();
         self.contract_health.sort();
         self.contract_health.dedup();
-        if !self.cluster_resolution.is_finite() {
-            self.cluster_resolution = 1.0;
-        }
-        self.cluster_resolution = self.cluster_resolution.clamp(0.4, 2.5);
-        self.cluster_min_size = self.cluster_min_size.min(1_000);
         self.events_brokers.sort();
         self.events_brokers.dedup();
         self.events_health.sort();

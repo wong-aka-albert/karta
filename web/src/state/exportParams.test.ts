@@ -71,15 +71,22 @@ describe("Phase 2 新增形态的导出映射", () => {
     expect(coreExportView("treemap")).toBe("treemap");
   });
 
-  it("域治理形态导出时带上反射作用域，不会把无关参数塞进请求", () => {
+  it("域治理形态导出时把当前聚焦域作为规则作用域，不会把无关参数塞进请求", () => {
     const recipe = defaultRecipe();
     recipe.view = "domain_governance";
-    recipe.reflexionScope = "order";
+    recipe.focus = "order";
     recipe.contractScope = "ignored";
     expect(exportParams(recipe, "mermaid")).toEqual({
       view: "reflexion",
       format: "mermaid",
       scope: "order",
+    });
+    // 没有聚焦域时作用域为 null（不读取任何已删除的旧字段）。
+    recipe.focus = null;
+    expect(exportParams(recipe, "mermaid")).toEqual({
+      view: "reflexion",
+      format: "mermaid",
+      scope: null,
     });
     recipe.view = "alignment";
     expect(exportParams(recipe, "d2")).toEqual({ view: "treemap", format: "d2" });

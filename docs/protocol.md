@@ -1018,15 +1018,13 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 
 ### 4.18 `query_architecture_check`
 
-架构治理的工具入口，三种模式共用一次调用：
+架构治理的工具入口，两种模式共用一次调用：
 
-- `mode: "cluster"`（默认）——确定性加权 Leiden 业务域聚类：每个域给出内聚度、跨域耦合边、
-  占优物理分组、**物理目录错位候选**（附真实 `file:line` 调用证据）与孤立文件；
-- `mode: "reflexion"` ——读取工作区根的 **Schema v2** `karta.arch.toml`（仅 `[domains.<id>]`、
-  `allowed_dependencies`、`[[forbid]]`，不兼容 v1），把跨逻辑域依赖归入四态：
+- `mode: "reflexion"`（默认）——读取工作区根的 **Schema v2** `karta.arch.toml`（仅 `[domains.<id>]`、
+  `allowed_dependencies`、`[[forbid]]`，不兼容 v1），只做一次轻量规则求值，把跨逻辑域依赖归入四态：
   `convergent`（一致）/ `divergent`（违规越界，带 `reason` 与调用处）/ `absent`（规则允许但
-  代码里没有）/ `unmapped`（未归档文件）；并返回 `encapsulation_leaks`、`low_confidence`
-  与 `domain_metrics`，可直接转交 `query_domain_files` 审计；
+  代码里没有）/ `unmapped`（未归档文件）；返回 `summary`、`modules`、`divergences`、`absent`、
+  `unmapped`、`truncated`、`hints`。零配置想先发现业务域用 `query_domain_files`；
 - `mode: "proposed"` ——**动笔前**的拟议依赖预检：`from`/`to` 传模块 ID 或工作区相对路径
   （可选 `relation`），返回 `verdict`（`allowed` / `denied_by_forbid` / `denied_by_allowlist` /
   `same_module` / `unmapped_endpoint`）、`reason`、`creates_module_cycle`、
@@ -1071,45 +1069,8 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 }
 ```
 
-请求（聚类）：
-
-```json
-{
-  "name": "query_architecture_check",
-  "arguments": { "mode": "cluster", "resolution": 1.0, "hide_tests": true, "limit": 20 }
-}
-```
-
-响应（单行紧凑 JSON，节选）：
-
-```json
-{
-  "mode": "cluster",
-  "summary": {
-    "file_count": 171, "edge_count": 507, "cluster_count": 7, "modularity": 0.6078,
-    "isolated_count": 6, "omitted_cluster_count": 0, "resolution": 1.0, "iterations": 5
-  },
-  "clusters": [
-    {
-      "id": "cluster:0",
-      "label": "web · types.ts",
-      "file_count": 73,
-      "dominant_group": "web",
-      "cohesion": 0.88,
-      "coupling": 29,
-      "heterogeneous": false,
-      "misplaced_count": 0,
-      "files": [{ "file": "web/src/api/types.ts", "weight": 41.2 }],
-      "misplaced": []
-    }
-  ],
-  "edges": [{ "from": "cluster:0", "to": "cluster:1", "ref_count": 12, "relations": { "calls": 9, "imports": 3 } }],
-  "isolated_files": ["scripts/build-wasm.sh"],
-  "hints": []
-}
-```
-
 请求（四态反射）：
+
 
 ```json
 { "name": "query_architecture_check", "arguments": { "mode": "reflexion", "violations_only": true } }
@@ -1136,9 +1097,6 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
   ],
   "absent": [{ "from": "cli", "to": "artifacts", "relations": [] }],
   "unmapped": [{ "file": "docs/tool.rs", "group": "docs", "link_count": 3 }],
-  "encapsulation_leaks": [{"file":"order/internal/store.go","domain":"order","evidence":[]}],
-  "low_confidence": [{"file":"order/workflow.ts","domain":"order","confidence":0.62,"margin":0.08,"conflict":true}],
-  "domain_metrics": {"v_measure":0.81,"homogeneity":0.84,"completeness":0.79,"mean_dos":0.12,"mean_dof":0.88,"directory_purity":0.86},
   "truncated": false,
   "hints": []
 }
@@ -1148,24 +1106,20 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `mode` | `cluster` | `cluster` / `reflexion` / `proposed`；其它值 → `INVALID_ARGUMENT` |
-| `resolution` | 1.0 | 聚类分辨率 γ，夹到 0.4–2.5；越大越倾向细粒度子域 |
-| `hide_isolated` | `true` | 聚类是否隐藏零连边文件 |
-| `min_cluster_size` | 2 | 聚类最小域文件数（1–1000） |
+| `mode` | `reflexion` | `reflexion` / `proposed`；其它值（含已删除的 `cluster`）→ `INVALID_ARGUMENT` |
 | `scope` | — | 反射模式：模块 ID 或文件路径前缀 |
 | `violations_only` | `false` | 反射模式：只返回违规边（`absent` 也随之清空） |
 | `hide_tests` | `true` | 过滤测试代码 |
-| `limit` | 60 | 聚类数 / 反射边预算（1–500） |
+| `limit` | 60 | 反射边预算（1–500），展示截断前优先保留 `divergent` |
 
 字段与口径：
 
-- 缺少 `karta.arch.toml` 时 `mode=reflexion` 返回 `configured:false` + 可操作 `hints`
-  （先跑 `karta arch init`），不是错误；坏 TOML 返回 `INVALID_ARGUMENT` 并带解析问题；
-- `summary` 是「过滤后、限量前」口径；`divergences` 每条形如 `src → dst` 的聚合边，证据最多
-  10 条 `file:line`；
-- 聚类标签由**路径频次 + 度中心性**派生，不做语义猜测；`heterogeneous=true` 表示占优物理分组
-  不足 60%（横跨多个 crate），此时不做错位诊断；
-- 错位候选只是「连向该域的权重严格大于连向自身物理分组」的提示，重构前请核对 `evidence`。
+- 缺少 `karta.arch.toml` 时返回 `configured:false` + 可操作 `hints`
+  （先跑 `karta arch init` 或改用 `query_domain_files`），不是错误；坏 TOML 返回
+  `INVALID_ARGUMENT` 并带解析问题；
+- `mode=reflexion` 只调用一次轻量规则求值；`summary` 是「过滤后、限量前」口径；`divergences`
+  每条形如 `src → dst` 的聚合边，证据最多 10 条 `file:line`；
+- 领域归属指标、封装泄露与低置信文件由 `query_domain_files` 单独返回，不再夹带在规则反射里。
 
 ### 4.19 `query_events`
 
@@ -1301,11 +1255,12 @@ Bridge 只绑定 `127.0.0.1`，默认只读。`karta viz --allow-write` 只开�
 | `GET /api/view/domains` | `DomainGovernanceView`：业务域、四角色文件、Dock、审计队列、五信号、反射叠加与对齐指标 |
 | `GET /api/view/alignment` | `DomainAlignmentView`：物理组 ↔ 逻辑域 Ribbon 与当前作用域内的 V-measure/DoS/DoF；可选 `?scope=web/src` 按目录逐级下钻（左列变为下一级 `directory` / `file` 节点，响应回显规范化 `scope`）；Ribbon 携带按真实直属父目录纯度计算的 `misplaced_file_count` |
 | `GET /api/view/treemap?mode=physical|logical` | 双视角 Treemap；文件叶子携带领域、置信度、熵、共变热点和角色 |
+| `GET /api/arch/draft` | 纯内存生成 `{content,modules,format:"toml"}`；仅接受 `hide_tests`（默认 `true`）/`max_modules`（默认 40）/`max_rules`（默认 400），默认值同源自 `ArchInitOptions::default()`，不写盘 |
 | `GET /api/arch/spec` | `{toml,spec,sha256,writable}`；只接受 ArchSpec v2 |
 | `POST /api/arch/spec/preview-diff` | 请求 `{assignments:[{file,target,locked?}]}`；只读返回 `{diff,next_toml,sha256,patch}`，不写盘 |
 | `PUT /api/arch/spec` | 同一 assignments 请求体 + `If-Match`；成功返回 `{sha256,bytes,spec}` 并立即刷新运行时配置 |
 
-`domains` / `alignment` 与其它视图一样消费 `hide_tests` 查询参数，Bridge 与 WASM 的测试文件过滤口径一致。
+`domains` / `alignment` 与其它视图一样消费 `hide_tests`、`extracted_only` 查询参数，Bridge 与 WASM 的过滤口径一致；`domains` 同时下发内嵌的规则反射，其 `summary` 与同图、同规则、同 `(hide_tests, extracted_only)` 的 `karta arch check --format json` 一致。CLI 校验默认隐藏测试且只排除推断边的口径不变，可用 `--include-tests`、`--extracted-only` 显式切换；规则求值无损全量，展示预算只裁规则详情列表并优先保留违规。
 `alignment` 的作用域口径在 Bridge 走 `?scope=<path>`，在 WASM 走 options JSON 顶层可选 `scope` 字段（如 `{"filters":{…},"scope":"web/src"}`）；缺省/空串为全局 `group_of` 顶层分组，指定作用域后只看该路径前缀内文件，并按作用域内列联表重算指标。错放按文件真实直属父目录（`parent_dir`）纯度逐文件判定：同一物理目录混入非主域的少数派文件才计入 Ribbon 的 `misplaced_file_count`，并令 `is_misplaced = misplaced_file_count > 0`；`sample_files` 优先给出错放文件，干净的多级子目录不会被上层容器连坐。
 `karta.arch.toml` 的 `[domains.<id>]` 支持可选 `parent = "<域ID>"`（version 仍为 2，表名/ID 不变），父域声明可为纯分组容器；治理投影的 `DomainGovernanceDomain` 透出可选 `parent`（无父域时省略）。`alignment` 全局视角按 `parent` 链把右列折叠到顶层根域，指定 `scope` 下钻时右列保留叶子域；错放判定使用同一投影域口径，因此全局折叠隐藏内部子域混放，下钻后在叶子层暴露。Bridge 的 `GET /api/view/domains` 与 `GET /api/view/alignment` 共用领域引擎增量缓存：同一图代、配置与参数下仅切换 `scope` 只重算 Alluvial 分组，不再重复领域发现全量计算；作用域切换期间前端在画布上显示加载遮罩与目标作用域。`alignment` 的交互口径为单击节点/流带选中并检视，双击左侧可下钻目录或点击画布头「下钻 … ↘」进入下一级，错放明细展示在右侧检视器的同名第二主标签中。
 预览结果中的 `patch.mode` 为 `incremental`：本批改派文件会先从所有域的旧 `pinned_files` 摘除，再与各自目标域的历史 pin 合并、去重并稳定排序；交换两个文件的归属也不会残留双向旧 pin。直接构造补丁时可省略 `mode`，缺省 `replace` 保持“出现的数组整表覆盖”语义，供 MDL 全量分配草案使用。
@@ -1316,8 +1271,11 @@ PUT 状态码固定：`403` 未显式 `--allow-write`；`428` 缺少 `If-Match`�
 但写入仍执行强内容相等比较。Bridge 在同一互斥临界区内完成 If-Match 校验、原子替换与缓存刷新；
 临时文件使用 `.<file>.<pid>.<sequence>.tmp` 独占创建，历史残留不会阻塞后续写回。预览/离线下载绝不表示已写盘。
 
-WASM 对应纯内存接口是 `domains`、`alignment`、可选 spec 的 `treemap`、`preview_mdl_patch`
-与 `recomputeDomainIncremental`；不加载 `toml`/`toml_edit`，TOML Diff 由 TypeScript 生成。
+WASM 对应纯内存接口是 `domains`、`alignment`、可选 spec 的 `treemap`、`preview_mdl_patch`、
+`recomputeDomainIncremental` 与 `arch_draft(options_json)`；不加载 `toml`/`toml_edit`，
+TOML 草案只由 `arch_draft` 生成文本、Diff 由 TypeScript 生成。工作台「业务领域与治理」只保留
+`业务域边界`（`domain_governance`）、`Treemap`、`物理-逻辑 Alluvial`（`alignment`）三个形态，
+规则详情随 `/api/view/domains` 一次下发，不再有独立的聚类或反射页面/端点。
 领域引擎在 Worker 内复用三通道亲和与 PPR 状态，正常 pin 改派只执行至多三跳 ACL 局部传播及受影响文件重投影；
 图、过滤参数、非 pin 配置结构或解锁语义变化会使缓存失效并明确回退全量计算。
 

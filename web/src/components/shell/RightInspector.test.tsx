@@ -571,3 +571,47 @@ describe("右侧检视器：Alluvial 合成节点不再伪造数据", () => {
     expect(html).not.toContain('class="context-filter-hint"');
   });
 });
+
+/** §3.4.1：缺失规则（Absent）点击后的检视器只展示规则原文与清理提示，不伪造证据。 */
+describe("检视器：缺失规则原文", () => {
+  it("rule 值渲染 from → to、relations、reason 与清理提示，不出现源码区或聚合边证据", () => {
+    const html = markup({
+      type: "rule",
+      title: "缺失规则 · order → billing",
+      rule: {
+        from: "order",
+        to: "billing",
+        relations: ["calls", "uses"],
+        reason: "订单确认后通知计费",
+      },
+    });
+    expect(html).toContain("right-inspector panel rule-mode");
+    expect(html).toContain("缺失规则");
+    expect(html).toContain("规则允许但代码里没有这条依赖");
+    expect(html).toContain("order → billing");
+    expect(html).toContain("from <code>order</code>");
+    expect(html).toContain("to <code>billing</code>");
+    expect(html).toContain("relations <code>calls / uses</code>");
+    expect(html).toContain("reason <code>订单确认后通知计费</code>");
+    // 清理提示来自统一口径：过时规则可从 allowed_dependencies 移除。
+    expect(html).toContain("allowed_dependencies");
+    expect(html).toContain("karta.arch.toml");
+    // 缺失规则没有调用点证据：不渲染源码预览、双标签或聚合边卡片。
+    expect(html).not.toContain('class="inspector-section inspector-source"');
+    expect(html).not.toContain('class="inspector-tabs"');
+    expect(html).not.toContain("聚合边");
+    expect(html).not.toContain("条位置证据");
+  });
+
+  it("规则未声明 relations 与 reason 时不编造内容：relations 写明未声明，原因行不出现", () => {
+    const html = markup({
+      type: "rule",
+      title: "缺失规则 · mcp → core",
+      rule: { from: "mcp", to: "core", relations: [] },
+    });
+    expect(html).toContain("mcp → core");
+    expect(html).toContain("relations <code>未声明</code>");
+    expect(html).not.toContain("reason <code>");
+    expect(html).not.toContain("undefined");
+  });
+});

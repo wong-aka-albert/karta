@@ -1,4 +1,4 @@
-import type { Confidence, ContributingView, EdgeScope, PathEdge, Provenance, Relation, ArchEdge } from "../api/types";
+import type { AbsentRule, Confidence, ContributingView, EdgeScope, PathEdge, Provenance, Relation, ArchEdge } from "../api/types";
 
 /** 检视器里一条可点明细（目前用于业务域卡片的错位文件）。 */
 export interface InspectorDetailItem {
@@ -69,7 +69,12 @@ export type InspectorValue =
   | { type: "node"; node: InspectorNode }
   | { type: "edge"; title: string; links: PathEdge[] }
   /** v1 证据树：Package → FilePair → file:line（DSM 单元格 / 架构聚合边共用）。 */
-  | { type: "evidence"; title: string; view: ContributingView; /** 聚合边元数据（若有），仅用于精确的定性提示计数。 */ edge?: ArchEdge };
+  | { type: "evidence"; title: string; view: ContributingView; /** 聚合边元数据（若有），仅用于精确的定性提示计数。 */ edge?: ArchEdge }
+  /**
+   * 缺失规则（规则允许但代码里没有的依赖）：没有调用点证据，检视器只展示规则原文
+   * （from → to、relations、reason）与清理提示，不伪造源码行。
+   */
+  | { type: "rule"; title: string; rule: AbsentRule };
 
 export interface SourceRequest {
   file: string;

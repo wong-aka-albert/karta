@@ -1,21 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type {
+  AbsentRule,
   AlignmentRibbon,
   DomainAlignmentNode,
   DomainAuditItem,
   DomainFile,
   DomainGovernanceDomain,
+  DomainGovernanceEdge,
   DomainGovernanceMetrics,
+  ReflexionView,
 } from "../api/types";
 import { defaultRecipe } from "../state/recipe";
 import {
+  ABSENT_RULE_HINT,
   AUDIT_PRIORITY_LABELS,
   DOCK_LABELS,
   DOMAIN_DOCK_HINT,
   DOMAIN_LEAK_HINT,
   DOMAIN_ROLE_LABELS,
   PROVENANCE_BADGES,
+  REFLEXION_TRUNCATED_NOTICE,
   UNASSIGNED_ID,
+  absentRuleLine,
+  absentRuleRelations,
   assignmentTargets,
   auditPriority,
   auditReasonLabels,
@@ -24,11 +31,16 @@ import {
   confidenceTone,
   commonModulePrefix,
   confirmAssignment,
+  containerAbsentSummary,
   displayableDomains,
+  domainAbsentCount,
+  domainGovernanceBanner,
   domainKindHint,
+  domainRuleOverlay,
   entropyHint,
   entropyPercent,
   focusedDomain,
+  inspectorFromAbsentRule,
   inspectorFromAlignmentNode,
   inspectorFromAlignmentRibbon,
   inspectorFromDock,
@@ -37,11 +49,13 @@ import {
   isDockId,
   metricRows,
   pendingCount,
+  projectionTruncatedFocusedNotice,
   roleDistribution,
   secondaryLabels,
   secondaryRoleHint,
   signalBars,
   sortAuditQueue,
+  splitAbsentRules,
   stageAssignment,
 } from "./domainGovernanceShared";
 
@@ -568,5 +582,282 @@ describe("目录前缀与对齐节点", () => {
       "src/core/ids.rs",
     ]);
     expect(node.details?.[0]?.items[1]?.note).toBe("80 LOC · ExportedApi");
+  });
+});
+
+/** 业务域边界的缺失规则 / 只看违规 / 双截断横幅（§3.4）。 */
+describe("业务域边界：缺失规则分流、只看违规与双截断横幅", () => {
+  const domains = [{ id: "order" }, { id: "billing" }, { id: "shipping" }];
+  const rules: AbsentRule[] = [
+    // 两端都在可展示业务域内：可见缺失边（order→billing 与 billing→shipping）。
+    { from: "order", to: "billing", relations: ["calls"], reason: "订单确认后通知计费" },
+    { from: "billing", to: "shipping", relations: ["calls"] },
+    // 任一端落在被隐藏的纯分组容器（core）或不在可展示域集合里：容器级，不画线。
+    { from: "mcp", to: "core", relations: ["calls"] },
+    { from: "order", to: "core", relations: [] },
+    { from: "ghost", to: "shipping", relations: ["uses"], reason: "旧模块名" },
+  ];
+  const edges: DomainGovernanceEdge[] = [
+    { src: "order", dst: "billing", state: "divergent", ref_count: 3, sample_callsites: [] },
+    { src: "billing", dst: "order", state: "convergent", ref_count: 2, sample_callsites: [] },
+    { src: "order", dst: "shipping", state: "unmapped", ref_count: 1, sample_callsites: [] },
+  ];
+
+  function reflexion(overrides: Partial<ReflexionView> = {}): ReflexionView {
+    return {
+      modules: [],
+      edges: [],
+      absent_rules: rules,
+      unmapped_files: [],
+      summary: {
+        module_count: 0,
+        file_count: 0,
+        mapped_files: 0,
+        unmapped_files: 0,
+        convergent_count: 0,
+        divergent_count: 0,
+        forbidden_count: 0,
+        absent_count: rules.length,
+        allow_rules: rules.length,
+        forbid_rules: 0,
+      },
+      warnings: [],
+      truncated: false,
+      ...overrides,
+    };
+  }
+
+  it("缺失规则按两端是否都可展示分流：可见 2 条、容器级 3 条，容器级含隐藏端点与未知端点", () => {
+    const split = splitAbsentRules(rules, domains);
+    expect(split.visible.map(absentRuleLine)).toEqual(["order → billing", "billing → shipping"]);
+    expect(split.container.map(absentRuleLine)).toEqual(["mcp → core", "order → core", "ghost → shipping"]);
+    // 空投影 / 缺省字段安全返回空分流。
+    expect(splitAbsentRules(undefined, domains)).toEqual({ visible: [], container: [] });
+    expect(splitAbsentRules(null, domains)).toEqual({ visible: [], container: [] });
+  });
+
+  it("计数口径：全局可见缺失边数 = 可见规则条数，单域卡片 ○ N 关联两端且各卡片之和不必等于全局", () => {
+    const visible = splitAbsentRules(rules, domains).visible;
+    expect(visible).toHaveLength(2);
+    const counts = {
+      order: domainAbsentCount("order", visible),
+      billing: domainAbsentCount("billing", visible),
+      shipping: domainAbsentCount("shipping", visible),
+      unrelated: domainAbsentCount("unrelated", visible),
+    };
+    // order→billing 关联 order/billing；billing→shipping 关联 billing/shipping。
+    expect(counts).toEqual({ order: 1, billing: 2, shipping: 1, unrelated: 0 });
+    const sum = counts.order + counts.billing + counts.shipping + counts.unrelated;
+    expect(sum).toBe(4);
+    expect(sum).not.toBe(visible.length);
+    // 容器级规则不混入任何单域计数。
+    expect(domainAbsentCount("mcp", visible)).toBe(0);
+    expect(domainAbsentCount("core", visible)).toBe(0);
+  });
+
+  it("容器级缺失规则单列一句汇总（带条数与具体规则），空列表为 null", () => {
+    const container = splitAbsentRules(rules, domains).container;
+    expect(containerAbsentSummary(container)).toBe(
+      "容器级缺失规则（3 条）：mcp → core、order → core、ghost → shipping",
+    );
+    expect(containerAbsentSummary([])).toBeNull();
+  });
+
+  it("全景 + 四态叠加：画布消费全部域间边，可见缺失边与容器级规则各归其位", () => {
+    const overlay = domainRuleOverlay({
+      view: { edges, reflexion: reflexion() },
+      displayable: domains,
+      focused: false,
+      showRules: true,
+      violationsOnly: false,
+    });
+    expect(overlay.edges).toHaveLength(3);
+    expect(overlay.visibleAbsent.map(absentRuleLine)).toEqual(["order → billing", "billing → shipping"]);
+    expect(overlay.containerAbsent).toHaveLength(3);
+    expect(overlay.containerSummary).toBe("容器级缺失规则（3 条）：mcp → core、order → core、ghost → shipping");
+  });
+
+  it("只看违规：仅保留 divergent 域间边，画布缺失边与浮层容器级列表同步隐藏", () => {
+    const overlay = domainRuleOverlay({
+      view: { edges, reflexion: reflexion() },
+      displayable: domains,
+      focused: false,
+      showRules: true,
+      violationsOnly: true,
+    });
+    expect(overlay.edges.map((edge) => `${edge.src}→${edge.dst}:${edge.state}`)).toEqual(["order→billing:divergent"]);
+    expect(overlay.visibleAbsent).toEqual([]);
+    expect(overlay.containerAbsent).toEqual([]);
+    expect(overlay.containerSummary).toBeNull();
+  });
+
+  it("四态叠加关闭：不画缺失边也不在浮层列容器级规则", () => {
+    const hidden = domainRuleOverlay({
+      view: { edges, reflexion: reflexion() },
+      displayable: domains,
+      focused: false,
+      showRules: false,
+      violationsOnly: false,
+    });
+    expect(hidden.edges).toHaveLength(3);
+    expect(hidden.visibleAbsent).toEqual([]);
+    expect(hidden.containerAbsent).toEqual([]);
+    expect(hidden.containerSummary).toBeNull();
+  });
+
+  it("聚焦域详情：缺失规则拆分/展示只在全景，聚焦时既无可见缺失边也无容器级清单", () => {
+    for (const showRules of [true, false]) {
+      const focused = domainRuleOverlay({
+        view: { edges, reflexion: reflexion() },
+        displayable: domains,
+        focused: true,
+        showRules,
+        violationsOnly: false,
+      });
+      expect(focused.edges).toEqual(edges);
+      expect(focused.visibleAbsent).toEqual([]);
+      expect(focused.containerAbsent).toEqual([]);
+      expect(focused.containerSummary).toBeNull();
+    }
+    // 缺 reflexion 时两张缺失清单都为空，不报错。
+    const noRules = domainRuleOverlay({
+      view: { edges, reflexion: null },
+      displayable: domains,
+      focused: false,
+      showRules: true,
+      violationsOnly: false,
+    });
+    expect(noRules.visibleAbsent).toEqual([]);
+    expect(noRules.containerSummary).toBeNull();
+  });
+
+  it("只看违规只作用于全景：聚焦域详情不过滤域间边（查环口径保持全量），也不展示缺失规则", () => {
+    const focused = domainRuleOverlay({
+      view: { edges, reflexion: reflexion() },
+      displayable: domains,
+      focused: true,
+      showRules: true,
+      violationsOnly: true,
+    });
+    // 全景只看违规只留 divergent；聚焦详情仍消费全部域间边，不因左栏开关改变查环输入。
+    expect(focused.edges).toEqual(edges);
+    expect(focused.edges.map((edge) => edge.state)).toEqual(["divergent", "convergent", "unmapped"]);
+    expect(focused.visibleAbsent).toEqual([]);
+    expect(focused.containerAbsent).toEqual([]);
+    expect(focused.containerSummary).toBeNull();
+    // 同样的输入在全景才被过滤。
+    const overview = domainRuleOverlay({
+      view: { edges, reflexion: reflexion() },
+      displayable: domains,
+      focused: false,
+      showRules: true,
+      violationsOnly: true,
+    });
+    expect(overview.edges).toEqual([edges[0]]);
+  });
+
+  it("超 200 条边被预算截断后真实违规仍可见：只看违规按 view.edges 的无损状态保留违规边，横幅只提示规则详情截断", () => {
+    const manyEdges: DomainGovernanceEdge[] = Array.from({ length: 205 }, (_, index) => ({
+      src: `a${String(index).padStart(3, "0")}`,
+      dst: "z-target",
+      state: "convergent" as const,
+      ref_count: 1,
+      sample_callsites: [],
+    }));
+    const lateDivergent: DomainGovernanceEdge = {
+      src: "z-late",
+      dst: "z-target",
+      state: "divergent",
+      ref_count: 1,
+      sample_callsites: [],
+    };
+    // 后端 view.edges 来自无损全量状态映射：排在预算截断点之后的真实违规仍标记为 divergent。
+    // view.reflexion 只是展示预算投影（这里 edges 为空、truncated=true）。
+    const view = {
+      edges: [...manyEdges, lateDivergent],
+      reflexion: reflexion({ edges: [], truncated: true }),
+    };
+    const overlay = domainRuleOverlay({
+      view,
+      displayable: domains,
+      focused: false,
+      showRules: true,
+      violationsOnly: true,
+    });
+    expect(overlay.edges).toEqual([lateDivergent]);
+    expect(overlay.visibleAbsent).toEqual([]);
+    expect(overlay.containerSummary).toBeNull();
+    // 规则详情列表截断只出独立文案；view.truncated=false 时投影截断文案为空。
+    const banner = domainGovernanceBanner(
+      { ...view, warnings: [], truncated: false },
+      false,
+    );
+    expect(banner).toEqual({ projection: null, reflexion: REFLEXION_TRUNCATED_NOTICE, warnings: [] });
+  });
+
+  it("缺失规则检视器值只带规则原文：from → to、relations、reason 与清理提示", () => {
+    const rule = rules[0]!;
+    const value = inspectorFromAbsentRule(rule);
+    expect(value).toEqual({ type: "rule", title: "缺失规则 · order → billing", rule });
+    expect(absentRuleLine(rule)).toBe("order → billing");
+    expect(absentRuleRelations(rule)).toBe("calls");
+    expect(absentRuleRelations({ relations: ["calls", "uses"] })).toBe("calls / uses");
+    expect(absentRuleRelations(rules[3]!)).toBe("未声明");
+    expect(ABSENT_RULE_HINT).toContain("allowed_dependencies");
+    expect(ABSENT_RULE_HINT).toContain("karta.arch.toml");
+  });
+
+  it("双截断横幅模型：view.truncated 与 view.reflexion.truncated 各自独立文案，互不混淆", () => {
+    const base = {
+      warnings: [] as string[],
+      truncated: false,
+      reflexion: reflexion({ truncated: false }),
+      file_edges: [],
+    };
+    // 两者都为 false 且无 warnings：不出现横幅。
+    expect(domainGovernanceBanner(base, false)).toBeNull();
+
+    // 只有 view.truncated：沿用既有领域投影/审计队列文案，绝不出现规则列表文案。
+    const onlyProjection = domainGovernanceBanner({ ...base, truncated: true }, false);
+    expect(onlyProjection).toEqual({
+      projection: "投影已按预算截断（含域内文件边与审计队列）",
+      reflexion: null,
+      warnings: [],
+    });
+    expect(onlyProjection?.projection).not.toContain("架构规则详情列表");
+
+    // 只有 view.reflexion.truncated：独立文案，绝不混入领域投影文案。
+    const onlyReflexion = domainGovernanceBanner({ ...base, reflexion: reflexion({ truncated: true }) }, false);
+    expect(onlyReflexion).toEqual({
+      projection: null,
+      reflexion: "架构规则详情列表已按预算截断（画布域间边规则状态仍基于全量求值）",
+      warnings: [],
+    });
+    expect(onlyReflexion?.reflexion).toBe(REFLEXION_TRUNCATED_NOTICE);
+    expect(onlyReflexion?.reflexion).not.toContain("审计队列");
+
+    // 两者同时为 true：两段文案同时存在且互不相同。
+    const both = domainGovernanceBanner(
+      { ...base, truncated: true, reflexion: reflexion({ truncated: true }), warnings: ["w1", "w2", "w3", "w4"] },
+      false,
+    );
+    expect(both?.projection).toBe("投影已按预算截断（含域内文件边与审计队列）");
+    expect(both?.reflexion).toBe(REFLEXION_TRUNCATED_NOTICE);
+    expect(both?.projection).not.toBe(both?.reflexion);
+    // warnings 只展示前 3 条。
+    expect(both?.warnings).toEqual(["w1", "w2", "w3"]);
+
+    // 聚焦域截断沿用既有「域内文件连线仅保留 N 条」口径。
+    const focusedTruncated = domainGovernanceBanner(
+      { ...base, truncated: true, file_edges: [{ src: "a", dst: "b", ref_count: 1 }, { src: "b", dst: "c", ref_count: 1 }] },
+      true,
+    );
+    expect(focusedTruncated?.projection).toBe(projectionTruncatedFocusedNotice(2));
+    expect(focusedTruncated?.projection).toBe("投影已超过 max_edges 预算并截断：域内文件连线仅保留 2 条");
+    expect(focusedTruncated?.reflexion).toBeNull();
+
+    // 只有 warnings 也显示横幅（两段截断提示均为 null）。
+    const warningsOnly = domainGovernanceBanner({ ...base, warnings: ["w1"] }, false);
+    expect(warningsOnly).toEqual({ projection: null, reflexion: null, warnings: ["w1"] });
   });
 });

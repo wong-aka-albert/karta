@@ -25,21 +25,21 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::cluster::ClusterOptions;
 use crate::domain::domain_engine::{DomainAssignment, compress_full_assignments, compute_domains};
 use crate::domain::shared::arch_spec::{
     ARCH_SPEC_VERSION, ArchDomainKind, ArchMode, ArchRule, ArchSpec, DiscoveryConfig, DomainTree,
-    ReflexionOptions, reflexion_view,
+    evaluate_reflexion,
 };
 use karta_model::filter::FilterOptions;
 use karta_model::graph::{Graph, Relation};
 
-/// `arch init` 选项。
-#[derive(Debug, Clone, PartialEq)]
+/// `arch init` 选项：CLI / Bridge / WASM 三端草案生成的单一默认源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ArchInitOptions {
-    /// 聚类参数(分辨率、最小域、隐藏测试等)。
-    pub cluster: ClusterOptions,
-    /// 最多生成多少个模块。
+    /// 是否隐藏测试文件（缺省 `true`，与 CLI / Bridge 草案生成的既有默认口径一致）。
+    pub hide_tests: bool,
+    /// 最多生成多少个业务域。
     pub max_modules: usize,
     /// 最多生成多少条 `allowed_dependencies`。
     pub max_rules: usize,
@@ -48,13 +48,7 @@ pub struct ArchInitOptions {
 impl Default for ArchInitOptions {
     fn default() -> Self {
         Self {
-            cluster: ClusterOptions {
-                filters: FilterOptions {
-                    hide_tests: true,
-                    ..FilterOptions::default()
-                },
-                ..ClusterOptions::default()
-            },
+            hide_tests: true,
             max_modules: 40,
             max_rules: 400,
         }
@@ -72,7 +66,7 @@ pub fn arch_init_draft(graph: &Graph, options: &ArchInitOptions) -> String {
     let output = compute_domains(
         graph,
         &crate::domain::domain_engine::DomainEngineOptions {
-            include_tests: !options.cluster.filters.hide_tests,
+            include_tests: !options.hide_tests,
             ..crate::domain::domain_engine::DomainEngineOptions::default()
         },
     );
@@ -302,22 +296,18 @@ fn pair_allowed(spec: &ArchSpec, from: &str, to: &str, relation: Option<Relation
     }
 }
 
-/// 当前图的模块级有向邻接表(基于 `reflexion_view` 的跨模块边,自环不计)。
+/// 当前图的模块级有向邻接表(基于全量跨模块边,自环不计)。
 fn module_adjacency(graph: &Graph, spec: &ArchSpec) -> BTreeMap<String, BTreeSet<String>> {
-    let options = ReflexionOptions {
-        // 与 `ReflexionOptions::default()` 同口径:测试代码的跨模块边不参与成环判定,
-        // 否则一条测试夹具就能把 `creates_module_cycle` 误报成 true。
-        filters: FilterOptions {
-            hide_tests: true,
-            ..FilterOptions::default()
-        },
-        // 成环判定要看全量边,不能吃默认 200 条预算。
-        limit: 2_000,
-        ..ReflexionOptions::default()
+    // 与 `ReflexionOptions::default()` 同口径:测试代码的跨模块边不参与成环判定,
+    // 否则一条测试夹具就能把 `creates_module_cycle` 误报成 true。
+    let filters = FilterOptions {
+        hide_tests: true,
+        ..FilterOptions::default()
     };
-    let view = reflexion_view(graph, spec, &options);
+    // 成环判定要看全量边，不受展示预算限制。
+    let evaluation = evaluate_reflexion(graph, spec, &filters);
     let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for edge in &view.edges {
+    for edge in &evaluation.edges {
         if edge.src != edge.dst {
             adjacency
                 .entry(edge.src.clone())
@@ -469,6 +459,7 @@ mod tests {
     use crate::domain::shared::arch_spec::{
         AllowedDepSpec, ArchModule, ReflexionState, glob_match,
     };
+    use crate::domain::shared::arch_spec::{ReflexionOptions, reflexion_view};
     use karta_model::graph::NodeKind;
     use karta_model::graph::{Confidence, Edge, Node};
 
@@ -631,6 +622,39 @@ mod tests {
             },
         );
         assert_eq!(proposed.to_module.as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn module_adjacency_keeps_edges_beyond_the_display_budget() {
+        let mut graph = Graph::new();
+        graph.add_node(file("a/src/lib.rs"));
+        let mut modules = vec![ArchModule {
+            id: "a".into(),
+            include_globs: vec!["a/**".into()],
+            ..ArchModule::default()
+        }];
+        for index in 0..201 {
+            let id = format!("m{index:03}");
+            let path = format!("{id}/src/lib.rs");
+            graph.add_node(file(&path));
+            graph.add_edge(link("a/src/lib.rs", &path, Relation::Imports, 1));
+            modules.push(ArchModule {
+                id,
+                include_globs: vec![format!("m{index:03}/**")],
+                ..ArchModule::default()
+            });
+        }
+        let spec = ArchSpec {
+            domains: modules,
+            ..ArchSpec::default()
+        };
+        let adjacency = module_adjacency(&graph, &spec);
+        assert_eq!(adjacency.get("a").map(BTreeSet::len), Some(201));
+        assert!(
+            adjacency
+                .get("a")
+                .is_some_and(|targets| targets.contains("m200"))
+        );
     }
 
     #[test]

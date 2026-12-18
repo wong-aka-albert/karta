@@ -20,9 +20,9 @@ use clap::Subcommand;
 use karta_index::{GraphFile, display_path};
 use karta_model::filter::FilterOptions;
 use karta_view::{
-    ARCH_SPEC_FILE, ArchBaseline, ArchInitOptions, BaselineDiff, ClusterOptions, ReflexionEdge,
-    ReflexionOptions, ReflexionState, ReflexionView, arch_init_draft, compare_baseline,
-    find_arch_spec, load_arch_baseline, load_arch_spec, reflexion_to_sarif, reflexion_view,
+    ARCH_SPEC_FILE, ArchBaseline, ArchInitOptions, BaselineDiff, ReflexionEdge, ReflexionOptions,
+    ReflexionState, ReflexionView, arch_init_draft, compare_baseline, evaluate_reflexion,
+    find_arch_spec, load_arch_baseline, load_arch_spec, reflexion_to_sarif,
     save_arch_baseline_atomic,
 };
 
@@ -74,6 +74,12 @@ pub(crate) enum ArchCommand {
         /// 基线里出现过期条目时也失败(提示清理)。
         #[arg(long)]
         fail_on_stale_baseline: bool,
+        /// 把测试文件与测试作用域边一并纳入规则求值(默认隐藏).
+        #[arg(long)]
+        include_tests: bool,
+        /// 只统计 AST 直接抽取的边，排除 INFERRED.
+        #[arg(long)]
+        extracted_only: bool,
         /// 阻断时用退出码 2(stderr 简洁摘要),对齐编码代理 Hook 的阻断契约。
         #[arg(long)]
         hook_exit: bool,
@@ -86,18 +92,12 @@ pub(crate) enum ArchCommand {
         /// 输出文件。
         #[arg(long, default_value = "karta.arch.toml")]
         out: PathBuf,
-        /// 聚类分辨率 γ(0.4..=2.5)。
-        #[arg(long, default_value_t = 1.0)]
-        resolution: f64,
-        /// 最小域文件数。
-        #[arg(long, default_value_t = 2)]
-        min_cluster_size: usize,
-        /// 最多生成多少个模块。
-        #[arg(long, default_value_t = 40)]
-        max_modules: usize,
-        /// 最多生成多少条 [[allow]]。
-        #[arg(long, default_value_t = 400)]
-        max_rules: usize,
+        /// 最多生成多少个业务域(缺省取 ArchInitOptions::default())。
+        #[arg(long)]
+        max_modules: Option<usize>,
+        /// 最多生成多少条 allowed_dependencies(缺省取 ArchInitOptions::default())。
+        #[arg(long)]
+        max_rules: Option<usize>,
         /// 覆盖已存在的文件。
         #[arg(long)]
         force: bool,
@@ -142,6 +142,10 @@ pub(crate) struct CheckOptions {
     pub fail_on_stale_baseline: bool,
     /// 阻断时用退出码 2。
     pub hook_exit: bool,
+    /// 纳入测试文件与测试边。
+    pub include_tests: bool,
+    /// 只统计 AST 直接抽取的边。
+    pub extracted_only: bool,
 }
 
 /// 一次校验的计算结果(不打印、不退出,便于单测)。
@@ -168,6 +172,8 @@ pub(crate) fn run(command: ArchCommand) -> Result<(), Box<dyn std::error::Error>
             force_baseline,
             fail_on_stale_baseline,
             hook_exit,
+            include_tests,
+            extracted_only,
         } => check(&CheckOptions {
             graph,
             config,
@@ -184,36 +190,31 @@ pub(crate) fn run(command: ArchCommand) -> Result<(), Box<dyn std::error::Error>
             force_baseline,
             fail_on_stale_baseline,
             hook_exit,
+            include_tests,
+            extracted_only,
         }),
         ArchCommand::Spec { config, root, out } => arch_spec(&config, &root, out.as_deref()),
         ArchCommand::Init {
             graph,
             out,
-            resolution,
-            min_cluster_size,
             max_modules,
             max_rules,
             force,
             stdout,
-        } => arch_init(
-            &graph,
-            &out,
-            ArchInitOptions {
-                cluster: ClusterOptions {
-                    filters: FilterOptions {
-                        hide_tests: true,
-                        ..FilterOptions::default()
-                    },
-                    resolution,
-                    min_cluster_size,
-                    ..ClusterOptions::default()
+        } => {
+            let defaults = ArchInitOptions::default();
+            arch_init(
+                &graph,
+                &out,
+                ArchInitOptions {
+                    max_modules: max_modules.unwrap_or(defaults.max_modules),
+                    max_rules: max_rules.unwrap_or(defaults.max_rules),
+                    ..defaults
                 },
-                max_modules,
-                max_rules,
-            },
-            force,
-            stdout,
-        ),
+                force,
+                stdout,
+            )
+        }
     }
 }
 
@@ -253,7 +254,14 @@ pub(crate) fn evaluate(options: &CheckOptions) -> Result<CheckOutcome, Box<dyn s
         })?,
     };
     let spec = load_arch_spec(&config_path)?;
-    let view = reflexion_view(&graph, &spec, &ReflexionOptions::default());
+    let filters = FilterOptions {
+        hide_tests: !options.include_tests,
+        extracted_only: options.extracted_only,
+        ..FilterOptions::default()
+    };
+    let evaluation = evaluate_reflexion(&graph, &spec, &filters);
+    let defaults = ReflexionOptions::default();
+    let view = evaluation.into_unbounded_view(defaults.max_files, defaults.max_unmapped);
 
     // `--changed`:先算出本次 Git 变更波及的模块;没有波及就直接汇报通过。
     let mut scope: Option<BTreeSet<String>> = None;
@@ -522,7 +530,7 @@ fn touched_modules(spec: &karta_view::ArchSpec, paths: &[String]) -> BTreeSet<St
 
 /// 解析规则文件并输出 ArchSpec JSON。
 ///
-/// TOML 只在宿主层解析;离线 WASM 工作台拿这份 JSON 调 `VizEngine::reflexion`。
+/// TOML 只在宿主层解析;离线 WASM 工作台用 `domains` 展示规则叠加与 `arch_draft` 生成草案。
 fn arch_spec(
     config: &Option<PathBuf>,
     root: &Path,
@@ -678,6 +686,8 @@ mod tests {
                 force_baseline: false,
                 fail_on_stale_baseline: false,
                 hook_exit: false,
+                include_tests: false,
+                extracted_only: false,
             }
         }
     }
@@ -986,6 +996,8 @@ mod tests {
                 force_baseline: false,
                 fail_on_stale_baseline: false,
                 hook_exit: false,
+                include_tests: false,
+                extracted_only: false,
             }
         }
 

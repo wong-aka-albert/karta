@@ -103,12 +103,6 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("data_limit", String(normalized.dataLimit));
   params.set("data_hide_tests", normalized.dataHideTests ? "1" : "0");
   params.set("treemap_mode", normalized.treemapMode);
-  params.set("reflexion_mode", normalized.reflexionMode);
-  params.set("cluster_resolution", String(normalized.clusterResolution));
-  params.set("cluster_hide_isolated", normalized.clusterHideIsolated ? "1" : "0");
-  params.set("cluster_min_size", String(normalized.clusterMinSize));
-  params.set("reflexion_violations", normalized.reflexionViolationsOnly ? "1" : "0");
-  if (normalized.reflexionScope) params.set("reflexion_scope", normalized.reflexionScope);
   params.set("event_brokers", normalized.eventsBrokers.join(","));
   params.set("event_health", normalized.eventsHealth.join(","));
   if (normalized.eventsScope) params.set("event_scope", normalized.eventsScope);
@@ -117,6 +111,7 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("event_hide_tests", normalized.eventsHideTests ? "1" : "0");
   params.set("domain_show_rules", normalized.domainShowRules ? "1" : "0");
   params.set("domain_show_dock", normalized.domainShowDock ? "1" : "0");
+  params.set("domain_violations_only", normalized.domainViolationsOnly ? "1" : "0");
   params.set("alignment_weight", normalized.alignmentWeight);
   params.set("alignment_only_misplaced", normalized.alignmentOnlyMisplaced ? "1" : "0");
   if (normalized.alignmentSelected) params.set("alignment_selected", normalized.alignmentSelected);
@@ -199,12 +194,6 @@ export function parseRecipe(hash: string): ViewRecipe {
     dataLimit: numberValue(params.get("data_limit"), defaults.dataLimit),
     dataHideTests: boolValue(params.get("data_hide_tests"), defaults.dataHideTests),
     treemapMode: params.get("treemap_mode") === "logical" ? "logical" : defaults.treemapMode,
-    reflexionMode: params.get("reflexion_mode") === "reflect" ? "reflect" : defaults.reflexionMode,
-    clusterResolution: numberValue(params.get("cluster_resolution"), defaults.clusterResolution),
-    clusterHideIsolated: boolValue(params.get("cluster_hide_isolated"), defaults.clusterHideIsolated),
-    clusterMinSize: numberValue(params.get("cluster_min_size"), defaults.clusterMinSize),
-    reflexionViolationsOnly: boolValue(params.get("reflexion_violations"), defaults.reflexionViolationsOnly),
-    reflexionScope: params.get("reflexion_scope") || null,
     eventsBrokers: params.has("event_brokers")
       ? listValue(params.get("event_brokers"), EVENT_BROKERS)
       : [...defaults.eventsBrokers],
@@ -217,6 +206,7 @@ export function parseRecipe(hash: string): ViewRecipe {
     eventsHideTests: boolValue(params.get("event_hide_tests"), defaults.eventsHideTests),
     domainShowRules: boolValue(params.get("domain_show_rules"), defaults.domainShowRules),
     domainShowDock: boolValue(params.get("domain_show_dock"), defaults.domainShowDock),
+    domainViolationsOnly: boolValue(params.get("domain_violations_only"), defaults.domainViolationsOnly),
     alignmentWeight: params.get("alignment_weight") === "loc" ? "loc" : "file_count",
     alignmentOnlyMisplaced: boolValue(params.get("alignment_only_misplaced"), defaults.alignmentOnlyMisplaced),
     alignmentSelected: params.get("alignment_selected") || null,

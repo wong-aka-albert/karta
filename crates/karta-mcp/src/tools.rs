@@ -406,19 +406,16 @@ pub fn definitions() -> Value {
         },
         {
             "name": "query_architecture_check",
-            "description": "架构红线与业务域聚类。mode=cluster 返回确定性加权 Leiden 业务域(内聚度/耦合边/物理目录错位候选与真实 file:line 证据);mode=reflexion 读取工作区 karta.arch.toml,按 allowlist/denylist 规则做四态校验(一致/违规/缺失/未归档),每条违规带原因与调用处;mode=proposed 是动笔前的拟议依赖预检:判定是否违背规则、是否会在模块级成环,并推荐最多 3 个合法中转模块。",
+            "description": "架构红线检查。默认 mode=reflexion：读取工作区 karta.arch.toml,按 allowlist/denylist 规则做四态校验(一致/违规/缺失/未归档),每条违规带原因与调用处;mode=proposed 是动笔前的拟议依赖预检:判定是否违背规则、是否会在模块级成环,并推荐最多 3 个合法中转模块。零配置想先发现业务域用 query_domain_files。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "mode": { "type": "string", "enum": ["cluster", "reflexion", "proposed"], "default": "cluster" },
+                    "mode": { "type": "string", "enum": ["reflexion", "proposed"], "default": "reflexion" },
                     "from": { "type": "string", "description": "mode=proposed 必填：起点模块 ID 或工作区相对路径" },
                     "to": { "type": "string", "description": "mode=proposed 必填：终点模块 ID 或工作区相对路径" },
                     "relation": { "type": "string", "description": "mode=proposed 可选：拟议关系（imports/calls/calls_endpoint/writes_table 等规范短名）" },
-                    "resolution": { "type": "number", "minimum": 0.4, "maximum": 2.5, "default": 1.0, "description": "可选:聚类分辨率 γ,越大越细粒度" },
                     "scope": { "type": "string", "description": "可选:reflexion 的模块 ID 或文件路径前缀" },
                     "violations_only": { "type": "boolean", "default": false, "description": "可选:reflexion 只返回违规边" },
-                    "hide_isolated": { "type": "boolean", "default": true },
-                    "min_cluster_size": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 2 },
                     "hide_tests": { "type": "boolean", "default": true },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 60 }
                 }

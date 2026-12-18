@@ -68,7 +68,8 @@ export function exportParams(recipe: ViewRecipe, format: ExportFormat): ExportPa
     case "data_model":
       return { ...base, scope: recipe.dataScope, mode: recipe.dataMode };
     case "reflexion":
-      return { ...base, scope: recipe.reflexionScope };
+      // 业务域边界导出为模块四态规则视图；作用域沿用当前聚焦域。
+      return { ...base, scope: recipe.focus };
     case "events":
       return { ...base, scope: recipe.eventsScope, topic_prefix: recipe.eventsTopicPrefix };
     case "architecture":

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use karta_model::graph::Graph;
 use karta_model::io_util::{display_path, now_ms};
+#[cfg(feature = "fs")]
 use karta_model::{KartaError, Result};
 
 /// 解析器语义版本；抽取规则变化时递增。

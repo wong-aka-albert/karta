@@ -709,8 +709,13 @@ allowed_dependencies = [{ target = "ghost", relations = ["teleport"] }]
         );
         assert_eq!(
             spec.allow.len(),
-            75,
+            74,
             "karta.arch.toml 的 allowed_dependencies 经容器目标收敛后的授权总数"
+        );
+        // 旧 ReflexionView 删除后业务域视图不再运行时依赖 api，不再保留过期授权。
+        assert!(
+            !spec.allows_dependency("web_domains", "web_api", Relation::ManifestDep),
+            "web_domains 不得重新授权已无运行时依赖的 web_api"
         );
         // 6 个语言解析器恢复原有四层白名单：禁止依赖 view，且各自只允许 model/index/analysis/treesitter。
         for parser in ["rust", "js", "python", "go", "java", "cpp"] {

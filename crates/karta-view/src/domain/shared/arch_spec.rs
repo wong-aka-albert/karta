@@ -1200,14 +1200,155 @@ pub struct ReflexionView {
     pub truncated: bool,
 }
 
-/// 计算逻辑反射投影。
-pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions) -> ReflexionView {
+/// 无损规则求值结果：不含作用域筛选、违规筛选或展示预算截断。
+///
+/// 领域投影、成环判定、CLI 门禁与 SARIF 都消费这一层的事实；只有面向界面的
+/// [`ReflexionView`] 才经过 [`ReflexionEvaluation::into_view`] 做预算投影。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflexionEvaluation {
+    /// 全部声明模块及其完整文件成员（未按 `max_files` 截断）。
+    pub modules: Vec<ReflexionModule>,
+    /// 全量跨模块边，按 `(src, dst)` 确定性升序。
+    pub edges: Vec<ReflexionEdge>,
+    /// 全量缺失/过期规则。
+    pub absent_rules: Vec<AbsentRule>,
+    /// 全部未归档文件，按 `(link_count 降序, file 升序)` 排序。
+    pub unmapped_files: Vec<UnmappedFile>,
+    /// 由过滤后的图算出的完整汇总。
+    pub summary: ReflexionSummary,
+    /// 配置级与归属重叠提醒。
+    pub warnings: Vec<String>,
+}
+
+/// `(src, dst)` → `(规则状态, 违规原因)` 的稳定映射类型。
+pub type ReflexionEdgeStates = BTreeMap<(String, String), (ReflexionState, Option<String>)>;
+
+impl ReflexionEvaluation {
+    /// 稳定的 `(src, dst)` → 规则状态/原因映射，供治理画布给聚合边判态。
+    pub fn edge_states(&self) -> ReflexionEdgeStates {
+        self.edges
+            .iter()
+            .map(|edge| {
+                (
+                    (edge.src.clone(), edge.dst.clone()),
+                    (edge.state, edge.reason.clone()),
+                )
+            })
+            .collect()
+    }
+
+    /// 转为不含边预算的规则视图，供 CLI 门禁、基线、SARIF 消费全量边。
+    pub fn into_unbounded_view(self, max_files: usize, max_unmapped: usize) -> ReflexionView {
+        let max_files = max_files.max(1);
+        let max_unmapped = max_unmapped.max(1);
+        let modules = self
+            .modules
+            .into_iter()
+            .map(|mut module| {
+                module.files.truncate(max_files);
+                module
+            })
+            .collect();
+        let mut unmapped_files = self.unmapped_files;
+        unmapped_files.truncate(max_unmapped);
+        ReflexionView {
+            modules,
+            edges: self.edges,
+            absent_rules: self.absent_rules,
+            unmapped_files,
+            summary: self.summary,
+            warnings: self.warnings,
+            truncated: false,
+        }
+    }
+
+    /// 展示预算投影：仅在此层应用作用域、违规过滤与预算截断。
+    pub fn into_view(self, options: &ReflexionOptions) -> ReflexionView {
+        let scope = options
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty());
+        let mut modules: Vec<ReflexionModule> = self
+            .modules
+            .into_iter()
+            .filter(|module| match scope {
+                None => true,
+                Some(scope) => {
+                    module.id == scope
+                        || module.id.starts_with(scope)
+                        || module.files.iter().any(|file| file.starts_with(scope))
+                }
+            })
+            .collect();
+        let visible_modules: BTreeSet<String> =
+            modules.iter().map(|module| module.id.clone()).collect();
+
+        let mut edges = self.edges;
+        if let Some(scope) = scope {
+            edges.retain(|edge| {
+                (visible_modules.contains(edge.src.as_str())
+                    || visible_modules.contains(edge.dst.as_str()))
+                    && (edge.src.starts_with(scope)
+                        || edge.dst.starts_with(scope)
+                        || visible_modules.contains(edge.src.as_str())
+                            && visible_modules.contains(edge.dst.as_str()))
+            });
+        }
+
+        let mut absent_rules = self.absent_rules;
+        if options.violations_only {
+            edges.retain(|edge| edge.state == ReflexionState::Divergent);
+            absent_rules.clear();
+        }
+        // 展示预算吃紧时先保留违规；同态内仍按 (src, dst) 确定性排序。
+        edges.sort_by(|left, right| {
+            let left_priority = usize::from(left.state != ReflexionState::Divergent);
+            let right_priority = usize::from(right.state != ReflexionState::Divergent);
+            left_priority
+                .cmp(&right_priority)
+                .then_with(|| left.src.cmp(&right.src))
+                .then_with(|| left.dst.cmp(&right.dst))
+        });
+        let limit = options.clamped_limit();
+        let truncated = edges.len() > limit;
+        edges.truncate(limit);
+
+        let max_files = options.max_files.max(1);
+        for module in &mut modules {
+            module.files.truncate(max_files);
+        }
+        let mut unmapped_files: Vec<UnmappedFile> = self
+            .unmapped_files
+            .into_iter()
+            .filter(|file| scope.is_none_or(|scope| file.file.starts_with(scope)))
+            .collect();
+        unmapped_files.truncate(options.clamped_unmapped());
+
+        ReflexionView {
+            modules,
+            edges,
+            absent_rules,
+            unmapped_files,
+            summary: self.summary,
+            warnings: self.warnings,
+            truncated,
+        }
+    }
+}
+
+/// 无损求值：按给定过滤口径计算完整模块、全量边、缺失规则与未归档文件。
+pub fn evaluate_reflexion(
+    graph: &Graph,
+    spec: &ArchSpec,
+    filters: &FilterOptions,
+) -> ReflexionEvaluation {
     let mut warnings = spec.warnings();
     let tree = DomainTree::build(&spec.domains);
     let files: Vec<String> = {
         let mut files: Vec<String> = graph
             .nodes()
-            .filter(|node| node.kind == NodeKind::File && options.filters.allows_node(node))
+            .filter(|node| node.kind == NodeKind::File && filters.allows_node(node))
             .map(|node| node.file.clone())
             .collect();
         files.sort();
@@ -1247,7 +1388,7 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
     }
 
     // 文件级依赖 → 模块级聚合。
-    let links = dependency_links(graph, &options.filters);
+    let links = dependency_links(graph, filters);
     type ReflexionProjection = (
         Vec<PathEdge>,
         BTreeMap<String, usize>,
@@ -1389,7 +1530,7 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
     });
 
     // 模块输出。
-    let symbol_counts = symbol_counts(graph, &options.filters);
+    let symbol_counts = symbol_counts(graph, filters);
     let loc_of: BTreeMap<&str, u64> = graph
         .nodes()
         .filter(|node| node.kind == NodeKind::File)
@@ -1402,35 +1543,16 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             .or_default()
             .push(file);
     }
-    let scope = options
-        .scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|scope| !scope.is_empty());
     let modules: Vec<ReflexionModule> = spec
         .domains
         .iter()
-        .filter(|module| match scope {
-            None => true,
-            Some(scope) => {
-                module.id == scope
-                    || module.id.starts_with(scope)
-                    || files_by_module
-                        .get(module.id.as_str())
-                        .is_some_and(|files| files.iter().any(|file| file.starts_with(scope)))
-            }
-        })
         .map(|module| {
             let mut members: Vec<&String> = files_by_module
                 .get(module.id.as_str())
                 .cloned()
                 .unwrap_or_default();
             members.sort();
-            let files: Vec<String> = members
-                .iter()
-                .take(options.max_files.max(1))
-                .map(|file| (*file).clone())
-                .collect();
+            let files: Vec<String> = members.iter().map(|file| (*file).clone()).collect();
             ReflexionModule {
                 id: module.id.clone(),
                 label: module.display_label().to_string(),
@@ -1448,24 +1570,11 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             }
         })
         .collect();
-    let visible_modules: BTreeSet<&str> = modules.iter().map(|module| module.id.as_str()).collect();
 
-    if let Some(scope) = scope {
-        edges.retain(|edge| {
-            (visible_modules.contains(edge.src.as_str())
-                || visible_modules.contains(edge.dst.as_str()))
-                && (edge.src.starts_with(scope)
-                    || edge.dst.starts_with(scope)
-                    || visible_modules.contains(edge.src.as_str())
-                        && visible_modules.contains(edge.dst.as_str()))
-        });
-    }
-
-    // 未归档文件。
+    // 未归档文件：完整保留，由展示投影决定是否按作用域与预算裁剪。
     let mut unmapped_all: Vec<UnmappedFile> = files
         .iter()
         .filter(|file| !module_of_file.contains_key(*file))
-        .filter(|file| scope.is_none_or(|scope| file.starts_with(scope)))
         .map(|file| UnmappedFile {
             file: file.clone(),
             group: group_of(file),
@@ -1478,15 +1587,12 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
             .cmp(&left.link_count)
             .then_with(|| left.file.cmp(&right.file))
     });
-    let unmapped_count = unmapped_all.len();
-    unmapped_all.truncate(options.clamped_unmapped());
 
-    // 汇总在过滤/截断前计算。
     let summary = ReflexionSummary {
         module_count: spec.domains.len(),
         file_count: files.len(),
         mapped_files: module_of_file.len(),
-        unmapped_files: unmapped_count,
+        unmapped_files: unmapped_all.len(),
         convergent_count: convergent,
         divergent_count: divergent,
         forbidden_count: forbidden_edges,
@@ -1495,23 +1601,19 @@ pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions
         forbid_rules: spec.forbid.len(),
     };
 
-    if options.violations_only {
-        edges.retain(|edge| edge.state == ReflexionState::Divergent);
-        absent_rules.clear();
-    }
-    let limit = options.clamped_limit();
-    let truncated = edges.len() > limit;
-    edges.truncate(limit);
-
-    ReflexionView {
+    ReflexionEvaluation {
         modules,
         edges,
         absent_rules,
         unmapped_files: unmapped_all,
         summary,
         warnings,
-        truncated,
     }
+}
+
+/// 计算逻辑反射的展示投影（无损求值后按 [`ReflexionOptions`] 做预算裁剪）。
+pub fn reflexion_view(graph: &Graph, spec: &ArchSpec, options: &ReflexionOptions) -> ReflexionView {
+    evaluate_reflexion(graph, spec, &options.filters).into_view(options)
 }
 
 /// 语言级公开门面路径约定。调用方还需满足跨域生产入边（显式 glob 除外）。
@@ -1930,5 +2032,84 @@ mod tests {
         let forbidden = edge("rust", "js");
         assert_eq!(forbidden.state, ReflexionState::Divergent);
         assert_eq!(forbidden.reason.as_deref(), Some("解析器平权"));
+    }
+
+    /// 201 条跨模块边：前 200 条按字典序为正常边，最后一条才被 forbid 命中。
+    fn over_budget_graph() -> (Graph, ArchSpec) {
+        let mut graph = Graph::new();
+        let mut domains = vec![domain("a", None, &["a/**"])];
+        graph.add_node(Node::file_with_meta("a/src/lib.rs", 10, Some("rust")));
+        for index in 0..201 {
+            let id = format!("m{index:03}");
+            let path = format!("{id}/src/lib.rs");
+            let glob = format!("{id}/**");
+            domains.push(domain(&id, None, &[glob.as_str()]));
+            graph.add_node(Node::file_with_meta(&path, 10, Some("rust")));
+            graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
+                src: "file:a/src/lib.rs".into(),
+                dst: format!("file:{path}"),
+                relation: Relation::Imports,
+                confidence: Confidence::Extracted,
+                file: Some("a/src/lib.rs".into()),
+                line: 1,
+            });
+        }
+        let spec = built(ArchSpec {
+            mode: ArchMode::Denylist,
+            domains,
+            forbid: vec![ArchRule {
+                from: "a".into(),
+                to: "m200".into(),
+                relations: Vec::new(),
+                reason: Some("第 201 条边也必须被审计".into()),
+            }],
+            ..ArchSpec::default()
+        });
+        (graph, spec)
+    }
+
+    #[test]
+    fn full_evaluation_reports_violation_beyond_display_budget_and_projection_keeps_it_first() {
+        let (graph, spec) = over_budget_graph();
+        let filters = FilterOptions::default();
+        let evaluation = evaluate_reflexion(&graph, &spec, &filters);
+
+        assert_eq!(evaluation.edges.len(), 201);
+        assert_eq!(evaluation.summary.convergent_count, 200);
+        assert_eq!(evaluation.summary.divergent_count, 1);
+        let tail = evaluation.edges.last().expect("第 201 条边");
+        assert_eq!((tail.src.as_str(), tail.dst.as_str()), ("a", "m200"));
+        assert_eq!(tail.state, ReflexionState::Divergent);
+        let states = evaluation.edge_states();
+        assert_eq!(
+            states
+                .get(&("a".to_string(), "m200".to_string()))
+                .map(|(state, _)| *state),
+            Some(ReflexionState::Divergent)
+        );
+        assert_eq!(
+            evaluation
+                .into_unbounded_view(usize::MAX, usize::MAX)
+                .edges
+                .len(),
+            201,
+            "CLI / SARIF 消费的无界视图不得丢第 201 条违规"
+        );
+
+        let projected = reflexion_view(&graph, &spec, &ReflexionOptions::default());
+        assert!(projected.truncated);
+        assert_eq!(projected.edges.len(), 200);
+        assert_eq!(
+            (
+                projected.edges[0].src.as_str(),
+                projected.edges[0].dst.as_str(),
+                projected.edges[0].state
+            ),
+            ("a", "m200", ReflexionState::Divergent),
+            "预算截断必须先保留违规边"
+        );
+        assert_eq!(projected.summary.divergent_count, 1);
     }
 }

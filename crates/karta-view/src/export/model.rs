@@ -60,7 +60,7 @@ impl ExportFormat {
     }
 }
 
-/// 可导出的视图(与 `ViewKind` 一一对应)。
+/// 可导出的图视图（独立导出 token，不等同于工作台 `#v=` 的形态枚举）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportView {
@@ -82,7 +82,7 @@ pub enum ExportView {
     Contracts,
     /// 数据模型(ER 图)。
     DataModel,
-    /// 业务域聚类与逻辑反射。
+    /// 规则反射（CI / 图导出；工作台规则叠加随业务域边界一起展示）。
     Reflexion,
     /// 异步事件流。
     Events,
@@ -198,7 +198,7 @@ pub enum ViewSnapshot<'a> {
     Contracts(&'a ContractsView),
     /// 数据模型。
     DataModel(&'a DataModelView),
-    /// 业务域聚类与逻辑反射。
+    /// 规则反射。
     Reflexion(&'a ReflexionView),
     /// 异步事件流。
     Events(&'a EventsView),

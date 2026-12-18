@@ -24,6 +24,8 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import type {
+  AbsentRule,
+  ArchDraft,
   DataClient,
   DomainDockGroup,
   DomainEdge,
@@ -78,7 +80,10 @@ import {
   confidencePercent,
   confidenceTone,
   displayableDomains,
+  domainAbsentCount,
+  domainGovernanceBanner,
   domainKindHint,
+  domainRuleOverlay,
   entropyHint,
   focusedDomain,
   inspectorFromDock,
@@ -89,6 +94,7 @@ import {
   secondaryRoleHint,
   type DomainEdgeContext,
 } from "../../shared/domainGovernanceShared";
+import { ArchDraftDialog } from "./ArchDraftDialog";
 
 interface Props {
   client: DataClient;
@@ -97,6 +103,8 @@ interface Props {
   onNode(node: InspectorNode): void;
   /** 域间边点击：统一走 contributing 逻辑域证据树；上下文带环号与域标签。 */
   onEdge(edge: DomainGovernanceEdge, context: DomainEdgeContext): void;
+  /** 可见缺失规则（灰虚线边）点击：检视器展示规则原文与清理提示。 */
+  onAbsentRule?(rule: AbsentRule): void;
   /** 域内文件边点击：统一走 contributing 文件对证据树。 */
   onFileEdge?(edge: DomainFileEdge, domain: DomainGovernanceDomain): void;
   /** 选中一个文件：右侧审计队列据此定位条目（不改聚焦域）。 */
@@ -647,6 +655,32 @@ function translateRoute(route: LayoutEdgeRoute, dx: number, dy: number): LayoutE
   };
 }
 
+/** 空投影时的稳定空数组：避免每次渲染换新引用触发下游 memo 重算。 */
+const NO_OVERLAY_EDGES: readonly DomainGovernanceEdge[] = [];
+const NO_ABSENT_RULES: readonly AbsentRule[] = [];
+
+export interface RenderedAbsentEdge {
+  /** 在可见缺失规则列表中的下标，同时决定 ELK / React Flow 边 ID `ab<index>`。 */
+  index: number;
+  rule: AbsentRule;
+  route: LayoutEdgeRoute;
+}
+
+/**
+ * 实际渲染的可见缺失虚线边：只有 ELK 给出路由的规则才成线。
+ *
+ * 返回数组长度就是「全局可见缺失边数」——与画布真实渲染的缺失虚线边条数逐条对应。
+ */
+export function renderedAbsentEdges(
+  rules: readonly AbsentRule[],
+  routes: Readonly<Record<string, LayoutEdgeRoute>>,
+): RenderedAbsentEdge[] {
+  return rules.flatMap((rule, index) => {
+    const route = routes[`ab${index}`];
+    return route ? [{ index, rule, route }] : [];
+  });
+}
+
 function stateLabel(state: ReflexionState): string {
   switch (state) {
     case "divergent": return "⚠ 越界";
@@ -662,6 +696,7 @@ export function DomainGovernanceView({
   onRecipe,
   onNode,
   onEdge,
+  onAbsentRule,
   onFileEdge,
   onSelectFile,
   onBusinessEmpty,
@@ -678,11 +713,16 @@ export function DomainGovernanceView({
     () => (view ? displayableDomains(view.domains) : []),
     [view],
   );
-  // 四态叠加 / 共享 Dock 是构图投影，统一由 LeftSidebar 改同一个 ViewRecipe。
+  // 四态叠加 / 共享 Dock / 只看违规是构图投影，统一由 LeftSidebar 改同一个 ViewRecipe。
   const showRules = recipe.domainShowRules;
   const showDock = recipe.domainShowDock;
+  const violationsOnly = recipe.domainViolationsOnly;
   const [fitRequest, setFitRequest] = useState(0);
   const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
+  // 「生成 arch 草案」弹窗状态：草案来自 core，只读预览/复制/下载，不写磁盘。
+  const [draft, setDraft] = useState<ArchDraft | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
   // 展开状态绑定到具体聚焦域；切换域时不把旧域的文件名带进新域布局。
   const [expandedState, setExpandedState] = useState<{ domainId: string; files: string[] }>({
     domainId: "",
@@ -700,6 +740,27 @@ export function DomainGovernanceView({
   }, [displayedDomains.length, onBusinessEmpty, view]);
 
   const focused = view ? focusedDomain(recipe, displayedDomains) : null;
+  /**
+   * 域间边与缺失规则的统一视图模型（§3.4）：
+   * - 只看违规只作用于全景 → 仅 divergent 域间边，缺失边与容器级缺失规则同步隐藏；
+   * - 可见缺失规则只在全景 + 四态叠加开启时进入画布，容器级规则只进顶栏浮层；
+   * - 聚焦域详情既不受只看违规过滤，也不输出任何缺失规则。
+   */
+  const overlay = useMemo(
+    () => (view
+      ? domainRuleOverlay({
+        view,
+        displayable: displayedDomains,
+        focused: focused !== null,
+        showRules,
+        violationsOnly,
+      })
+      : null),
+    [displayedDomains, focused, showRules, view, violationsOnly],
+  );
+  const overlayEdges = overlay?.edges ?? NO_OVERLAY_EDGES;
+  const visibleAbsentRules = overlay?.visibleAbsent ?? NO_ABSENT_RULES;
+  const containerAbsentSummary = overlay?.containerSummary ?? null;
   const expandedOverviewDomain = useMemo(
     () => (!focused && view && expandedOverviewDomainId
       ? displayedDomains.find((domain) => domain.id === expandedOverviewDomainId && domain.files.length > 0) ?? null
@@ -748,10 +809,10 @@ export function DomainGovernanceView({
     () => (view && showDock ? view.dock.filter((group) => group.files.length > 0) : []),
     [showDock, view],
   );
-  /** §1.6 域间依赖查环：只对可见业务域与域间边做 SCC，缺端点边不猜。 */
+  /** §1.6 域间依赖查环：只对可见业务域与实际绘制的域间边做 SCC，缺端点边不猜。 */
   const cycleAnalysis = useMemo(
-    () => (view ? analyzeDomainCycles(displayedDomains, view.edges) : null),
-    [displayedDomains, view],
+    () => (view ? analyzeDomainCycles(displayedDomains, overlayEdges) : null),
+    [displayedDomains, overlayEdges, view],
   );
   const domainLabels = useMemo(
     () => new Map((view?.domains ?? []).map((domain) => [domain.id, domain.label] as const)),
@@ -809,13 +870,20 @@ export function DomainGovernanceView({
       ? domainsOverviewGraph({
         domains: displayedDomains,
         dock,
-        edges: view.edges,
+        edges: overlayEdges,
+        absentEdges: visibleAbsentRules,
         ...(expandedOverviewSize ? { expandedDomain: expandedOverviewSize } : {}),
       })
       : null
-  ), [displayedDomains, dock, expandedOverviewSize, focused, view]);
+  ), [displayedDomains, dock, expandedOverviewSize, focused, overlayEdges, view, visibleAbsentRules]);
   const overviewLayout = useElkLayout(overviewGraph, overviewLayoutOptions);
   const layout = focused ? partitionLayout : overviewLayout;
+  /** 实际渲染的可见缺失虚线边：条数即「全局可见缺失边数」（§3.4.1）。 */
+  const absentOverlayEdges = useMemo(
+    () => (view && !focused ? renderedAbsentEdges(visibleAbsentRules, overviewLayout.edges) : []),
+    [focused, overviewLayout.edges, view, visibleAbsentRules],
+  );
+  const visibleAbsentCount = absentOverlayEdges.length;
 
   const dockPlacement = useMemo(() => (
     focused && showDock && dock.length > 0
@@ -1023,8 +1091,9 @@ export function DomainGovernanceView({
         continue;
       }
       // 四态叠加开启时才把违规/缺失计数画到卡片上：关掉时卡片不该有“红色数字”的暗示。
+      // `○ N` 只数与该域关联的可见缺失边（不混入容器级规则，也不要求各卡片之和等于全局边数）。
       const touched = showRules
-        ? view.edges.filter((edge) => edge.src === domain.id || edge.dst === domain.id)
+        ? overlayEdges.filter((edge) => edge.src === domain.id || edge.dst === domain.id)
         : [];
       const cycleIndex = cycleAnalysis?.nodeCycle[domain.id] ?? null;
       const cycle = cycleIndex === null ? null : cycleAnalysis?.cycles[cycleIndex - 1] ?? null;
@@ -1046,7 +1115,7 @@ export function DomainGovernanceView({
             expanded: expandedOverviewDomainId === domain.id,
           } : {}),
           divergent: touched.filter((edge) => edge.state === "divergent").length,
-          absent: touched.filter((edge) => edge.state === "absent").length,
+          absent: domainAbsentCount(domain.id, visibleAbsentRules),
           cycleIndex,
           cycleLabels: cycle ? cycle.nodes.map((id) => domainLabels.get(id) ?? id) : [],
         },
@@ -1065,7 +1134,7 @@ export function DomainGovernanceView({
       });
     }
     return result;
-  }, [cycleAnalysis, direction, displayedDomains, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view]);
+  }, [cycleAnalysis, direction, displayedDomains, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overlayEdges, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view, visibleAbsentRules]);
 
   const edges = useMemo<FlowEdge[]>(() => {
     if (!view) return [];
@@ -1126,7 +1195,7 @@ export function DomainGovernanceView({
       return [...fileEdges, ...symbolEdges];
     }
     const routes = overviewLayout.edges;
-    const domainEdges: FlowEdge[] = view.edges.flatMap((edge, index) => {
+    const domainEdges: FlowEdge[] = overlayEdges.flatMap((edge, index) => {
       const id = `de${index}`;
       const route = routes[id];
       if (!route) return [];
@@ -1162,6 +1231,25 @@ export function DomainGovernanceView({
           },
       }];
     });
+    // 规则允许但代码里没有的依赖：灰虚线（STATE_STYLE.absent 视觉），只画两端都可展示的可见缺失边。
+    const absentEdges: FlowEdge[] = absentOverlayEdges.map(({ index, rule, route }) => {
+      const tooltip = buildDomainEdgeTooltip(
+        { src: rule.from, dst: rule.to, state: "absent" as const, ref_count: 0, sample_callsites: [] },
+        {
+          srcLabel: domainLabels.get(rule.from) ?? rule.from,
+          dstLabel: domainLabels.get(rule.to) ?? rule.to,
+        },
+      );
+      return {
+        id: `ab${index}`,
+        type: "elk" as const,
+        source: domainNodeId(rule.from),
+        target: domainNodeId(rule.to),
+        label: stateLabel("absent"),
+        data: { route, labelClass: "domain-edge-absent", tooltip },
+        style: { stroke: STATE_STYLE.absent.stroke, strokeDasharray: STATE_STYLE.absent.dash },
+      };
+    });
     // L1 原地展开域的四角色容器内：画域内文件级连线（路由由内层 ELK 计算后平移到外层画布）。
     let overviewInnerEdges: FlowEdge[] = [];
     if (expandedOverviewDomain && expandedOverviewFrame) {
@@ -1196,8 +1284,8 @@ export function DomainGovernanceView({
         });
       }
     }
-    return [...domainEdges, ...overviewInnerEdges];
-  }, [cycleAnalysis, domainLabels, expandedOverviewDomain, expandedOverviewFrame, focused, focusedLinks, overviewInnerLayout.edges, overviewInnerLinks, overviewLayout.edges, overviewLayout.positions, partitionLayout.edges, showRules, symbolLinks, view]);
+    return [...domainEdges, ...absentEdges, ...overviewInnerEdges];
+  }, [absentOverlayEdges, cycleAnalysis, domainLabels, expandedOverviewDomain, expandedOverviewFrame, focused, focusedLinks, overlayEdges, overviewInnerLayout.edges, overviewInnerLinks, overviewLayout.edges, overviewLayout.positions, partitionLayout.edges, showRules, symbolLinks, view]);
 
   const interaction = useInteractiveGraph(nodes, edges);
   const fitIdentity = useMemo(
@@ -1256,6 +1344,12 @@ export function DomainGovernanceView({
           if (link) onFileEdge?.(link, focused);
           return;
         }
+        // L1 可见缺失边（灰虚线）：没有调用点证据，检视器只展示规则原文与清理提示。
+        if (edge.id.startsWith("ab")) {
+          const rule = visibleAbsentRules[Number(edge.id.slice(2))];
+          if (rule) onAbsentRule?.(rule);
+          return;
+        }
         // L1 原地展开域内的文件边：统一走同一套文件对证据树。
         if (edge.id.startsWith("odfl:")) {
           if (!expandedOverviewDomain) return;
@@ -1267,7 +1361,7 @@ export function DomainGovernanceView({
         }
         // L1：域间边 → contributing 逻辑域证据树；附带环号与显示用域标签。
         const index = Number(edge.id.replace(/^de/, ""));
-        const source = view.edges[index];
+        const source = overlayEdges[index];
         if (!source) return;
         const cycleIndex = cycleAnalysis?.edgeCycle[index] ?? null;
         const cycle = cycleIndex !== null ? cycleAnalysis?.cycles[cycleIndex - 1] ?? null : null;
@@ -1355,6 +1449,9 @@ export function DomainGovernanceView({
           tone: cycleAnalysis && cycleAnalysis.cycles.length > 0 ? "warn" as const : "default" as const,
           hint: "对业务域与域间依赖做强连通分量（SCC）：>1 个域互相可达或域自环即为循环",
         },
+        ...(showRules && !focused && !violationsOnly
+          ? [{ label: "可见缺失边", value: visibleAbsentCount, hint: "全景画布实际渲染的缺失规则虚线边（两端均在可展示业务域内）" }]
+          : []),
         ...(dropped > 0
           ? [{ label: "因端点缺席未绘制边", value: dropped, tone: "warn" as const, hint: "端点不在当前域集合里的边不绘制" }]
           : []),
@@ -1369,19 +1466,49 @@ export function DomainGovernanceView({
       {dropped > 0 && (
         <div className="metrics-note">有 {dropped} 条域间边因端点缺席未绘制；不猜测、不补边。</div>
       )}
+      {containerAbsentSummary && (
+        <div
+          className="metrics-note domain-container-absent"
+          title="端点指向被隐藏的纯分组容器：画布不画悬空边，也不计入可见缺失边与单域卡片计数"
+        >{containerAbsentSummary}</div>
+      )}
     </MetricsPopover>
   ) : undefined;
-  // §8：L2 不再有整域跳转入口；每个文件卡片右上角 +/− 原地展开。
-  const banner = view && (view.warnings.length > 0 || view.truncated) ? (
-    <div className="view-banner warning" role="status">
-      {view.truncated && (
-        <strong>
-          {focused
-            ? `投影已超过 max_edges 预算并截断：域内文件连线仅保留 ${view.file_edges?.length ?? 0} 条`
-            : "投影已按预算截断（含域内文件边与审计队列）"}
-        </strong>
+  const loadDraft = () => {
+    if (draftBusy) return;
+    setDraftBusy(true);
+    setDraftError(null);
+    void client.archDraft({ hide_tests: filters.hide_tests }).then((value) => {
+      setDraft(value);
+    }).catch((error: unknown) => {
+      setDraftError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      setDraftBusy(false);
+    });
+  };
+  const primaryAction = (
+    <>
+      {draftError && (
+        <span className="domain-draft-error" role="alert" title={draftError}>草案生成失败：{draftError}</span>
       )}
-      {view.warnings.slice(0, 3).map((warning) => <span key={warning}>{warning}</span>)}
+      <button
+        type="button"
+        className="view-action"
+        title="按 core 业务域归类生成一份可提交的 karta.arch.toml 草案（只读，不写磁盘）"
+        disabled={draftBusy}
+        onClick={loadDraft}
+      >{draftBusy ? "生成中…" : "生成 arch 草案"}</button>
+    </>
+  );
+  // 两种截断严格分开：view.truncated（领域投影 / 审计队列）与 view.reflexion?.truncated（规则详情列表）各自独立文案。
+  const bannerModel = view ? domainGovernanceBanner(view, focused !== null) : null;
+  const banner = bannerModel ? (
+    <div className="view-banner warning" role="status">
+      {bannerModel.projection && <strong>{bannerModel.projection}</strong>}
+      {bannerModel.reflexion && (
+        <span className="domain-banner-reflexion">{bannerModel.reflexion}</span>
+      )}
+      {bannerModel.warnings.map((warning) => <span key={warning}>{warning}</span>)}
     </div>
   ) : undefined;
 
@@ -1391,9 +1518,11 @@ export function DomainGovernanceView({
       ariaLabel="四角色业务域边界"
       contextPath={contextPath}
       {...(summaryPill ? { summaryPill } : {})}
+      primaryAction={primaryAction}
       {...(banner ? { banner } : {})}
     >
       <div className="contracts-canvas domain-governance-canvas">{stage}</div>
+      {draft && <ArchDraftDialog draft={draft} onClose={() => setDraft(null)} />}
     </ViewShell>
   );
 }

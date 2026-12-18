@@ -245,3 +245,37 @@ describe("Step 3：旧 DomainView 已彻底下线", () => {
     expect(encoded).not.toContain("domain_scope");
   });
 });
+
+describe("Step 4：旧「域聚类与反射」视图已彻底下线，三项实用能力并入业务域边界", () => {
+  it("业务领域与治理只有三形态：业务域边界 / Treemap / 物理-逻辑 Alluvial", () => {
+    expect(viewsOfCategory("domains")).toEqual(["domain_governance", "treemap", "alignment"]);
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 3, 1]);
+    expect(isViewKind("reflexion")).toBe(false);
+    expect(VIEW_CATEGORIES.flatMap((category) => [...category.views])).not.toContain("reflexion");
+  });
+
+  it("旧子形态深链不做重定向：回退默认物理架构，旧配方字段不再存在于 state/URL", () => {
+    const legacy = parseRecipe("v=reflexion&focus=order&domain_violations_only=1");
+    expect(legacy.view).toBe("architecture");
+    expect(legacy.focus).toBe("order");
+    expect(Object.keys(legacy).filter((key) => /^(cluster|reflexion)/.test(key))).toEqual([]);
+    const encoded = serializeRecipe(legacy);
+    expect(encoded).toContain("v=architecture");
+    expect(encoded).not.toMatch(/reflex|cluster/);
+  });
+
+  it("只在业务域边界投影区持久化「只看违规」：domain_violations_only 默认 false 且往返保真", () => {
+    const defaults = parseRecipe("#v=domain_governance");
+    expect(defaults.domainViolationsOnly).toBe(false);
+    expect(defaults.domainShowRules).toBe(true);
+    expect(defaults.domainShowDock).toBe(true);
+    const encoded = serializeRecipe({ ...defaults, domainViolationsOnly: true });
+    const params = new URLSearchParams(encoded);
+    expect(params.get("domain_violations_only")).toBe("1");
+    expect(params.get("domain_show_rules")).toBe("1");
+    expect(params.get("domain_show_dock")).toBe("1");
+    expect(parseRecipe(`#${encoded}`).domainViolationsOnly).toBe(true);
+    // 关闭状态也显式写 0，保证往返不改写语义。
+    expect(new URLSearchParams(serializeRecipe(defaults)).get("domain_violations_only")).toBe("0");
+  });
+});

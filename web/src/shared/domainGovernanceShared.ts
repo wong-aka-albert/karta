@@ -14,6 +14,7 @@
  */
 
 import type {
+  AbsentRule,
   AlignmentRibbon,
   DomainAlignmentNode,
   DomainAuditItem,
@@ -22,12 +23,14 @@ import type {
   DomainDockId,
   DomainFile,
   DomainGovernanceDomain,
+  DomainGovernanceEdge,
   DomainGovernanceMetrics,
+  DomainGovernanceView as DomainGovernanceProjection,
   DomainProvenanceTier,
   DomainSignalKind,
 } from "../api/types";
 import type { DomainAssignment } from "../api/archSpec";
-import type { InspectorDetailItem, InspectorDetailSection, InspectorNode } from "./ui";
+import type { InspectorDetailItem, InspectorDetailSection, InspectorNode, InspectorValue } from "./ui";
 import { formatExactCount } from "./ui";
 import type { ViewRecipe } from "../state/recipe";
 
@@ -632,6 +635,165 @@ export function focusedDomain(recipe: Pick<ViewRecipe, "focus">, domains: readon
   if (!recipe.focus) return null;
   const id = recipe.focus.startsWith("domain:") ? recipe.focus.slice("domain:".length) : recipe.focus;
   return domains.find((domain) => domain.id === id) ?? null;
+}
+
+/** 缺失规则（`AbsentRule`）按端点是否可展示拆出的两类。 */
+export interface AbsentRuleSplit {
+  /** 两端都在可展示业务域内：画布画灰虚线边，并与单域卡片 `○ N` 同口径计数。 */
+  visible: AbsentRule[];
+  /** 任一端落在被隐藏的纯分组容器（或不在可展示域集合）里：不画悬空线，只在顶栏浮层单列。 */
+  container: AbsentRule[];
+}
+
+/**
+ * 缺失规则分流（§3.4.1）。
+ *
+ * 只按端点是否在 `displayableDomains()` 里判定，不猜模块归属、不把容器级规则画成悬空边。
+ */
+export function splitAbsentRules(
+  rules: readonly AbsentRule[] | null | undefined,
+  domains: readonly Pick<DomainGovernanceDomain, "id">[],
+): AbsentRuleSplit {
+  const visibleIds = new Set(domains.map((domain) => domain.id));
+  const visible: AbsentRule[] = [];
+  const container: AbsentRule[] = [];
+  for (const rule of rules ?? []) {
+    if (visibleIds.has(rule.from) && visibleIds.has(rule.to)) visible.push(rule);
+    else container.push(rule);
+  }
+  return { visible, container };
+}
+
+/** 缺失规则原文的方向行：`from → to`（模块/域 ID，不翻译成别名）。 */
+export function absentRuleLine(rule: Pick<AbsentRule, "from" | "to">): string {
+  return `${rule.from} → ${rule.to}`;
+}
+
+/** 缺失规则声明的 relations 原文；规则未限定关系时明确写「未声明」。 */
+export function absentRuleRelations(rule: Pick<AbsentRule, "relations">): string {
+  return rule.relations.length > 0 ? rule.relations.join(" / ") : "未声明";
+}
+
+/** 顶栏浮层里容器级缺失规则的一行汇总；没有容器级规则时为 null。 */
+export function containerAbsentSummary(rules: readonly AbsentRule[]): string | null {
+  if (rules.length === 0) return null;
+  return `容器级缺失规则（${rules.length} 条）：${rules.map(absentRuleLine).join("、")}`;
+}
+
+/**
+ * 单域卡片 `○ N`：与该域关联的可见缺失边条数。
+ *
+ * 单条 `A → B` 关联两端，因此各卡片之和不必等于全局可见缺失边数。
+ */
+export function domainAbsentCount(domainId: string, visibleAbsent: readonly AbsentRule[]): number {
+  return visibleAbsent.filter((rule) => rule.from === domainId || rule.to === domainId).length;
+}
+
+/** 缺失规则 → 右侧检视器值：只展示规则原文与清理提示，不伪造文件/行证据。 */
+export function inspectorFromAbsentRule(rule: AbsentRule): InspectorValue {
+  return { type: "rule", title: `缺失规则 · ${absentRuleLine(rule)}`, rule };
+}
+
+/** 缺失规则在检视器里的清理提示（规则原文之外唯一需要用户动作的一句话）。 */
+export const ABSENT_RULE_HINT =
+  "规则允许但代码里还没有这条依赖：若属规划中的依赖可保留；若规则已过时，可从 karta.arch.toml 的 allowed_dependencies 移除该条。";
+
+/** `view.reflexion.truncated` 的独立文案：与领域投影自身截断严格分开。 */
+export const REFLEXION_TRUNCATED_NOTICE =
+  "架构规则详情列表已按预算截断（画布域间边规则状态仍基于全量求值）";
+
+/** 全景下 `view.truncated`（领域投影 / 审计队列截断）的既有提示。 */
+export const PROJECTION_TRUNCATED_OVERVIEW_NOTICE = "投影已按预算截断（含域内文件边与审计队列）";
+
+/** 聚焦域下 `view.truncated` 的既有提示（附真实保留的域内文件边数）。 */
+export function projectionTruncatedFocusedNotice(fileEdgeCount: number): string {
+  return `投影已超过 max_edges 预算并截断：域内文件连线仅保留 ${fileEdgeCount} 条`;
+}
+
+export interface DomainGovernanceBanner {
+  /** 来自 `view.truncated`：领域投影 / 审计队列截断提示；未截断为 null。 */
+  projection: string | null;
+  /** 来自 `view.reflexion?.truncated`：规则详情列表预算截断提示；未截断为 null。 */
+  reflexion: string | null;
+  warnings: string[];
+}
+
+/**
+ * 顶部横幅的纯模型：两种截断各自独立渲染，绝不共用同一条文案（§3.4.4）。
+ *
+ * 触发条件严格为 `warnings 非空 || view.truncated || view.reflexion?.truncated`；
+ * 全为空时返回 null，横幅槽不占高度。
+ */
+export function domainGovernanceBanner(
+  view: Pick<DomainGovernanceProjection, "warnings" | "truncated" | "reflexion" | "file_edges">,
+  focused: boolean,
+): DomainGovernanceBanner | null {
+  const reflexionTruncated = view.reflexion?.truncated === true;
+  if (view.warnings.length === 0 && !view.truncated && !reflexionTruncated) return null;
+  return {
+    projection: view.truncated
+      ? focused
+        ? projectionTruncatedFocusedNotice(view.file_edges?.length ?? 0)
+        : PROJECTION_TRUNCATED_OVERVIEW_NOTICE
+      : null,
+    reflexion: reflexionTruncated ? REFLEXION_TRUNCATED_NOTICE : null,
+    warnings: view.warnings.slice(0, 3),
+  };
+}
+
+export interface DomainRuleOverlayInput {
+  view: Pick<DomainGovernanceProjection, "edges" | "reflexion">;
+  /** 当前可展示的业务域（已剔除纯分组容器）。 */
+  displayable: readonly Pick<DomainGovernanceDomain, "id">[];
+  /** 是否处于聚焦域二级视图（缺失规则只在全景画布/浮层展示）。 */
+  focused: boolean;
+  /** 四态叠加开关：关闭时不画缺失虚线边，也不在浮层列容器级规则。 */
+  showRules: boolean;
+  /** 只看违规开关：只作用于全景；聚焦域详情不因它过滤边或缺失规则。 */
+  violationsOnly: boolean;
+}
+
+export interface DomainRuleOverlay {
+  /** 画布实际消费的域间边：全景 + 只看违规时仅保留 `state === "divergent"`，聚焦域不受影响。 */
+  edges: readonly DomainGovernanceEdge[];
+  /** 可在全景画布绘制的可见缺失规则（两端都在可展示域内）；只看违规/聚焦/关闭叠加时为空。 */
+  visibleAbsent: readonly AbsentRule[];
+  /** 顶栏浮层单列的容器级缺失规则；聚焦/只看违规/关闭叠加时为空。 */
+  containerAbsent: readonly AbsentRule[];
+  /** 容器级规则的一行汇总；没有时为 null。 */
+  containerSummary: string | null;
+}
+
+/**
+ * 业务域边与缺失规则的统一视图模型（§3.4）。
+ *
+ * - 缺失规则拆分/展示只在全景（`!focused && showRules`）：聚焦域既不输出可见缺失边，
+ *   也不输出容器级缺失规则；
+ * - `violationsOnly` 只作用于全景：开启时仅保留 divergent 域间边，隐藏正常边、缺失虚线边
+ *   与容器级缺失规则；聚焦域详情的域间边与查环口径不受该开关影响；
+ * - 容器级缺失规则只进顶栏浮层，不计入画布边数或单域卡片 `○ N`。
+ */
+export function domainRuleOverlay(input: DomainRuleOverlayInput): DomainRuleOverlay {
+  const { view, displayable, focused, showRules, violationsOnly } = input;
+  // 聚焦域是二级详情（文件分区），只看违规是全景投影开关：两者不交叉。
+  if (focused) {
+    return { edges: view.edges, visibleAbsent: [], containerAbsent: [], containerSummary: null };
+  }
+  const edges = violationsOnly
+    ? view.edges.filter((edge) => edge.state === "divergent")
+    : view.edges;
+  if (!showRules) {
+    return { edges, visibleAbsent: [], containerAbsent: [], containerSummary: null };
+  }
+  const split = splitAbsentRules(view.reflexion?.absent_rules, displayable);
+  const visibleAbsent = violationsOnly ? [] : split.visible;
+  const containerAbsent = violationsOnly ? [] : split.container;
+  return {
+    edges,
+    visibleAbsent,
+    containerAbsent,
+    containerSummary: containerAbsentSummary(containerAbsent),
+  };
 }
 
 /** 指标栏文案：只在有真实数值时给出，缺省由调用方显示“—”。 */

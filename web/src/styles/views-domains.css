@@ -411,6 +411,13 @@
 .domain-absent { color: var(--sem-external); }
 .domain-cycle { color: var(--mfas-break); font-weight: 600; white-space: nowrap; }
 
+/* 「生成 arch 草案」失败时就地提示（不占用画布横幅：横幅只表达投影/规则截断与警告）。 */
+.domain-draft-error {
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--sem-risk); font-size: 11px;
+}
+.domain-banner-reflexion { color: var(--sem-external); }
+
 /* 共享度量在业务域卡片上的紧凑换行口径。 */
 .node-metric-chips.domain-card-metrics { flex-wrap: wrap; gap: 2px 8px; margin-top: 0; color: var(--text-secondary); font-size: 10px; }
 .node-metric-chips.domain-type-metrics { align-items: center; flex-wrap: nowrap; gap: 8px; white-space: nowrap; overflow: hidden; }

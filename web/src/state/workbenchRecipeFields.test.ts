@@ -7,6 +7,7 @@ describe("工作台布局新增的 recipe 投影字段", () => {
     const recipe = defaultRecipe();
     expect(recipe.domainShowRules).toBe(true);
     expect(recipe.domainShowDock).toBe(true);
+    expect(recipe.domainViolationsOnly).toBe(false);
     expect(recipe.alignmentWeight).toBe("file_count");
     expect(recipe.alignmentOnlyMisplaced).toBe(false);
     expect(recipe.alignmentSelected).toBeNull();
@@ -22,6 +23,7 @@ describe("工作台布局新增的 recipe 投影字段", () => {
       view: "alignment",
       domainShowRules: false,
       domainShowDock: false,
+      domainViolationsOnly: true,
       alignmentWeight: "loc",
       alignmentOnlyMisplaced: true,
       alignmentSelected: "  ribbon:orders  ",
@@ -33,6 +35,7 @@ describe("工作台布局新增的 recipe 投影字段", () => {
     const encoded = serializeRecipe(recipe);
     expect(encoded).toContain("domain_show_rules=0");
     expect(encoded).toContain("domain_show_dock=0");
+    expect(encoded).toContain("domain_violations_only=1");
     expect(encoded).toContain("alignment_weight=loc");
     expect(encoded).toContain("alignment_only_misplaced=1");
     expect(encoded).toContain("treemap_area=symbol_count");
@@ -42,6 +45,7 @@ describe("工作台布局新增的 recipe 投影字段", () => {
     const parsed = parseRecipe(encoded);
     expect(parsed.domainShowRules).toBe(false);
     expect(parsed.domainShowDock).toBe(false);
+    expect(parsed.domainViolationsOnly).toBe(true);
     expect(parsed.alignmentWeight).toBe("loc");
     expect(parsed.alignmentOnlyMisplaced).toBe(true);
     expect(parsed.alignmentSelected).toBe("ribbon:orders");
@@ -52,9 +56,33 @@ describe("工作台布局新增的 recipe 投影字段", () => {
 
     const legacy = parseRecipe("#v=architecture");
     expect(legacy.domainShowRules).toBe(true);
+    expect(legacy.domainShowDock).toBe(true);
+    expect(legacy.domainViolationsOnly).toBe(false);
     expect(legacy.alignmentWeight).toBe("file_count");
     expect(legacy.treemapArea).toBe("loc");
     expect(legacy.pathCallsOnly).toBe(true);
+    // 旧链接显式带 domain_violations_only=0 / 非法值都收敛为默认 false。
+    expect(parseRecipe("#v=domain_governance&domain_violations_only=0").domainViolationsOnly).toBe(false);
+    expect(parseRecipe("#v=domain_governance&domain_violations_only=yes").domainViolationsOnly).toBe(false);
+    expect(parseRecipe("#v=domain_governance&domain_violations_only=1").domainViolationsOnly).toBe(true);
+  });
+
+  it("旧聚类/反射配方字段与 URL 参数彻底移除：不读、不写、不归一化", () => {
+    const recipe = defaultRecipe();
+    const legacyKeys = Object.keys(recipe).filter((key) => /^(cluster|reflexion)/.test(key));
+    expect(legacyKeys).toEqual([]);
+    // `domainViolationsOnly` 是新字段：默认 false，且只在 domain_governance 投影区使用。
+    expect(recipe.domainViolationsOnly).toBe(false);
+    const encoded = serializeRecipe({ ...recipe, view: "domain_governance", domainViolationsOnly: true });
+    expect(encoded).not.toMatch(/reflex|cluster/);
+    // 夹带旧参数与新参数的深链只认新参数，旧参数既不进配方也不再写回 URL。
+    const legacy = parseRecipe("#v=domain_governance&domain_violations_only=1&domain_show_rules=0&limit=40");
+    expect(legacy.view).toBe("domain_governance");
+    expect(legacy.domainViolationsOnly).toBe(true);
+    expect(legacy.domainShowRules).toBe(false);
+    expect(legacy.domainShowDock).toBe(true);
+    expect(Object.keys(legacy).filter((key) => /^(cluster|reflexion)/.test(key))).toEqual([]);
+    expect(serializeRecipe(legacy)).not.toMatch(/reflex|cluster/);
   });
 
   it("normalizeRecipe 校验枚举与修剪选中流带", () => {

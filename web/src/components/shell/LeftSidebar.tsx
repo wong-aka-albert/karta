@@ -64,7 +64,6 @@ import {
   toggleEventValue,
 } from "../../shared/eventsShared";
 import { DATA_DEFAULTS, hasDataFilters } from "../../shared/dataModelShared";
-import { hasReflexionFilters } from "../../shared/reflexionShared";
 import {
   DSM_LIMITS,
   dsmLimitLabel,
@@ -424,14 +423,6 @@ export function LeftSidebar(props: Props) {
     });
   };
   const resetDataModel = () => props.onRecipe({ ...recipe, ...DATA_DEFAULTS });
-  const resetReflexion = () => props.onRecipe({
-    ...recipe,
-    reflexionScope: null,
-    reflexionViolationsOnly: false,
-    clusterResolution: 1,
-    clusterHideIsolated: true,
-    clusterMinSize: 2,
-  });
 
   /* ── 1. 大纲 / 当前筛选 ─────────────────────────────────────────── */
   let task: ReactNode = null;
@@ -597,80 +588,6 @@ export function LeftSidebar(props: Props) {
         );
         break;
       }
-      case "reflexion":
-        task = (
-          <div className="filter-body">
-            <div className="section-title">{recipe.reflexionMode === "cluster" ? "聚类参数" : "反射范围"}</div>
-            {recipe.reflexionMode === "cluster" ? (
-              <>
-                <div className="filter-form">
-                  <RangeFilter
-                    label="分辨率 γ"
-                    value={recipe.clusterResolution}
-                    min={0.4}
-                    max={2.5}
-                    step={0.1}
-                    display={recipe.clusterResolution.toFixed(2)}
-                    onChange={(clusterResolution) => props.onRecipe({ ...recipe, clusterResolution })}
-                  />
-                  <NumberFilter
-                    label="最小域文件数"
-                    value={recipe.clusterMinSize}
-                    min={1}
-                    max={1000}
-                    onCommit={(clusterMinSize) => props.onRecipe({ ...recipe, clusterMinSize })}
-                  />
-                </div>
-                <label className="toggle-row">
-                  <input
-                    type="checkbox"
-                    checked={recipe.clusterHideIsolated}
-                    onChange={(event) => props.onRecipe({
-                      ...recipe,
-                      clusterHideIsolated: event.target.checked,
-                    })}
-                  />隐藏零连边文件
-                </label>
-                <p className="sidebar-hint">
-                  γ 越大越倾向细粒度子域；模块度与内聚度由核心确定性计算，
-                  「生成 arch 草案」在画布头右侧。
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="filter-form">
-                  <TextFilter
-                    label="作用域"
-                    value={recipe.reflexionScope}
-                    placeholder="模块 ID 或路径前缀"
-                    clearable
-                    onCommit={(scope) => props.onRecipe({ ...recipe, reflexionScope: scope })}
-                  />
-                </div>
-                <label className="toggle-row">
-                  <input
-                    type="checkbox"
-                    checked={recipe.reflexionViolationsOnly}
-                    onChange={(event) => props.onRecipe({
-                      ...recipe,
-                      reflexionViolationsOnly: event.target.checked,
-                    })}
-                  />只显示违规边
-                </label>
-                <p className="sidebar-hint">
-                  规则来自工作区根的 karta.arch.toml；缺失时画布给出 `karta arch init` 提示。
-                </p>
-              </>
-            )}
-            <button
-              type="button"
-              className="summary-pill sidebar-reset"
-              disabled={!hasReflexionFilters(recipe)}
-              onClick={resetReflexion}
-            >重置筛选</button>
-          </div>
-        );
-        break;
       case "events":
         task = (
           <div className="filter-body">
@@ -907,6 +824,13 @@ export function LeftSidebar(props: Props) {
               onChange={(event) => props.onRecipe({ ...recipe, domainShowRules: event.target.checked })}
             />四态叠加
           </label>
+          <label className="toggle-row" title="只保留违规越界的域间边，隐藏正常边与缺失规则">
+            <input
+              type="checkbox"
+              checked={recipe.domainViolationsOnly}
+              onChange={(event) => props.onRecipe({ ...recipe, domainViolationsOnly: event.target.checked })}
+            />只看违规
+          </label>
           <label className="toggle-row" title="在业务域下方显示 SharedKernel / SharedContract / Infra 停靠区">
             <input
               type="checkbox"
@@ -990,24 +914,6 @@ export function LeftSidebar(props: Props) {
               alignmentWeight: value === "loc" ? "loc" : "file_count",
             })}
           />
-        </div>
-      );
-      break;
-    case "reflexion":
-      projection = (
-        <div className="segmented-control" role="group" aria-label="视图模式">
-          <button
-            type="button"
-            className={recipe.reflexionMode === "cluster" ? "active" : ""}
-            aria-pressed={recipe.reflexionMode === "cluster"}
-            onClick={() => props.onRecipe({ ...recipe, reflexionMode: "cluster" })}
-          >业务域聚类</button>
-          <button
-            type="button"
-            className={recipe.reflexionMode === "reflect" ? "active" : ""}
-            aria-pressed={recipe.reflexionMode === "reflect"}
-            onClick={() => props.onRecipe({ ...recipe, reflexionMode: "reflect" })}
-          >逻辑反射</button>
         </div>
       );
       break;

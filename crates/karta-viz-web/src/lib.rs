@@ -3,10 +3,9 @@
 //! [`VizEngine`] 接收图与可选清单 JSON，不读磁盘、不启动窗口、不依赖 Bevy；
 //! 所有返回字符串都是 JSON，由 TypeScript `JSON.parse` 解码。
 //!
-//! 视图面与 Bridge 对齐:聚类、事件流、导出(`export_diagram`)与四态逻辑反射(`reflexion`)
-//! 都是纯内存计算,离线可用。反射的规则文件由宿主解析成 `ArchSpec` JSON 传进来(或前端粘贴
-//! `karta.arch.toml` 文本用 TypeScript 子集解析器解析):WASM 依赖树里没有 `toml`,
-//! 这里的 `export_diagram` 的 `reflexion` 视图因此仍返回明确错误(它没有 spec 入参)。
+//! 视图面与 Bridge 对齐:领域治理、事件流、导出(`export_diagram`)与 arch 草案
+//! (`arch_draft`) 都是纯内存计算,离线可用。规则文件由宿主解析成 `ArchSpec` JSON 传进来;
+//! WASM 依赖树里没有 `toml`,这里只生成 TOML 文本草案,不解析 TOML。
 //!
 //! 业务流(`flow`)与 Bridge 共用 `karta_view::BusinessFlowView`:宿主可把 CLI 预构的
 //! `flow-snapshots.json` 原文交给 [`VizEngine::load_flow_snapshot`],命中入口返回
@@ -26,14 +25,14 @@ use karta_analysis::{
 use karta_index::{GraphFile, IndexManifest, IndexStatus};
 use karta_model::{Graph, NodeKind, Relation};
 use karta_view::{
-    ArchDomain, ArchDomainKind, ArchSpec, BusinessFlowView, ClusterOptions, ContractOptions,
+    ArchDomain, ArchDomainKind, ArchInitOptions, ArchSpec, BusinessFlowView, ContractOptions,
     ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions, DomainOptions,
     EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
-    HierarchyTreeMode, IncrementalDomainCache, ReflexionOptions, TreemapOptions, architecture_view,
-    audit_overlay, business_flow_view, butterfly_view, cluster_view, contracts_view,
-    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
+    HierarchyTreeMode, IncrementalDomainCache, TreemapOptions, arch_init_draft, architecture_view,
+    audit_overlay, business_flow_view, butterfly_view, contracts_view, contributing_view,
+    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
     domain_model_view_with_spec, dsm_view, events_view, export_view, human_patch, impact_overlay,
-    reflexion_view, treemap_view_with_spec,
+    treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -281,12 +280,6 @@ impl VizEngine {
         to_json(dsm_view(&self.graph, &parse_or_default(options_json)?))
     }
 
-    /// 业务域聚类:确定性加权 Leiden,纯内存、无随机源。
-    pub fn cluster(&self, options_json: &str) -> Result<String, JsValue> {
-        let options: ClusterOptions = parse_or_default(options_json)?;
-        to_json(cluster_view(&self.graph, &options))
-    }
-
     /// 异步事件流:发布方 → 通道 → 消费方三段投影。
     pub fn events(&self, options_json: &str) -> Result<String, JsValue> {
         let options: EventsOptions = parse_or_default(options_json)?;
@@ -319,6 +312,18 @@ impl VizEngine {
             IncrementalDomainCache::new(&self.graph, spec.as_ref(), &options)
         });
         to_json(cache.sync(&self.graph, spec.as_ref(), &options))
+    }
+
+    /// 纯内存生成 `karta.arch.toml` 草案：与 Bridge 返回同形状的
+    /// `{ content, modules, format: "toml" }`，缺省值来自 `ArchInitOptions::default()`。
+    pub fn arch_draft(&self, options_json: &str) -> Result<String, JsValue> {
+        let options: ArchInitOptions = parse_or_default(options_json)?;
+        let draft = arch_init_draft(&self.graph, &options);
+        to_json(serde_json::json!({
+            "content": draft,
+            "modules": draft.lines().filter(|line| line.starts_with("[domains.")).count(),
+            "format": "toml",
+        }))
     }
 
     /// 物理—逻辑 Alluvial 投影；`options_json.scope` 可选，用于按目录作用域下钻。
@@ -372,22 +377,12 @@ impl VizEngine {
         to_json(cache.reassign(&self.graph, &spec, &options))
     }
 
-    /// 四态逻辑反射:第一个参数是宿主解析好的 `ArchSpec` JSON(TOML 解析留在宿主层)。
-    ///
-    /// 与宿主侧同一口径:先 `normalize()`(关系 token 小写、去空白)再 `validate()`;
-    /// 校验失败返回明确错误,绝不让大小写不匹配静默失效或带病计算。
-    pub fn reflexion(&self, spec_json: &str, options_json: &str) -> Result<String, JsValue> {
-        let spec = parse_arch_spec(spec_json).map_err(js_error)?;
-        let options: ReflexionOptions = parse_or_default(options_json)?;
-        to_json(reflexion_view(&self.graph, &spec, &options))
-    }
-
     /// 导出:Mermaid / D2 / LikeC4。
     ///
     /// 入参是 `{ view, format, focus?, to?, scope?, mode?, reduce?, expand?, topic_prefix?,
     /// depth?, hops_in?, hops_out?, max_nodes?, max_edges?, title? }`。`reflexion` 视图需要
-    /// 宿主解析好的 `ArchSpec`,这个入口没有 spec 参数,所以返回明确错误;离线反射请调
-    /// [`VizEngine::reflexion`](Self::reflexion)。
+    /// 宿主解析好的 `ArchSpec`,这个入口没有 spec 参数,所以返回明确错误;离线规则视图随
+    /// [`VizEngine::domains`](Self::domains) 的投影读取。
     pub fn export_diagram(&self, request_json: &str) -> Result<String, JsValue> {
         let (view, request, options) = parse_export_args(request_json).map_err(js_error)?;
         let document = export_view(
@@ -1698,7 +1693,7 @@ mod tests {
     }
 
     #[test]
-    fn reflexion_takes_host_parsed_spec_and_reports_four_states() {
+    fn domains_take_host_parsed_spec_and_report_rule_states() {
         use karta_model::{Confidence, Edge, Node};
 
         let mut graph = Graph::new();
@@ -1737,10 +1732,13 @@ mod tests {
             {"id":"b","label":"B","include_globs":["b/**"],"exclude_globs":[]}
         ],"forbid":[]}"#;
         let view: serde_json::Value =
-            serde_json::from_str(&engine.reflexion(spec, "").unwrap()).unwrap();
-        assert_eq!(view["summary"]["divergent_count"], 1);
-        assert_eq!(view["edges"][0]["state"], "divergent");
-        assert_eq!(view["modules"].as_array().map(Vec::len), Some(2));
+            serde_json::from_str(&engine.domains(spec, "").unwrap()).unwrap();
+        assert_eq!(view["reflexion"]["summary"]["divergent_count"], 1);
+        assert_eq!(view["reflexion"]["edges"][0]["state"], "divergent");
+        assert_eq!(
+            view["reflexion"]["modules"].as_array().map(Vec::len),
+            Some(2)
+        );
 
         // 大写关系名先归一化再判定(宿主与前端粘贴的 TOML 都可能带大小写)。
         let allowed = r#"{"version":2,"mode":"allowlist","domains":[
@@ -1750,8 +1748,8 @@ mod tests {
         let parsed = parse_arch_spec(allowed).unwrap();
         assert_eq!(parsed.allow[0].relations, vec!["calls".to_string()]);
         let view: serde_json::Value =
-            serde_json::from_str(&engine.reflexion(allowed, "").unwrap()).unwrap();
-        assert_eq!(view["summary"]["divergent_count"], 0);
+            serde_json::from_str(&engine.domains(allowed, "").unwrap()).unwrap();
+        assert_eq!(view["reflexion"]["summary"]["divergent_count"], 0);
 
         // 结构错误的配置在入口就被拒(未声明模块的规则),不会带病算出一张图。
         let broken = allowed.replace("\"target\":\"b\"", "\"target\":\"missing\"");
@@ -1760,6 +1758,63 @@ mod tests {
 
         // 非法 spec JSON 也是错误,不静默当成空规则。
         assert!(parse_arch_spec("{").is_err());
+    }
+
+    #[test]
+    fn arch_draft_uses_shared_defaults_and_returns_bridge_shape() {
+        use karta_model::{Node, NodeKind};
+
+        let mut graph = Graph::new();
+        for (path, id, name) in [
+            ("a/src/lib.rs", "a/src/lib.rs::run", "run"),
+            ("a/tests/it.rs", "a/tests/it.rs::checks", "checks"),
+        ] {
+            graph.add_node(Node::file_with_meta(path, 12, Some("rust")));
+            graph.add_node(Node {
+                id: id.into(),
+                label: name.into(),
+                kind: NodeKind::Function,
+                file: path.into(),
+                line: 1,
+                end_line: 2,
+                signature: None,
+                language: Some("rust".into()),
+            });
+        }
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+
+        let defaults = ArchInitOptions::default();
+        assert!(defaults.hide_tests, "三端草案默认隐藏测试");
+        let draft = arch_init_draft(&graph, &defaults);
+        let empty: serde_json::Value =
+            serde_json::from_str(&engine.arch_draft("").unwrap()).unwrap();
+        assert_eq!(empty["content"], draft);
+        assert_eq!(empty["format"], "toml");
+        assert!(
+            empty["modules"]
+                .as_u64()
+                .is_some_and(|modules| modules >= 1)
+        );
+        assert!(
+            serde_json::from_str::<ArchInitOptions>(r#"{"max_modules":7}"#)
+                .unwrap()
+                .hide_tests,
+            "局部 JSON 缺省字段仍取 ArchInitOptions::default()"
+        );
+        let explicit_defaults: serde_json::Value =
+            serde_json::from_str(&engine.arch_draft(r#"{"hide_tests":true}"#).unwrap()).unwrap();
+        assert_eq!(explicit_defaults["content"], draft);
+
+        let with_tests = arch_init_draft(
+            &graph,
+            &ArchInitOptions {
+                hide_tests: false,
+                ..ArchInitOptions::default()
+            },
+        );
+        assert_ne!(with_tests, draft, "hide_tests=false 必须真的纳入测试文件");
+        assert!(!draft.contains("a/tests/it.rs"));
     }
 
     #[test]

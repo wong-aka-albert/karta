@@ -8,7 +8,7 @@
 //! - [`query_contracts`] —接口契约与两端联通/漂移;
 //! - [`query_tables`] —数据表读写所有权与外键;
 //! - [`query_domain_files`] —共享领域事实源的文件清单与角色摘要;
-//! - [`query_architecture_check`] —架构聚类与规则反射违规;
+//! - [`query_architecture_check`] —规则反射违规与拟议依赖预检;
 //! - [`query_events`] —事件主题发布/订阅健康度;
 //! - [`export_diagram`] —Mermaid/D2/LikeC4 导出。
 //!
@@ -31,16 +31,16 @@ use karta_index::GraphFile;
 use karta_model::Relation;
 use karta_model::filter::FilterOptions;
 use karta_view::{
-    ArchOptions, BusinessFlowView, ClusterOptions, ContractHealth, ContractOptions,
-    ContractPartyNode, ContractProtocol, ContractSide, ContributingOptions, DataModelEdge,
-    DataModelOptions, DataModelView, DataPartyNode, DataTableNode, DataViewMode,
-    DomainEngineOptions, DomainOptions, EventBroker, EventChannelHealth, EventSide, EventsOptions,
-    ExportFormat, ExportRequest, ExportView, ExportViewOptions, HierarchyTreeMode,
-    ProposedCheckRequest, ProposedVerdict, ReflexionOptions, ReflexionState,
-    architecture_view_with_spec, business_flow_view, check_proposed_dependency, cluster_view,
-    compute_domains_with_spec, contracts_view, contributing_view_with_spec, data_model_view,
-    decision_tree_text, domain_model_view, events_view, export_view, find_arch_spec,
-    is_business_entry_kind, load_arch_spec, reflexion_view,
+    ArchOptions, BusinessFlowView, ContractHealth, ContractOptions, ContractPartyNode,
+    ContractProtocol, ContractSide, ContributingOptions, DataModelEdge, DataModelOptions,
+    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, DomainOptions,
+    EventBroker, EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest,
+    ExportView, ExportViewOptions, HierarchyTreeMode, ProposedCheckRequest, ProposedVerdict,
+    ReflexionOptions, ReflexionState, architecture_view_with_spec, business_flow_view,
+    check_proposed_dependency, compute_domains_with_spec, contracts_view,
+    contributing_view_with_spec, data_model_view, decision_tree_text, domain_model_view,
+    events_view, export_view, find_arch_spec, is_business_entry_kind, load_arch_spec,
+    reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -1176,17 +1176,17 @@ pub(super) fn query_domain_files(
     Ok(json_enveloped(qctx, result))
 }
 
-/// `query_architecture_check`:业务域聚类 / 逻辑反射四态校验。
+/// `query_architecture_check`:逻辑反射四态校验 / 拟议依赖预检。
 ///
-/// 事实全部来自核心投影([`cluster_view`]/[`reflexion_view`]);工具只做紧凑化
-/// (去重、限量、位置平铺),规则文件从服务根目录读取(`karta.arch.toml`)。
+/// 规则反射只调一次轻量 [`reflexion_view`];工具做紧凑化与位置平铺,
+/// 规则文件从服务根目录读取(`karta.arch.toml`)。
 pub(super) fn query_architecture_check(
     qctx: &QueryContext<'_>,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    let mode = strict_text_argument(args, "mode")?.unwrap_or_else(|| "cluster".to_string());
-    if !matches!(mode.as_str(), "cluster" | "reflexion" | "proposed") {
-        return Err(ToolError::invalid("mode 仅支持 cluster/reflexion/proposed"));
+    let mode = strict_text_argument(args, "mode")?.unwrap_or_else(|| "reflexion".to_string());
+    if !matches!(mode.as_str(), "reflexion" | "proposed") {
+        return Err(ToolError::invalid("mode 仅支持 reflexion/proposed"));
     }
     let hide_tests = args
         .get("hide_tests")
@@ -1198,90 +1198,6 @@ pub(super) fn query_architecture_check(
         ..FilterOptions::default()
     };
     let graph = graph(qctx)?;
-
-    if mode == "cluster" {
-        let resolution = match args.get("resolution") {
-            None | Some(Value::Null) => 1.0,
-            Some(value) => value
-                .as_f64()
-                .ok_or_else(|| ToolError::invalid("resolution 必须是数字"))?,
-        };
-        let view = cluster_view(
-            &graph,
-            &ClusterOptions {
-                filters,
-                resolution,
-                hide_isolated: args
-                    .get("hide_isolated")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                min_cluster_size: optional_usize(args, "min_cluster_size", 2).clamp(1, 1_000),
-                max_files: 12,
-                limit,
-                max_iterations: 20,
-            },
-        );
-        let clusters: Vec<Value> = view
-            .clusters
-            .iter()
-            .map(|cluster| {
-                json!({
-                    "id": cluster.id,
-                    "label": cluster.label,
-                    "file_count": cluster.file_count,
-                    "dominant_group": cluster.dominant_group,
-                    "cohesion": cluster.cohesion,
-                    "coupling": cluster.coupling,
-                    "misplaced_count": cluster.misplaced_count,
-                    "top_file": cluster.top_file,
-                    "files": cluster.files.iter().map(|file| json!({
-                        "file": file.file,
-                        "weight": file.weight,
-                    })).collect::<Vec<_>>(),
-                    "misplaced": cluster.misplaced_files.iter().map(|misplaced| json!({
-                        "file": misplaced.file,
-                        "group": misplaced.group,
-                        "to_cluster_weight": misplaced.to_cluster_weight,
-                        "to_group_weight": misplaced.to_group_weight,
-                        "evidence": misplaced.evidence.iter().map(|edge| json!({
-                            "file": edge.file,
-                            "line": edge.line,
-                            "relation": edge.relation.as_str(),
-                        })).collect::<Vec<_>>(),
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        let edges: Vec<Value> = view
-            .edges
-            .iter()
-            .map(|edge| {
-                json!({
-                    "from": edge.src,
-                    "to": edge.dst,
-                    "ref_count": edge.ref_count,
-                    "relations": edge.relation_counts,
-                })
-            })
-            .collect();
-        let mut notes = stale_hints(qctx);
-        notes.extend(view.hints.iter().cloned());
-        notes.push(
-            "标签由路径频次与度中心性派生,不做语义猜测;错位候选只表示「耦合强于自身物理分组」,重构前请核对 evidence 的 file:line。"
-                .into(),
-        );
-        return Ok(json_enveloped(
-            qctx,
-            json!({
-                "mode": "cluster",
-                "summary": view.summary,
-                "clusters": clusters,
-                "edges": edges,
-                "isolated_files": view.isolated_files,
-                "hints": notes,
-            }),
-        ));
-    }
 
     let root = qctx.root();
 
@@ -1306,7 +1222,7 @@ pub(super) fn query_architecture_check(
                     "config_path": "karta.arch.toml",
                     "request": { "from": from, "to": to },
                     "hints": [format!(
-                        "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或改用 mode=\"cluster\""
+                        "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 query_domain_files 查看五信号领域发现"
                     )],
                 }),
             ));
@@ -1362,7 +1278,7 @@ pub(super) fn query_architecture_check(
                 "absent": [],
                 "unmapped": [],
                 "hints": [format!(
-                    "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或改用 mode=\"cluster\""
+                    "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 query_domain_files 查看五信号领域发现"
                 )],
             }),
         ));
@@ -1383,34 +1299,6 @@ pub(super) fn query_architecture_check(
             max_unmapped: 100,
         },
     );
-    let governance =
-        compute_domains_with_spec(&graph, Some(&spec), &DomainEngineOptions::default()).view;
-    let domain_files = governance
-        .domains
-        .iter()
-        .flat_map(|domain| domain.files.iter())
-        .chain(governance.dock.iter().flat_map(|dock| dock.files.iter()))
-        .collect::<Vec<_>>();
-    let encapsulation_leaks = domain_files
-        .iter()
-        .filter(|file| file.encapsulation_leak)
-        .take(limit)
-        .map(|file| json!({"file": file.file, "domain": file.domain_id, "evidence": file.leak_evidence}))
-        .collect::<Vec<_>>();
-    let low_confidence = domain_files
-        .iter()
-        .filter(|file| file.confidence < 0.70 || file.conflict)
-        .take(limit)
-        .map(|file| {
-            json!({
-                "file": file.file,
-                "domain": file.domain_id,
-                "confidence": file.confidence,
-                "margin": file.margin,
-                "conflict": file.conflict,
-            })
-        })
-        .collect::<Vec<_>>();
     let divergences: Vec<Value> = view
         .edges
         .iter()
@@ -1460,18 +1348,6 @@ pub(super) fn query_architecture_check(
             view.summary.unmapped_files
         ));
     }
-    if !encapsulation_leaks.is_empty() {
-        notes.push(format!(
-            "检出 {} 个封装泄露文件；逐条核对 evidence 的跨域 file:line。",
-            encapsulation_leaks.len()
-        ));
-    }
-    if !low_confidence.is_empty() {
-        notes.push(format!(
-            "{} 个低置信/冲突归属样本可用 query_domain_files 继续审计。",
-            low_confidence.len()
-        ));
-    }
     if view.truncated {
         notes.push(format!(
             "结果已到 limit({limit}),请用 scope/violations_only 收窄。"
@@ -1488,9 +1364,6 @@ pub(super) fn query_architecture_check(
             "divergences": divergences,
             "absent": absent,
             "unmapped": unmapped,
-            "encapsulation_leaks": encapsulation_leaks,
-            "low_confidence": low_confidence,
-            "domain_metrics": governance.metrics,
             "truncated": view.truncated,
             "hints": notes,
         }),

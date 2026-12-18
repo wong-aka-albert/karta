@@ -1604,38 +1604,19 @@ fn status_is_json() {
 }
 
 #[test]
-fn query_architecture_check_clusters_and_reports_misplaced_files() {
-    // 单文件仓库没有跨文件依赖:默认隐藏孤立文件,给出诚实空态与提示。
-    let result = call(
+fn query_architecture_check_defaults_to_reflexion_and_rejects_cluster_mode() {
+    // 默认 mode 已收敛到轻量规则反射；不再提供旧聚类入口。
+    let result = call(&service(), "query_architecture_check", &json!({})).expect("反射应成功");
+    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
+    assert_eq!(parsed["mode"], "reflexion", "{parsed}");
+
+    let error = call(
         &service(),
         "query_architecture_check",
         &json!({ "mode": "cluster", "limit": 10 }),
     )
-    .expect("聚类应成功");
-    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(parsed["mode"], "cluster");
-    assert_eq!(parsed["summary"]["file_count"], 1);
-    assert_eq!(parsed["summary"]["isolated_count"], 1);
-    assert_eq!(parsed["clusters"].as_array().map(Vec::len), Some(0));
-    assert!(
-        parsed["hints"]
-            .as_array()
-            .is_some_and(|hints| hints.iter().any(|hint| hint
-                .as_str()
-                .is_some_and(|text| text.contains("已单独列出") || text.contains("孤立")))),
-        "{parsed}"
-    );
-
-    // 显式关闭孤立隐藏时,单文件仍是独立候选域;不能编造错位文件。
-    let result = call(
-        &service(),
-        "query_architecture_check",
-        &json!({ "mode": "cluster", "hide_isolated": false, "min_cluster_size": 1 }),
-    )
-    .expect("聚类应成功");
-    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(parsed["clusters"].as_array().map(Vec::len), Some(1));
-    assert_eq!(parsed["clusters"][0]["misplaced_count"], 0);
+    .expect_err("cluster 模式应已删除");
+    assert_eq!(error.code, "INVALID_ARGUMENT", "{error:?}");
 }
 
 #[test]
@@ -1666,6 +1647,12 @@ include_globs = ["src/**"]
     assert_eq!(parsed["summary"]["mapped_files"], 1);
     assert_eq!(parsed["summary"]["unmapped_files"], 0);
     assert_eq!(parsed["divergences"].as_array().map(Vec::len), Some(0));
+    assert!(
+        parsed.get("encapsulation_leaks").is_none()
+            && parsed.get("low_confidence").is_none()
+            && parsed.get("domain_metrics").is_none(),
+        "轻量规则反射不再夹带领域归属指标: {parsed}"
+    );
 
     // 没有配置文件的仓库给出明确提示,而不是错误。
     let empty = tempfile::tempdir().unwrap();

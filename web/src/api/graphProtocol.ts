@@ -39,8 +39,7 @@ export type GraphProjectionMethod =
   | "recomputeDomainIncremental"
   | "contracts"
   | "data_model"
-  | "cluster"
-  | "reflexion"
+  | "archDraft"
   | "events"
   | "export_diagram"
   | "audit"
@@ -78,8 +77,11 @@ export type GraphProjection =
   | { method: "recomputeDomainIncremental"; spec: string; assignments: string; options: string }
   | { method: "contracts"; options: string }
   | { method: "data_model"; options: string }
-  | { method: "cluster"; options: string }
-  | { method: "reflexion"; spec: string; options: string }
+  /**
+   * `karta.arch.toml` 草案：`options` 是 `ArchInitOptions` JSON（缺省字段由 Rust 侧 `default` 补齐）。
+   * worker 把它交给 `VizEngine::arch_draft(options_json)`，返回 `{ content, modules, format: "toml" }`。
+   */
+  | { method: "archDraft"; options: string }
   | { method: "events"; options: string }
   | { method: "export_diagram"; request: string }
   | { method: "audit" }

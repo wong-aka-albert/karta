@@ -388,6 +388,32 @@ describe("全景图（域 + Dock）", () => {
     expect(positions[domainNodeId("order")]?.height).toBe(380);
     expect(positions[dockNodeId("shared_kernel")]).toBeDefined();
   });
+
+  it("可见缺失规则与真实边一起路由（ab<index>），缺端点规则丢弃不画悬空虚线", async () => {
+    const graph = domainsOverviewGraph({
+      domains,
+      dock: DOCK,
+      edges,
+      absentEdges: [
+        { from: "order", to: "billing", relations: ["calls"] },
+        // 端点是被隐藏的纯分组容器 core：不进入布局（渲染层已把它归入容器级列表）。
+        { from: "order", to: "core", relations: ["calls"] },
+        { from: "billing", to: "order", relations: ["uses"] },
+      ],
+    });
+    expect(graph.edges).toEqual([
+      { id: "de0", sources: [domainNodeId("order")], targets: [domainNodeId("billing")] },
+      { id: "ab0", sources: [domainNodeId("order")], targets: [domainNodeId("billing")] },
+      { id: "ab2", sources: [domainNodeId("billing")], targets: [domainNodeId("order")] },
+    ]);
+    const result = await elk.layout(graph, { layoutOptions: DOMAIN_OVERVIEW_LAYOUT_OPTIONS });
+    const { edges: routed } = extractElkLayout(result);
+    // 路由键携带规则下标：`ab<index>` 能一一对回 visibleAbsent 中的第 index 条规则。
+    expect(Object.keys(routed).sort()).toEqual(["ab0", "ab2", "de0"]);
+    expect(routed.ab0?.points.length).toBeGreaterThanOrEqual(2);
+    // 缺失规则不混入「因端点缺席未绘制边」的既有真实边统计。
+    expect(droppedOverviewEdges({ domains, dock: DOCK, edges })).toBe(1);
+  });
 });
 
 describe("Step 4：ELK 复合子图展开与内部符号降噪", () => {

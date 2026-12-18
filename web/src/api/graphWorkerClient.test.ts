@@ -18,7 +18,7 @@ import {
 } from "./graphProtocol";
 import { WasmClient, flowOptions, sameSpec } from "./client";
 import { parseArchSpec } from "./archSpec";
-import type { ArchParams, ArchitectureView, FlowParams, ReflexionParams, ReflexionView } from "./types";
+import type { ArchDraft, ArchDraftParams, ArchParams, ArchitectureView, FlowParams } from "./types";
 import { emptyBusinessFlowView } from "./flowFixture";
 
 /**
@@ -89,15 +89,6 @@ const ARCH_VIEW: ArchitectureView = {
   metrics: { ccd: 0, acd: 0, nccd: 0 },
   scc_attributions: [],
   mfas_edges: [],
-};
-
-const REFLEXION_PARAMS: ReflexionParams = {
-  hide_tests: true,
-  extracted_only: false,
-  relations: ["imports"],
-  scope: null,
-  violations_only: false,
-  limit: 50,
 };
 
 describe("GraphWorkerClient：init 握手", () => {
@@ -305,57 +296,36 @@ describe("WasmClient：WASM 分支改走 Worker 消息", () => {
     await expect(impact).resolves.toEqual({ targets: [] });
   });
 
-  it("离线反射缺 ArchSpec 时不发消息，直接给诚实空态", async () => {
+  it("archDraft() 走 worker 的 archDraft 动作：ArchInitOptions JSON 进，草案 JSON 原样解析回", async () => {
     const { worker, client } = await wasmClient();
-    const before = worker.sent.length;
-    const response = await client.reflexion(REFLEXION_PARAMS);
-    expect(response.configured).toBe(false);
-    expect(response.view).toBeNull();
-    expect(response.hints).toHaveLength(1);
-    expect(worker.sent).toHaveLength(before);
+    const draft: ArchDraft = {
+      content: "version = 2\nmode = \"allowlist\"\n\n[domains.order]\nlabel = \"订单\"\n",
+      modules: 1,
+      format: "toml",
+    };
+    const params: ArchDraftParams = { hide_tests: true };
+    const pending = client.archDraft(params);
+    const message = worker.last;
+    expect(message.type).toBe("project");
+    if (message.type !== "project") throw new Error("unreachable");
+    // 缺省预算不进 options JSON：由 Rust `ArchInitOptions::default()` 统一补齐，前端不复刻默认值。
+    expect(message.projection).toEqual({ method: "archDraft", options: JSON.stringify({ hide_tests: true }) });
+    worker.respond({ type: "result", requestId: message.requestId, json: JSON.stringify(draft) });
+    await expect(pending).resolves.toEqual(draft);
   });
 
-  it("传入 ArchSpec 时 reflexion 带着 spec 与 ReflexionOptions 进 worker", async () => {
-    const spec = JSON.stringify({ version: 1, mode: "allowlist", modules: [], allow: [], forbid: [] });
-    const { worker, client } = await wasmClient({ archSpec: spec });
-    const view: ReflexionView = {
-      modules: [],
-      edges: [],
-      absent_rules: [],
-      unmapped_files: [],
-      summary: {
-        module_count: 0,
-        file_count: 0,
-        mapped_files: 0,
-        unmapped_files: 0,
-        convergent_count: 0,
-        divergent_count: 0,
-        forbidden_count: 0,
-        absent_count: 0,
-        allow_rules: 0,
-        forbid_rules: 0,
-      },
-      warnings: [],
-      truncated: false,
-    };
-    const pending = client.reflexion(REFLEXION_PARAMS);
+  it("archDraft() 透传显式预算（max_modules / max_rules），Bridge 与 WASM 同形状", async () => {
+    const { worker, client } = await wasmClient();
+    const params: ArchDraftParams = { hide_tests: false, max_modules: 12, max_rules: 80 };
+    void client.archDraft(params);
     const message = worker.last;
-    if (message.type !== "project" || message.projection.method !== "reflexion") {
-      throw new Error("expected reflexion projection");
+    if (message.type !== "project" || message.projection.method !== "archDraft") {
+      throw new Error("expected archDraft projection");
     }
-    expect(message.projection.spec).toBe(spec);
     expect(JSON.parse(message.projection.options)).toEqual({
-      filters: { hide_tests: true, extracted_only: false, relations: ["imports"] },
-      scope: null,
-      violations_only: false,
-      limit: 50,
-    });
-    worker.respond({ type: "result", requestId: message.requestId, json: JSON.stringify(view) });
-    await expect(pending).resolves.toMatchObject({
-      configured: true,
-      config_path: "archspec.json",
-      view,
-      error: null,
+      hide_tests: false,
+      max_modules: 12,
+      max_rules: 80,
     });
   });
 

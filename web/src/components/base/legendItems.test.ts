@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LegendItem } from "./CanvasLegend";
 import { ARCH_LEGEND_ITEMS, DOMAIN_LEGEND_ITEMS, FLOW_LEGEND_ITEMS } from "./legendItems";
+import * as legendItems from "./legendItems";
 
 /** 与 `CanvasLegend` 中 swatch 实际渲染的符号保持一致。 */
 function swatchSymbol(item: LegendItem): string {
@@ -36,6 +37,24 @@ describe("画布图例文案", () => {
       const labels = items.map((item) => item.label);
       expect(new Set(labels).size, name).toBe(labels.length);
     }
+  });
+
+  it("只导出在用画布的 10 组图例：旧聚类与反射图例组已随视图一起移除", () => {
+    const exported = Object.keys(legendItems).filter((name) => name.endsWith("_LEGEND_ITEMS")).sort();
+    expect(exported).toEqual([
+      "ARCH_LEGEND_ITEMS",
+      "BUTTERFLY_LEGEND_ITEMS",
+      "CONTRACTS_LEGEND_ITEMS",
+      "DATA_MODEL_LEGEND_ITEMS",
+      "DOMAIN_LEGEND_ITEMS",
+      "DSM_LEGEND_ITEMS",
+      "EVENTS_LEGEND_ITEMS",
+      "FLOW_LEGEND_ITEMS",
+      "PATH_LEGEND_ITEMS",
+      "TREEMAP_LEGEND_ITEMS",
+    ]);
+    // 删除旧图例后模块里不再残留指向已下线条目的导出。
+    expect(Object.keys(legendItems).filter((name) => /^(cluster|reflex)/i.test(name))).toEqual([]);
   });
 
   it("循环依赖用红色实线色条，不是 ↺ 符号", () => {

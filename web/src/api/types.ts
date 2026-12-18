@@ -72,7 +72,6 @@ export type ViewKind =
   | "alignment"
   | "contracts"
   | "data_model"
-  | "reflexion"
   | "events";
 export type ContextSide = "inbound" | "focus" | "outbound";
 
@@ -1225,99 +1224,7 @@ export interface DataModelView {
   hints: string[];
 }
 
-/** 视图 10 模式：确定性业务域聚类 / 基于 karta.arch.toml 的四态逻辑反射。 */
-export type ReflexionMode = "cluster" | "reflect";
-
-/** 聚类参数（Bridge `GET /api/view/cluster` / core `ClusterOptions` 的扁平口径）。 */
-export interface ClusterParams extends ViewFilters {
-  resolution: number;
-  hide_isolated: boolean;
-  min_cluster_size: number;
-  limit: number;
-}
-
-/** 域内一个文件。 */
-export interface ClusterFile {
-  file: string;
-  group: string;
-  weight: number;
-  loc: number;
-}
-
-export interface ClusterGroupShare {
-  group: string;
-  file_count: number;
-}
-
-/** 「物理目录错位」候选：耦合强于自身分组，附带真实 file:line 证据。 */
-export interface MisplacedFile {
-  file: string;
-  group: string;
-  dominant_group: string;
-  to_cluster_weight: number;
-  to_group_weight: number;
-  evidence: PathEdge[];
-}
-
-/** 一个业务域。 */
-export interface ClusterNode {
-  id: string;
-  label: string;
-  file_count: number;
-  files_shown: number;
-  files: ClusterFile[];
-  groups: ClusterGroupShare[];
-  cohesion: number;
-  coupling: number;
-  dominant_group: string;
-  dominant_ratio: number;
-  /** 跨物理分组的复合域（占优分组不足 60%），不做错位诊断。 */
-  heterogeneous: boolean;
-  misplaced_count: number;
-  misplaced_files: MisplacedFile[];
-  top_file: string;
-  loc: number;
-  symbol_count: number;
-}
-
-export interface ClusterEdge {
-  src: string;
-  dst: string;
-  ref_count: number;
-  relation_counts: Record<string, number>;
-  sample_callsites: PathEdge[];
-}
-
-export interface ClusterSummary {
-  file_count: number;
-  edge_count: number;
-  cluster_count: number;
-  modularity: number;
-  isolated_count: number;
-  omitted_cluster_count: number;
-  omitted_file_count: number;
-  resolution: number;
-  iterations: number;
-}
-
-/** Rust `ClusterView` 的完整投影。 */
-export interface ClusterView {
-  clusters: ClusterNode[];
-  edges: ClusterEdge[];
-  isolated_files: string[];
-  omitted_files: string[];
-  summary: ClusterSummary;
-  hints: string[];
-}
-
 export type ReflexionState = "convergent" | "divergent" | "absent" | "unmapped";
-
-/** 逻辑反射参数（Bridge `GET /api/view/reflexion`）。 */
-export interface ReflexionParams extends ViewFilters {
-  scope: string | null;
-  violations_only: boolean;
-  limit: number;
-}
 
 export interface ReflexionModule {
   id: string;
@@ -1376,20 +1283,23 @@ export interface ReflexionView {
   truncated: boolean;
 }
 
-/** Bridge `/api/view/reflexion` 的响应：缺配置是正常状态，不是 500。 */
-export interface ReflexionResponse {
-  configured: boolean;
-  config_path: string;
-  view: ReflexionView | null;
-  error: string | null;
-  hints: string[];
-}
-
 /** Bridge `/api/arch/draft`：当前图的 `karta.arch.toml` 草案。 */
 export interface ArchDraft {
   content: string;
   modules: number;
   format: "toml";
+}
+
+/**
+ * 草案生成参数（core `ArchInitOptions`）。
+ *
+ * 只传调用方显式给出的字段：缺省 `hide_tests` / `max_modules` / `max_rules`
+ * 统一由后端 `ArchInitOptions::default()` 决定，前端不复刻默认值。
+ */
+export interface ArchDraftParams {
+  hide_tests: boolean;
+  max_modules?: number;
+  max_rules?: number;
 }
 
 export type EventBroker = "kafka" | "amqp" | "nats" | "redis" | "bus";
@@ -1708,15 +1618,8 @@ export interface DataClient {
   contracts(params: ContractParams): Promise<ContractsView>;
   /** 数据表读写所有权与局部聚合 ERD；两种传输走同一份 `DataModelOptions` 口径。 */
   dataModel(params: DataModelParams): Promise<DataModelView>;
-  /** 业务域聚类（确定性 Leiden）；HTTP 与 WASM 同口径。 */
-  cluster(params: ClusterParams): Promise<ClusterView>;
-  /**
-   * 四态逻辑反射。Bridge 读工作区根的 `karta.arch.toml`；离线 WASM 没有文件系统，
-   * 由宿主/页面把 `ArchSpec` JSON（`specJson`）传进来，缺省才返回 `configured: false`。
-   */
-  reflexion(params: ReflexionParams, specJson?: string): Promise<ReflexionResponse>;
-  /** `karta.arch.toml` 草案（只读，不写磁盘）。 */
-  archDraft(params: ClusterParams): Promise<ArchDraft>;
+  /** `karta.arch.toml` 草案（只读，不写磁盘）；Bridge 与 WASM 返回同一形状。 */
+  archDraft(params: ArchDraftParams): Promise<ArchDraft>;
   /** 异步事件流：发布方 → 通道 → 消费方三段投影；HTTP 与 WASM 同口径。 */
   events(params: EventsParams): Promise<EventsView>;
   /** 导出当前视图为 Mermaid / D2 / LikeC4；Bridge 只读返回文本，不写磁盘。 */

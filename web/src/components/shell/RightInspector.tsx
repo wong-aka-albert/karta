@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContributingView, DataClient, PathEdge, Relation, SourceLine, SourceResponse } from "../../api/types";
 import { httpStatusClass } from "../../shared/flowShared";
+import { ABSENT_RULE_HINT, absentRuleLine, absentRuleRelations } from "../../shared/domainGovernanceShared";
 import { IconButton } from "../base/Button";
 import {
   displayUnitName,
@@ -659,8 +660,15 @@ export function RightInspector({
     || (selectedNode !== null && (!canContext || tab === "source") && file !== null);
   const contextHint = selectedNode !== null && !canContext ? inspectorContextHint(selectedNode) : null;
 
+  const inspectorMode = value?.type === "edge"
+    ? "edge-mode"
+    : value?.type === "evidence"
+      ? "evidence-mode"
+      : value?.type === "rule"
+        ? "rule-mode"
+        : "node-mode";
   return (
-    <aside className={`right-inspector panel ${value?.type === "edge" ? "edge-mode" : value?.type === "evidence" ? "evidence-mode" : "node-mode"}`}>
+    <aside className={`right-inspector panel ${inspectorMode}`}>
       <div className="panel-heading">
         <strong>{hasAudit ? "检视器" : "证据与源码"}</strong>
         <div className="heading-actions">
@@ -862,6 +870,17 @@ export function RightInspector({
                 <div className="scope-card">{value.links.length} 条位置证据</div>
               </div>
             )}
+            {value?.type === "rule" && (
+              <div className="definition-card inspector-object-card">
+                <div className="definition-title dependency-title">
+                  <strong title={value.rule.from}>{value.rule.from}</strong>
+                  <span className="dependency-arrow" aria-hidden="true">→</span>
+                  <strong title={value.rule.to}>{value.rule.to}</strong>
+                  <span className="kind-badge">缺失规则</span>
+                </div>
+                <div className="scope-card">规则允许但代码里没有这条依赖（Absent）</div>
+              </div>
+            )}
             {!value && file && (
               <div className="definition-card inspector-object-card">
                 <div className="definition-title">
@@ -925,6 +944,30 @@ export function RightInspector({
                 />
               ))}
               {value.links.length === 0 && <div className="empty-state">此聚合边没有位置证据。</div>}
+            </div>
+          )}
+          {value?.type === "rule" && (
+            <div className="reference-list rule-inspector">
+              <div className="section-title tabular">规则原文</div>
+              <div className="reference-context" title={`${value.title} · 规则允许但代码里没有这条依赖`}>
+                {absentRuleLine(value.rule)}
+              </div>
+              <div className="definition-card inspector-object-card">
+                <div className="dependency-summary tabular">
+                  <span>from <code>{value.rule.from}</code></span>
+                  <span>to <code>{value.rule.to}</code></span>
+                </div>
+                <div className="dependency-summary tabular">
+                  <span title="规则允许的依赖关系类型">relations <code>{absentRuleRelations(value.rule)}</code></span>
+                </div>
+                {value.rule.reason && (
+                  <div className="scope-card">reason <code>{value.rule.reason}</code></div>
+                )}
+                <div className="dependency-hint tone-neutral">
+                  <span aria-hidden="true">ⓘ</span>
+                  <span>{ABSENT_RULE_HINT}</span>
+                </div>
+              </div>
             </div>
           )}
           {showTabs && (

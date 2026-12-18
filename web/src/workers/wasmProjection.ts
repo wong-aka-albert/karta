@@ -56,10 +56,13 @@ export interface WasmEngine {
   contracts(options: string): string;
   /** wasm-bindgen 按 Rust 方法名导出：`VizEngine::data_model`。 */
   data_model(options: string): string;
-  /** 业务域聚类：入参是 core `ClusterOptions` JSON。 */
-  cluster(options: string): string;
-  /** 逻辑反射：第一个参数是 `ArchSpec` JSON（TOML 解析留在宿主层）。 */
-  reflexion(spec: string, options: string): string;
+  /**
+   * `karta.arch.toml` 草案（`VizEngine::arch_draft`）。
+   *
+   * 线协议 action 叫 `archDraft`，wasm-bindgen 导出仍是 Rust 的 snake_case `arch_draft`：
+   * 入参是 `ArchInitOptions` JSON 字符串，返回 `{ content, modules, format: "toml" }` JSON。
+   */
+  arch_draft(options: string): string;
   /** 异步事件流：入参是 core `EventsOptions` JSON。 */
   events(options: string): string;
   /** 导出：入参是 `ExportParams` JSON，返回 `ExportDocument` JSON。 */
@@ -147,10 +150,8 @@ export function applyProjection(engine: WasmEngine, projection: GraphProjection)
       return engine.contracts(projection.options);
     case "data_model":
       return engine.data_model(projection.options);
-    case "cluster":
-      return engine.cluster(projection.options);
-    case "reflexion":
-      return engine.reflexion(projection.spec, projection.options);
+    case "archDraft":
+      return engine.arch_draft(projection.options);
     case "events":
       return engine.events(projection.options);
     case "export_diagram":

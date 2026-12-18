@@ -191,16 +191,16 @@ flowchart TB
   n6 -->|×74| n12
   n7 -->|×61| n14
   n7 -->|×93| n12
-  n8 -->|×49| n13
+  n8 -->|×46| n13
   n9 -->|×72| n14
   n9 -->|×97| n12
   n10 -->|×70| n14
   n10 -->|×84| n12
   n12 -->|×2| n16
-  n13 -->|×109| n14
-  n11 -->|×74| n13
-  n1 -->|×37| n13
-  n2 -->|×28| n11
+  n13 -->|×106| n14
+  n11 -->|×68| n13
+  n1 -->|×36| n13
+  n2 -->|×26| n11
 ```
 <!-- karta:end -->
 
@@ -990,7 +990,8 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 
 - 视图层位于 `karta-view`，按 `arch` / `boundaries` / `domain` / `flow` / `governance` 五个二级子域与 `export` 导出子域组织（共享叶子原语在 `domain/shared`）；它是同步纯数据投影，不依赖 HTTP、MCP、异步运行时或图形库；主要视图包括
   `architecture_view`、`business_flow_view`、`domain_model_view`、`butterfly_view`、`trace_paths`、
-  `dsm_view`、`treemap_view`、`contracts_view`、`data_model_view`、`cluster_view`/`reflexion_view`。
+  `dsm_view`、`treemap_view`、`contracts_view`、`data_model_view`、`domain_governance_view`、
+  `events_view` 与规则内核 `evaluate_reflexion`/`reflexion_view`。
   旧 `entry_flow_view` 只保留为摘要/导出内部投影，不再是 Bridge、MCP、WASM 或前端的平行协议；
 - 架构图先展开 Java/Go `dir:` 包导入，再以共享 SCC 缩点拓扑计算循环边、拓扑层和
   DAG 传递冗余；与图中其它节点完全没有依赖的分组才进 `isolated_groups`
@@ -1086,6 +1087,8 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - 统一管线为 P0 规则/pin → 表写入、HTTP/RPC/MCP、事件发布锚点 → 三通道 Top-4 阻尼 PPR →
     ACDC 孤儿接纳与确定性 Leiden CPM → SharedKernel/SharedContract/Infra 护栏 → 测试继承 →
     Entrypoint/ExportedApi/DataAccess/Internal 角色与泄露检测 → 审计和治理投影；
+  - 旧版独立依赖聚类引擎（`cluster_view` / γ 手调 / 错位候选）已删除；零配置发现、归属建议与
+    `arch init` 草案统一由本引擎和 MDL 提供，工作台也不再保留第二套分域结果；
   - 结构通道使用生产作用域过滤、SArF Dedication、关系/精度权重和共享读表降权；ZBR 词法
     采用多语切词、技术停用词、TF-IDF、倒排 Top-8；Git 共变经机器人/锁文件/生成物/大提交/
     时间窗口去噪后限每文件 Top-12。词法与共变只影响归属，**绝不物化为架构依赖边**；
@@ -1102,28 +1105,22 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - WASM Worker 缓存同一图上的三通道亲和、锚点、文件级边与 PPR 状态；正常 pin 改派先以
     ACL 残差推送更新至多三跳邻域，再用同一投影实现刷新归属/角色/审计。解锁改派、过滤参数或
     非 pin 结构变化会明确失效并回退全量，避免“增量近似”与全量口径分叉；
-- **业务域聚类**（视图 10 的 `cluster_view`）：
-  - 文件级依赖复用 `dependency_links`（含源码直连与跨边界边），边权
-    `1 + ln(1 + ref_count)`（双向相加），防止单个 `mod.rs`/生成文件的 import 吞并相邻领域；
-  - 确定性加权 Leiden：节点按 `file:` 路径字典序、邻接按目标下标升序；局部移动的模块度
-    增益平局（±1e-12）按目标社区最小成员下标裁决；每轮做一次**连通性细分**再折叠聚合，
-    迭代至收敛或 20 层上限——聚类在依赖图上连通，不会出现 Louvain 的「不连通伪社区」；
-  - 输出 `cohesion`（内部权重占比）、`coupling`（跨域边数）、`modularity`、
-    `dominant_group`/`dominant_ratio` 与 `misplaced_files`（耦合强于自身物理分组，附最多
-    5 条 `file:line` 证据）。占优分组不足 60% 的跨 crate 复合域标 `heterogeneous` 并**跳过**
-    错位诊断（没有唯一物理归属时标 20 个「错位文件」只会制造噪声）；
-  - 标签完全可预测：最高频业务目录段（跳过 `src`/`lib`/`crates` 等泛化段；同频取更深、再取
-    字典序更小）+ 度中心性最高文件短名，例如 `web · types.ts`；不调用任何模型编名字；
-  - 本仓实测：171 文件 / 507 文件级边 → 7 个域、模块度 0.608、6 个孤立文件（γ=1.0）；
-- **逻辑反射**（视图 10 的 `reflexion_view`）：
+- **规则求值与逻辑反射**（`evaluate_reflexion` / `reflexion_view`）：
+  - 无损求值层 `evaluate_reflexion(graph, spec, filters)` 产出完整模块、全量跨模块边、缺失规则、
+    未归档文件、摘要与提醒；作用域、`violations_only` 与预算只属于展示投影 `into_view()`。
+    规则状态查询 `edge_states()` 让主画布不受 200 条展示预算影响；CLI 门禁、基线、SARIF 与
+    成环判定消费全量边，列表截断前按 `Divergent` 优先再按 `(src, dst)` 排序；
+  - 领域引擎把 `include_tests`/`exact_only` 透传为同一套 `FilterOptions`，Web 反射摘要与同口径
+    CLI 校验逐字段一致；过滤只影响规则求值的输入，不改变五信号自动归类管线；
   - `ArchSpec` 仅支持 **Schema v2**：`[domains.<id>]`、`include_globs`/`exclude_globs`、
     `pinned_files`、`exported_api_globs`、业务锚点、`allowed_dependencies` 与 `[[forbid]]`；
     v1 `[[modules]]`/`[[allow]]` 直接拒绝，不做隐藏兼容层。开放域允许任意域依赖，
     `target::api` 同时校验关系与目标文件公开门面；
   - TOML 读取与 `toml_edit` 0.22 无损局部编辑只在 core `fs` 特性/宿主 crate
     （MIT/Apache-2.0）；SHA-256 是标准库纯 Rust 实现，WASM 依赖树没有 TOML、Git 或系统时钟；
-  - WASM 使用 `VizEngine::reflexion(spec_json, options_json)` 及领域/Alluvial/Treemap 接口，
-    `ArchSpec` 由宿主或 `web/src/api/archSpec.ts` 的零依赖 v2 解析器提供。离线补丁只产
+  - WASM 使用 `VizEngine::domains(spec_json, options_json)`（内嵌规则反射）、`arch_draft(options_json)`
+    及领域/Alluvial/Treemap 接口，`ArchSpec` 由宿主或 `web/src/api/archSpec.ts` 的零依赖 v2
+    解析器提供。离线草案只返回 `{content,modules,format:"toml"}`，不写盘；离线补丁只产
     纯数据与 Unified Diff，不假装写盘；Bridge 写回必须显式 `--allow-write` 和匹配 `If-Match`；
 - **离线源码查看**（`web/src/api/remoteSource.ts`）：`?mode=wasm&src=<URL 模板>` 让 WASM 端
   直接从源站读文件，不需要 Bridge。模板含 `{path}`，例如
@@ -1156,7 +1153,8 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
     输出 OASIS SARIF 2.1.0，并用不含行号的 FNV-1a 指纹抗行号漂移；
   - CLI 侧把它们串成闭环：`arch check --changed`（`git diff` + 未跟踪文件 → 波及模块）、
     `--baseline/--update-baseline`（老仓第一天冻结存量债务）、`--format sarif`（先写完
-    报告再返回非零，CI 才拿得到）、`--hook-exit`（退出码 `2` 对齐编码代理 Hook）；
+    报告再返回非零，CI 才拿得到）、`--hook-exit`（退出码 `2` 对齐编码代理 Hook）、
+    `--include-tests`/`--extracted-only`（与 Web 同一过滤口径，缺省仍隐藏测试、保留推断边）；
 - **异步事件流**（视图 11 的 `events_view`）：
   - 通道身份只来自规范 ID `event:<broker>:<topic>`：`<broker>` 归一到 `kafka`/`amqp`/`nats`/
     `redis`/`bus`（SDK 名绝不进 ID），topic 去引号转小写、只允许字母数字与 `.` `_` `-` `:`；
@@ -1219,7 +1217,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   绝不静默改坏文档；
 - **WASM 面**：`viz-web` 暴露 `export_diagram(request_json)`，离线工作台点「导出 ▾」
   走的还是同一份 `export_view`（只是 `GraphFile` 来自内存），三种 DSL 都能离线产出；
-  导出 `reflexion` 视图需要宿主解析好的 `ArchSpec`（见 §9.8 的离线反射入口），
+  导出 `reflexion` 视图需要宿主解析好的 `ArchSpec`（规则详情随 `domains()` 投影下发），
   没给规则时返回明确错误，不返回空图。包体大小只作观测指标（当前 588.6 KiB），
   不再设门禁：导出器与 11 个视图映射该编进去就编进去；
 
@@ -1303,11 +1301,11 @@ client → tools/call {name, arguments}
   只会占住自己的写线程，不会再把整个只读服务拖到 `/api/status` 都不应答；回归测试
   `stalled_large_response_does_not_block_other_requests` 用 8 MiB 静态资源 + 读 1 KiB 即停的
   TCP 客户端钉住这条不变量；
-- HTTP API 为 `/api/status`、`/api/search`、`/api/view/{arch,flow,domain,domains,alignment,contracts,data,contributing,butterfly,path,dsm,treemap,cluster,reflexion,events}`、
+- HTTP API 为 `/api/status`、`/api/search`、`/api/view/{arch,flow,domain,domains,alignment,contracts,data,contributing,butterfly,path,dsm,treemap,events}`、
   `/api/arch/draft`、`GET /api/arch/spec`、`POST /api/arch/spec/preview-diff`、
   `PUT /api/arch/spec`、`/api/export`、`/api/overlay/audit`、`POST /api/overlay/impact`、
-  `/api/git-diff`、`/api/source` 与 `POST /api/view/flow/batch-snapshots`——共 27 个路由
-  （`karta-artifacts` 自举测试逐条断言「服务端路由 ↔ 前端调用」）；业务流单入口接口支持
+  `/api/git-diff`、`/api/source` 与 `POST /api/view/flow/batch-snapshots`——共 25 个路由
+  （`karta-artifacts` 自举测试逐条断言「服务端路由 ↔ 前端调用」）；旧独立聚类/反射路由已删除，业务流单入口接口支持
   `snapshot_mode=auto|cached|full|degraded`，批量接口生成离线快照包。`auto` 只在请求口径与
   快照生成口径一致且源码不 stale 时复用；预算、调用方、展开集合等任一有效参数偏离，或源码已变化，
   都改为现场构建。显式 `cached` 仍尊重用户选择，但通过 `upgrade_hint`/`source_stale_warning` 揭示偏差。
@@ -1332,12 +1330,12 @@ client → tools/call {name, arguments}
   序列化，但文件发现/索引、增量会话、磁盘加载、`karta.arch.toml` 解析和源码精度审计都不
   编译；`ignore`、`toml`、`toml_edit` 都是 `fs` 可选依赖，WASM 不编译它们；
 - `VizEngine` 接收 `graph.json` 与可选清单，输出查询/视图 JSON 字符串，含 `contracts()`、
-  `data_model()`、`events()`、`cluster()`、`reflexion(spec_json, options_json)`、
-  `domains()`、`alignment()`、可选 spec 的 `treemap()`、`preview_mdl_patch()`、
+  `data_model()`、`events()`、`domains()`、`alignment()`、可选 spec 的 `treemap()`、
+  `arch_draft(options_json)`、`preview_mdl_patch()`、
   `recomputeDomainIncremental()`、`contributing(src, dst, options_json)`、`load_flow_snapshot(json)`、
   `flow(entry, options_json)` 与 `export_diagram()`；这些视图方法与桥接端共用同一份
-  `ContributingOptions`/`ContractOptions`/`DataModelOptions`/
-  `EventsOptions`/`ReflexionOptions`/`ExportRequest` 口径。快照装载返回真实
+  `ContributingOptions`/`ContractOptions`/`DataModelOptions`/`EventsOptions`/
+  `DomainEngineOptions`/`ArchInitOptions`/`ExportRequest` 口径。快照装载返回真实
   `{loaded,views,error?}`，非法/空载荷不得伪报成功；Worker 无论装载成功或失败都失效旧 `flow`
   查询缓存，其他视图缓存不受影响。
   `npm run build:wasm` 使用 nightly `build-std=std,panic_abort` + `optimize_for_size`、wasm-bindgen

@@ -267,82 +267,6 @@
   .contracts-toolbar .business-focus strong { display: none; }
   .contract-field input { width: 96px; }
 }
-/* ---------- 视图 10：业务域聚类与逻辑反射 ---------- */
-.reflexion-view { height: 100%; display: flex; flex-direction: column; }
-.reflexion-toolbar { flex-wrap: wrap; gap: 6px; row-gap: 4px; white-space: nowrap; }
-.reflexion-toolbar > * { flex: none; }
-/*
- * 标题固定吃自己的宽度,由**摘要**吃掉多余空间:
- * 反过来(标题 flex:1)时,两种模式摘要宽度不同会让「业务域聚类 / 逻辑反射」分段控件
- * 左右跳位置——切视图时按钮乱动是最让人失去方向感的一种抖动。
- */
-.reflexion-toolbar .business-focus {
-  flex: 0 0 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-}
-.reflexion-toolbar .business-focus strong { overflow: hidden; text-overflow: ellipsis; }
-.reflexion-toolbar .contract-summary {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-}
-.contract-summary .convergent { color: var(--sem-trait); }
-.contract-summary .divergent { color: var(--sem-risk); }
-.contract-summary .absent { color: var(--sem-external); }
-.reflexion-canvas { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-.reflexion-canvas > .view-message { margin: auto; }
-
-.reflexion-card {
-  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 3px;
-  padding: 8px 11px; border: 1px solid var(--border-subtle); border-left-width: 4px;
-  border-radius: 8px; background: var(--bg-card); box-shadow: var(--card-shadow);
-  color: var(--text-primary); overflow: hidden;
-}
-.reflexion-card.selected { border-color: var(--accent); }
-/*
- * 卡片是「布局给的高度 + overflow:hidden」:头部各行一律不可压缩。
- * 少了这条,高度算少几像素时内聚条与路径会先被挤成 0 高(看起来像列表少一行),
- * 而不是干脆裁掉最后一行——两种都难查。
- */
-.reflexion-card > .card-kicker,
-.reflexion-card > .symbol-title,
-.reflexion-card > .reflexion-metrics,
-.reflexion-card > .cohesion-bar,
-.reflexion-card > .card-path,
-.reflexion-card > .reflexion-files { flex: none; }
-.cluster-card { border-left-color: var(--sem-fn); }
-.module-card { border-left-color: var(--sem-trait); }
-.module-card.has-violation { border-left-color: var(--sem-risk); }
-.unmapped-card { border-left-color: var(--sem-external); border-style: dashed; }
-.reflexion-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-secondary); font-size: 10.5px; }
-.reflexion-metrics .convergent { color: var(--sem-trait); }
-.reflexion-metrics .divergent { color: var(--sem-risk); }
-.misplaced-badge {
-  padding: 1px 5px; border: 1px solid var(--sem-risk); border-radius: 4px;
-  background: none; color: var(--sem-risk); font-size: 10px; font-weight: 600;
-  cursor: pointer; font-family: inherit; line-height: inherit;
-}
-.misplaced-badge:hover { background: var(--bg-hover); }
-.misplaced-badge:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
-.cohesion-bar { height: 4px; border-radius: 2px; background: var(--bg-hover); overflow: hidden; }
-.cohesion-bar > span { display: block; height: 100%; background: var(--sem-fn); }
-.reflexion-files { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-.reflexion-files li { min-width: 0; }
-.reflexion-files button {
-  border: 1px solid transparent; border-radius: 3px; background: none; color: var(--text-muted);
-  padding: 0 2px; font-family: var(--mono); font-size: 9.5px; line-height: 1.5;
-  cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.reflexion-files button:hover { border-color: var(--border-subtle); color: var(--accent); background: var(--bg-hover); }
-.reflexion-notes {
-  flex: none; display: flex; flex-wrap: wrap; gap: 14px; padding: 4px 12px;
-  border-top: 1px solid var(--border-subtle); background: var(--bg-canvas);
-  color: var(--sem-fn); font-size: 10.5px;
-}
-.reflexion-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
-.reflexion-empty strong { color: var(--text-primary); font-size: 13px; }
-.reflexion-empty .muted { color: var(--text-muted); font-size: 11.5px; }
-
-.reflexion-edge-divergent .elk-edge-label { color: var(--sem-risk); }
-.reflexion-edge-absent .elk-edge-label { color: var(--sem-external); }
-
 /* 草案弹窗:遮罩 + 不透明面板。`.topbar` 的 `overflow-x: auto` 会把 absolute 子元素裁掉,
    所以浮层类元素一律用 fixed 定位;底色/描边只引用 :root 里真实存在的变量。 */
 .draft-scrim { position: fixed; inset: 0; z-index: 59; background: var(--backdrop-scrim); }
@@ -368,15 +292,6 @@
 .draft-dialog-actions {
   display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 11px;
-}
-
-@media (max-width: 980px) {
-  .reflexion-toolbar .business-focus strong { display: none; }
-  .reflexion-toolbar .contract-summary { display: none; }
-}
-.heterogeneous-badge {
-  padding: 1px 5px; border: 1px solid var(--sem-external); border-radius: 4px;
-  color: var(--sem-external); font-size: 10px; font-weight: 600;
 }
 
 /* ---------- 视图 11：异步事件流 ---------- */
@@ -479,25 +394,3 @@
 .export-fence { width: 100%; margin-top: 2px; }
 .export-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 10px; line-height: 1.5; }
 .export-status { color: var(--text-muted); font-size: 10.5px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* 离线反射:粘贴 karta.arch.toml 的入口 */
-.reflexion-spec-input { display: flex; flex-direction: column; gap: 6px; width: min(680px, 78vw); margin-top: 4px; }
-.reflexion-spec-input textarea {
-  height: 120px; padding: 8px 10px; resize: vertical;
-  border: 1px solid var(--border-subtle); border-radius: 6px;
-  background: var(--bg-card); color: var(--text-primary);
-  font: 11px/1.55 "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace;
-}
-.reflexion-spec-input textarea:focus { outline: none; border-color: var(--accent); }
-.reflexion-spec-input .ui-button { align-self: flex-start; }
-.reflexion-spec-input .error { color: var(--sem-risk); font-size: 11px; }
-
-/*
- * 违规 0 只是「没有越界」，属于正常状态：降级成普通灰字。
- * 只有真的 > 0 才保留警示红，否则一屏红 0 会让人误以为到处是问题。
- */
-.contract-summary .divergent.is-zero,
-.reflexion-metrics .divergent.is-zero {
-  color: var(--text-muted);
-  font-weight: 400;
-}

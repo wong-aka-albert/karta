@@ -19,6 +19,7 @@
 
 import type { ElkNode } from "elkjs/lib/elk-api";
 import type {
+  AbsentRule,
   DomainBoundaryRole,
   DomainDockGroup,
   DomainEdge,
@@ -472,6 +473,13 @@ export interface DomainsOverviewInput {
   domains: readonly DomainGovernanceDomain[];
   dock: readonly DomainDockGroup[];
   edges: readonly DomainGovernanceEdge[];
+  /**
+   * 可见缺失规则（规则允许但代码里没有的依赖，§3.4.1）。
+   *
+   * 与真实域间边一起进入 ELK 路由，边 ID 固定为 `ab<index>`（index 为其在本数组中的下标）；
+   * 端点不在节点集合里的规则直接丢弃，不画悬空虚线。
+   */
+  absentEdges?: readonly AbsentRule[] | undefined;
   /** L1 原地展开的单域：用其四角色容器尺寸替换折叠域卡片，其余域保持折叠。 */
   expandedDomain?: { id: string; width: number; height: number } | undefined;
 }
@@ -513,7 +521,17 @@ export function domainsOverviewGraph(input: DomainsOverviewInput): ElkNode {
       targets: [target],
     }];
   });
-  return { id: "domains-overview", children, edges };
+  const absentEdges = (input.absentEdges ?? []).flatMap((rule, index) => {
+    const source = domainNodeId(rule.from);
+    const target = domainNodeId(rule.to);
+    if (!known.has(source) || !known.has(target)) return [];
+    return [{
+      id: `ab${index}`,
+      sources: [source],
+      targets: [target],
+    }];
+  });
+  return { id: "domains-overview", children, edges: [...edges, ...absentEdges] };
 }
 
 /** 全景里因端点缺席而未绘制的边数量：UI 据此说明而不是静默丢边。 */

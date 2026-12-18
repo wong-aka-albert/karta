@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  ArchDraft,
+  ArchDraftParams,
   ContractParams,
   ContractsView,
   DataModelParams,
@@ -9,6 +11,7 @@ import type {
 import { emptyBusinessFlowView } from "./flowFixture";
 import {
   HttpBridgeClient,
+  archDraftOptions,
   archOptions,
   contractOptions,
   contractQuery,
@@ -594,6 +597,42 @@ describe("HttpBridgeClient 域治理与 arch spec 写回", () => {
   it("Bridge 不提供局部 ACL Push：明确拒绝而不是伪造一份视图", async () => {
     const client = new HttpBridgeClient();
     await expect(client.recomputeDomainIncremental([], filters)).rejects.toThrow(/仅在 WASM Graph Worker/);
+  });
+
+  it("archDraft 走只读 GET /api/arch/draft：只带 hide_tests 与显式预算，返回同形状草案", async () => {
+    const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const draft: ArchDraft = {
+      content: "version = 2\nmode = \"allowlist\"\n\n[domains.order]\nlabel = \"订单\"\n",
+      modules: 1,
+      format: "toml",
+    };
+    stubFetch(requests, draft);
+    const client = new HttpBridgeClient();
+    const params: ArchDraftParams = { hide_tests: true };
+    await expect(client.archDraft(params)).resolves.toEqual(draft);
+    await client.archDraft({ hide_tests: false, max_modules: 12, max_rules: 80 });
+    expect(requests.map((request) => new URL(request.url, "http://localhost").pathname)).toEqual([
+      "/api/arch/draft",
+      "/api/arch/draft",
+    ]);
+    expect(requests[0]!.init?.method).toBeUndefined();
+    const first = new URL(requests[0]!.url, "http://localhost").searchParams;
+    expect(first.get("hide_tests")).toBe("true");
+    // 未显式给出的预算不进查询串：缺省值由后端 `ArchInitOptions::default()` 决定。
+    expect(first.has("max_modules")).toBe(false);
+    expect(first.has("max_rules")).toBe(false);
+    expect([...first.keys()].sort()).toEqual(["hide_tests"]);
+    const second = new URL(requests[1]!.url, "http://localhost").searchParams;
+    expect(second.get("hide_tests")).toBe("false");
+    expect(second.get("max_modules")).toBe("12");
+    expect(second.get("max_rules")).toBe("80");
+    // 查询串口径与 WASM options JSON 同源。
+    expect(archDraftOptions(params)).toEqual({ hide_tests: true });
+    expect(archDraftOptions({ hide_tests: false, max_modules: 12, max_rules: 80 })).toEqual({
+      hide_tests: false,
+      max_modules: 12,
+      max_rules: 80,
+    });
   });
 });
 

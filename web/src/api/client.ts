@@ -2,6 +2,7 @@ import type {
   AlignmentParams,
   ArchDiffPreview,
   ArchDraft,
+  ArchDraftParams,
   ArchParams,
   ArchSpecResponse,
   ApplyArchResult,
@@ -11,8 +12,6 @@ import type {
   ButterflyParams,
   ButterflyView,
   ClientCapabilities,
-  ClusterParams,
-  ClusterView,
   ContractParams,
   ContractsView,
   ContributingOptions,
@@ -42,9 +41,6 @@ import type {
   IndexStatus,
   PathParams,
   PathSubgraph,
-  ReflexionParams,
-  ReflexionResponse,
-  ReflexionView,
   Relation,
   SourceResponse,
   SymbolHit,
@@ -220,41 +216,17 @@ export function dataModelOptions(params: DataModelParams): {
   };
 }
 
-/** 聚类参数（Bridge `GET /api/view/cluster`）：过滤器摊平，其余字段与 core 同名。 */
-export function clusterQuery(params: ClusterParams): Record<string, QueryValue> {
+/**
+ * `karta.arch.toml` 草案参数（core `ArchInitOptions`）。
+ *
+ * 只带调用方显式给出的字段：未给出的 `max_modules` / `max_rules` 由后端
+ * `ArchInitOptions::default()` 决定；Bridge 查询串与 WASM options JSON 共用这一份口径。
+ */
+export function archDraftOptions(params: ArchDraftParams): ArchDraftParams {
   return {
-    resolution: params.resolution,
-    hide_isolated: params.hide_isolated,
-    min_cluster_size: params.min_cluster_size,
-    limit: params.limit,
-    ...filterQuery(params),
-  };
-}
-
-/** WASM 侧口径：组装完整的 core `ClusterOptions` JSON。 */
-export function clusterOptions(params: ClusterParams): {
-  filters: ViewFilters;
-  resolution: number;
-  hide_isolated: boolean;
-  min_cluster_size: number;
-  limit: number;
-} {
-  return {
-    filters: filtersOf(params),
-    resolution: params.resolution,
-    hide_isolated: params.hide_isolated,
-    min_cluster_size: params.min_cluster_size,
-    limit: params.limit,
-  };
-}
-
-/** 逻辑反射参数（Bridge `GET /api/view/reflexion`）。 */
-export function reflexionQuery(params: ReflexionParams): Record<string, QueryValue> {
-  return {
-    scope: params.scope,
-    violations_only: params.violations_only,
-    limit: params.limit,
-    ...filterQuery(params),
+    hide_tests: params.hide_tests,
+    ...(params.max_modules !== undefined ? { max_modules: params.max_modules } : {}),
+    ...(params.max_rules !== undefined ? { max_rules: params.max_rules } : {}),
   };
 }
 
@@ -277,21 +249,6 @@ export function flowOptions(params: FlowParams): {
     max_depth: params.max_depth,
     max_nodes: params.max_nodes,
     include_callers: params.include_callers,
-  };
-}
-
-/** WASM 侧口径：`ArchSpec` 由宿主/前端提供，WASM 不带 TOML 解析。 */
-export function reflexionOptions(params: ReflexionParams): {
-  filters: ViewFilters;
-  scope: string | null;
-  violations_only: boolean;
-  limit: number;
-} {
-  return {
-    filters: filtersOf(params),
-    scope: params.scope,
-    violations_only: params.violations_only,
-    limit: params.limit,
   };
 }
 
@@ -456,21 +413,6 @@ export class HttpBridgeClient implements DataClient {
   }
 
   /**
-   * 业务域聚类：Bridge 直接返回 core `ClusterView`，不做本地补节点/改名。
-   */
-  cluster(params: ClusterParams): Promise<ClusterView> {
-    return this.request(`/api/view/cluster?${queryString(clusterQuery(params))}`);
-  }
-
-  /**
-   * 四态逻辑反射：配置由 Bridge 在工作区根读取 `karta.arch.toml`。
-   * 缺配置时返回 `configured: false`（不是 404/500），视图据此给诚实空态。
-   */
-  reflexion(params: ReflexionParams): Promise<ReflexionResponse> {
-    return this.request(`/api/view/reflexion?${queryString(reflexionQuery(params))}`);
-  }
-
-  /**
    * 异步事件流：Bridge 直接返回 core `EventsView`，不做本地补边或改名。
    */
   events(params: EventsParams): Promise<EventsView> {
@@ -482,14 +424,9 @@ export class HttpBridgeClient implements DataClient {
     return this.request(`/api/export?${queryString(exportQuery(params))}`);
   }
 
-  /** `karta.arch.toml` 草案：只读，不写磁盘。 */
-  archDraft(params: ClusterParams): Promise<ArchDraft> {
-    return this.request(`/api/arch/draft?${queryString({
-      resolution: params.resolution,
-      min_cluster_size: params.min_cluster_size,
-      hide_tests: params.hide_tests,
-      relations: params.relations,
-    })}`);
+  /** `karta.arch.toml` 草案：只读，不写磁盘；返回 `{ content, modules, format: "toml" }`。 */
+  archDraft(params: ArchDraftParams): Promise<ArchDraft> {
+    return this.request(`/api/arch/draft?${queryString(archDraftOptions(params))}`);
   }
 
   /**
@@ -622,7 +559,7 @@ export interface WasmLoadOptions {
   manifestUrl?: string | undefined;
   wasmJsUrl?: string | undefined;
   wasmUrl?: string | undefined;
-  /** 宿主解析好的 `ArchSpec` JSON（离线反射用）；缺省表示没有规则文件。 */
+  /** 宿主解析好的 `ArchSpec` JSON（离线域治理用）；缺省表示没有规则文件。 */
   archSpec?: string | null;
   /** 可选原始 v2 TOML；提供后离线补丁可保留注释与键序。 */
   archToml?: string | null;
@@ -919,56 +856,21 @@ export class WasmClient implements DataClient {
     return this.project({ method: "data_model", options: JSON.stringify(dataModelOptions(params)) });
   }
 
-  cluster(params: ClusterParams): Promise<ClusterView> {
-    return this.project({ method: "cluster", options: JSON.stringify(clusterOptions(params)) });
-  }
-
-  /**
-   * 离线 WASM 模式没有工作区文件访问，也没有 `toml` 依赖：
-   * 这里返回明确状态而不是伪造/空视图，UI 据此提示改用 Bridge 模式。
-   */
-  async reflexion(params: ReflexionParams, specJson?: string): Promise<ReflexionResponse> {
-    const spec = specJson ?? this.archSpecJson;
-    if (spec === null) {
-      return {
-        configured: false,
-        config_path: "karta.arch.toml",
-        view: null,
-        error: null,
-        hints: [
-          "离线模式没有工作区文件：把 ArchSpec 传进来（?archspec=<url> 或在上方粘贴 karta.arch.toml）后即可反射。",
-        ],
-      };
-    }
-    // 引擎抛错会经 worker 序列化后 reject，`useData` 才能落到错误分支而不是把渲染打崩。
-    const view = await this.project<ReflexionView>({
-      method: "reflexion",
-      spec,
-      options: JSON.stringify(reflexionOptions(params)),
-    });
-    return {
-      configured: true,
-      config_path: specJson === undefined ? "archspec.json" : "粘贴的 karta.arch.toml",
-      view,
-      error: null,
-      hints: [],
-    };
-  }
-
   events(params: EventsParams): Promise<EventsView> {
     return this.project({ method: "events", options: JSON.stringify(eventsOptions(params)) });
   }
 
-  /**
-   * 离线导出：纯内存算完直接返回 DSL 文本，不需要 Bridge。
-   * 唯一缺口是 `reflexion`——它要宿主解析好的 `karta.arch.toml`，WASM 里没有 TOML 解析。
-   */
+  /** 离线导出：纯内存算完直接返回 DSL 文本，不需要 Bridge。 */
   exportDiagram(params: ExportParams): Promise<ExportDocument> {
     return this.project({ method: "export_diagram", request: JSON.stringify(params) });
   }
 
-  archDraft(_params: ClusterParams): Promise<ArchDraft> {
-    return Promise.reject(new Error("离线 WASM 模式不能生成 karta.arch.toml 草案：请用 `karta arch init` 或 Bridge 模式。"));
+  /**
+   * 离线草案：`VizEngine::arch_draft(options_json)` 纯内存生成，返回与 Bridge
+   * 同一形状的 `{ content, modules, format: "toml" }`；缺省值由 Rust 侧统一。
+   */
+  archDraft(params: ArchDraftParams): Promise<ArchDraft> {
+    return this.project({ method: "archDraft", options: JSON.stringify(archDraftOptions(params)) });
   }
 
   audit(): Promise<AuditOverlay> {

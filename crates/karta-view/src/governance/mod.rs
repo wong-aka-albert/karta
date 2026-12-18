@@ -12,8 +12,9 @@ pub use crate::domain::shared::arch_spec::{
     ALLOWLIST_VIOLATION_REASON, ARCH_SPEC_FILE, ARCH_SPEC_VERSION, AbsentRule, AllowedDepSpec,
     ApiSurfaceCheck, ArchDomain, ArchDomainKind, ArchMode, ArchModule, ArchRule, ArchSpec,
     DEFAULT_MODULE_FILES, DEFAULT_REFLEXION_LIMIT, DEFAULT_UNMAPPED_LIMIT, DiscoveryConfig,
-    DomainAnchors, DomainTree, ReflexionEdge, ReflexionModule, ReflexionOptions, ReflexionState,
-    ReflexionSummary, ReflexionView, UnmappedFile, glob_match, reflexion_view, relation_token,
+    DomainAnchors, DomainTree, ReflexionEdge, ReflexionEdgeStates, ReflexionEvaluation,
+    ReflexionModule, ReflexionOptions, ReflexionState, ReflexionSummary, ReflexionView,
+    UnmappedFile, evaluate_reflexion, glob_match, reflexion_view, relation_token,
 };
 pub use arch_baseline::{
     ARCH_BASELINE_FILE, ARCH_BASELINE_SCHEMA, ArchBaseline, BaselineDiff, BaselineEntry,

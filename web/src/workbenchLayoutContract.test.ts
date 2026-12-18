@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const viewsDir = fileURLToPath(new URL("./views", import.meta.url));
 const stylesEntry = fileURLToPath(new URL("./styles.css", import.meta.url));
 
-/** 12 个用户可见视图文件（按二级业务域归位）：全部必须直接使用共享 ViewShell。 */
+/** 11 个用户可见视图文件（按二级业务域归位）：全部必须直接使用共享 ViewShell。 */
 const VIEW_FILES = [
   "arch/ArchView.tsx",
   "dsm/DsmView.tsx",
@@ -17,7 +17,6 @@ const VIEW_FILES = [
   "domains/DomainGovernanceView.tsx",
   "domains/TreemapView.tsx",
   "domains/DomainAlignmentView.tsx",
-  "domains/ReflexionView.tsx",
   "flow/FlowView.tsx",
 ];
 
@@ -41,7 +40,7 @@ function stripComments(source: string): string {
 }
 
 describe("工作台布局契约：静态守门", () => {
-  it("12 个视图全部直接渲染唯一 ViewShell", () => {
+  it("11 个视图全部直接渲染唯一 ViewShell", () => {
     for (const file of VIEW_FILES) {
       const source = stripComments(readFileSync(`${viewsDir}/${file}`, "utf8"));
       expect(source, `${file} 必须使用共享 ViewShell`).toContain("<ViewShell");
@@ -60,7 +59,7 @@ describe("工作台布局契约：静态守门", () => {
       "treemap-crumb-bar",
     ];
     const files = viewSourceFiles(viewsDir);
-    expect(files.length).toBeGreaterThanOrEqual(12);
+    expect(files.length).toBeGreaterThanOrEqual(11);
     for (const name of files) {
       const source = stripComments(readFileSync(`${viewsDir}/${name}`, "utf8"));
       for (const token of forbidden) {
@@ -186,7 +185,8 @@ describe("工作台布局契约：静态守门", () => {
       "views/domains/DomainAuditQueue.tsx",
       "components/shell/LeftSidebar.tsx",
       "views/data-model/DataModelView.tsx",
-      "views/domains/ReflexionView.tsx",
+      "views/domains/DomainGovernanceView.tsx",
+      "views/domains/ArchDraftDialog.tsx",
       "views/dsm/DsmLocalGraph.tsx",
     ]) {
       expect(readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)), "utf8")).not.toContain('className="primary-button"');
