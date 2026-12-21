@@ -68,13 +68,28 @@ export const DATA_MODEL_LEGEND_ITEMS: readonly LegendItem[] = [
 
 /** 蝴蝶流：双向调用上下文的方向与线型。 */
 export const BUTTERFLY_LEGEND_ITEMS: readonly LegendItem[] = [
-  { swatch: "solid", label: "实线 = calls" },
-  { swatch: "dashed", label: "虚线 = implements / inherits" },
-  { swatch: "text", symbol: "┄", label: "点线 = imports / references / uses" },
+  { swatch: "solid", label: "实线 = 函数调用（calls）" },
+  { swatch: "dashed", color: "var(--sem-trait)", label: "虚线 = 接口实现 / 类型继承（implements / inherits）" },
+  { swatch: "text", symbol: "┄", color: "var(--edge-ref)", label: "点线 = 导入 / 引用 / 弱使用（imports / references / uses）" },
+  { swatch: "text", symbol: "┄", color: "var(--sem-struct)", label: "点线 = 字段组合（has_field）" },
   { swatch: "text", symbol: "←", label: "左 = 调用方（上游）· 中 = 焦点 · 右 = 被调方（下游）" },
 ];
 
 /** 路径追踪：激活路径与边编号。 */
+/** 方向切换时保持方位说明与 ELK / Handle 一致。 */
+export function butterflyLegendItems(direction: "DOWN" | "RIGHT"): readonly LegendItem[] {
+  return [
+    ...BUTTERFLY_LEGEND_ITEMS.slice(0, -1),
+    {
+      swatch: "text",
+      symbol: direction === "RIGHT" ? "←" : "↑",
+      label: direction === "RIGHT"
+        ? "左 = 调用方（上游）· 中 = 焦点 · 右 = 被调方（下游）"
+        : "上 = 调用方（上游）· 中 = 焦点 · 下 = 被调方（下游）",
+    },
+  ];
+}
+
 export const PATH_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "solid", color: "var(--sem-struct)", label: "蓝色粗线 = 当前选中路径" },
   { swatch: "solid", color: "var(--edge-default)", label: "灰线 = 其余可达边" },

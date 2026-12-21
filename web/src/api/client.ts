@@ -44,6 +44,7 @@ import type {
   Relation,
   SourceResponse,
   SymbolHit,
+  SymbolTreeLevel,
   TreemapParams,
   TreemapView,
   ViewFilters,
@@ -365,6 +366,10 @@ export class HttpBridgeClient implements DataClient {
 
   search(query: string, kind?: string, limit = 20): Promise<{ hits: SymbolHit[] }> {
     return this.request(`/api/search?${queryString({ q: query, kind, limit })}`);
+  }
+
+  symbolTree(path: string | null): Promise<SymbolTreeLevel> {
+    return this.request(`/api/symbol-tree?${queryString({ path })}`);
   }
 
   arch(params: ArchParams): Promise<ArchitectureView> {
@@ -692,6 +697,10 @@ export class WasmClient implements DataClient {
 
   search(query: string, kind?: string, limit = 20): Promise<{ hits: SymbolHit[] }> {
     return this.project({ method: "search", query, kind: kind ?? null, limit });
+  }
+
+  symbolTree(path: string | null): Promise<SymbolTreeLevel> {
+    return this.project({ method: "symbol_tree", path });
   }
 
   arch(params: ArchParams): Promise<ArchitectureView> {

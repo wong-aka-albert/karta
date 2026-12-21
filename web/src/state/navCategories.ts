@@ -2,7 +2,7 @@
  * 顶栏三大核心工作台、「工作台最近访问形态」记忆与锚定浮层的键盘语义。
  *
  * 本文件包含:
- * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 11 个子视图的纯数据映射;
+ * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 10 个子视图的纯数据映射;
  * - [`VIEW_DESCRIPTIONS`]/[`subviewDescription`] —浮层里每个子视图的一句话说明;
  * - [`categoryOfView`]/[`isViewKind`]/[`viewsOfCategory`]/[`targetViewForCategory`] —纯函数派生，
  *   不改 URL 中扁平 `v=` 的语义;
@@ -11,7 +11,7 @@
  *
  * 约束（ADR-2，`docs/three-core-views-design.md`）:
  * - 顶栏只有 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态；
- * - 11 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
+ * - 10 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
  * - URL 的 `#v=` 取值为**子形态 ID**（`architecture` … `events`）；工作台由
  *   [`categoryOfView`] 纯函数派生，URL 里不出现工作台 ID，也不存在别名或平行入口。
  */
@@ -40,9 +40,9 @@ export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
   {
     id: "dependencies",
     label: "依赖全景",
-    summary: "多粒度复合拓扑、DSM 矩阵，以及契约/数据表/事件通道的跨边界下钻",
-    // 图 1：复合拓扑 ↔ DSM ↔ 局部 Butterfly/Path 下钻 + 跨边界通道过滤。
-    views: ["architecture", "dsm", "contracts", "data_model", "events", "butterfly", "path"],
+    summary: "多粒度复合拓扑、DSM 矩阵，以及契约/数据表/事件通道与符号关系的跨边界下钻",
+    // 图 1：复合拓扑 ↔ DSM ↔ 符号关系（邻域 / 路径）下钻 + 跨边界通道过滤。
+    views: ["architecture", "dsm", "contracts", "data_model", "events", "butterfly"],
   },
   {
     id: "domains",
@@ -66,8 +66,7 @@ export const VIEW_LABELS: Record<ViewKind, string> = {
   treemap: "Treemap",
   events: "异步事件流",
   flow: "业务流程",
-  butterfly: "蝴蝶流",
-  path: "路径追踪",
+  butterfly: "符号关系",
   domain_governance: "业务域边界",
   alignment: "物理-逻辑 Alluvial",
   contracts: "接口契约",
@@ -81,8 +80,7 @@ export const VIEW_DESCRIPTIONS: Record<ViewKind, string> = {
   treemap: "按代码体积铺排并着色依赖",
   events: "发布方 → 事件通道 → 消费方的异步消息链路",
   flow: "从业务入口展开的请求管道、分支终态与副作用（四形态）",
-  butterfly: "选中符号的上下游调用扇面",
-  path: "两个符号之间的最短依赖链",
+  butterfly: "单点上下游邻域扇面与两点最短依赖路径",
   domain_governance: "Entrypoint / ExportedApi / Internal / DataAccess 四角色分区与 Shared Dock（默认）",
   alignment: "物理目录到逻辑域的流带、错位文件与 V-measure / DoS / DoF",
   contracts: "HTTP / RPC / MCP 端点与处理方",
@@ -96,15 +94,15 @@ export function subviewDescription(view: ViewKind): string {
 const ALL_VIEWS: readonly ViewKind[] = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
 const viewSet = new Set<string>(ALL_VIEWS);
 
-/** 扁平 `v=` 值的合法集合：11 个子形态 ID。 */
+/** 扁平 `v=` 值的合法集合：10 个子形态 ID。 */
 export function isViewKind(value: string | null | undefined): value is ViewKind {
   return value !== null && value !== undefined && viewSet.has(value);
 }
 
 /**
- * 形态 → 工作台（11 个子形态全覆盖）。
+ * 形态 → 工作台（10 个子形态全覆盖）。
  *
- * - `dependencies`：architecture / dsm / contracts / data_model / events / butterfly / path；
+ * - `dependencies`：architecture / dsm / contracts / data_model / events / butterfly；
  * - `domains`：domain_governance / treemap / alignment；
  * - `flow`：flow。
  *
@@ -119,7 +117,6 @@ export function categoryOfView(view: ViewKind): ViewCategory {
     case "data_model":
     case "events":
     case "butterfly":
-    case "path":
       return "dependencies";
     case "domain_governance":
     case "alignment":

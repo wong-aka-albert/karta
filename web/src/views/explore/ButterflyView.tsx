@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Background,
   Handle,
   Position,
-  ReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -19,24 +17,18 @@ import { useElkLayout } from "../../layout/useElkLayout";
 import { kindIcon, semanticCategory, shortPath, visibilityOf, type InspectorNode } from "../../shared/ui";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../../layout/routes";
-import { useInteractiveGraph } from "../../hooks/useInteractiveGraph";
-import { SPACE_PAN_CLASS, useSpacePan } from "../../hooks/canvasViewport";
-import { CanvasLegend } from "../../components/base/CanvasLegend";
-import { BUTTERFLY_LEGEND_ITEMS } from "../../components/base/legendItems";
-import {
-  FlowCanvasControlIsland,
-  MetricsPopover,
-  ViewContextPath,
-  ViewShell,
-} from "../../components/shell/ViewShell";
+import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
+import { butterflyLegendItems } from "../../components/base/legendItems";
+import { MetricsPopover, ViewContextPath, ViewShell } from "../../components/shell/ViewShell";
+import { GraphStage } from "../../components/shell/GraphStage";
+import { PathQueryPane } from "./PathQueryPane";
+import { butterflyEdgeEndpoints, butterflyEdgeVisual, butterflyNodeKey } from "./butterflyShared";
 
 interface Props {
   client: DataClient;
   recipe: ViewRecipe;
   audit: AuditOverlay | null;
   impact: ImpactOverlay | null;
-  canBack: boolean;
-  onBack(): void;
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
@@ -44,6 +36,7 @@ interface Props {
 
 type CardNode = Node<{
   context: import("../../api/types").ContextNode;
+  direction: "DOWN" | "RIGHT";
   pinned: boolean;
   impactDepth: number | null;
   auditFlag: boolean;
@@ -56,9 +49,11 @@ function ButterflyCard({ data, selected }: NodeProps<CardNode>) {
   const category = semanticCategory(node.kind);
   const visibility = visibilityOf(node.signature);
   const impactTag = impactLabel(data.impactDepth);
+  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
+  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   return (
     <div className={`symbol-card sem-${category} side-${node.side} ${selected ? "selected" : ""} ${impactClass(data.impactDepth)} ${data.auditFlag ? "audit-flag" : ""}`}>
-      <Handle type="target" position={Position.Left} />
+      <Handle type="target" position={targetPos} />
       <div className="card-kicker">
         <span>{node.side === "focus" ? "当前焦点" : node.side === "inbound" ? "调用方" : "被调方"} · d{node.depth}</span>
         <span>{node.kind}</span>
@@ -73,10 +68,17 @@ function ButterflyCard({ data, selected }: NodeProps<CardNode>) {
       <div className="card-path" title={`${node.file}:${node.line}`}>{shortPath(node.file, 26)}:{node.line}</div>
       <div className="card-metrics tabular"><span>↓{node.in_degree}</span><span>↑{node.out_degree}</span></div>
       <div className="card-actions">
-        <button onClick={(event) => { event.stopPropagation(); data.onPin(); }}>{data.pinned ? "已 Pin" : "Pin"}</button>
-        {node.side !== "focus" && <button onClick={(event) => { event.stopPropagation(); data.onExpand(); }}>展开</button>}
+        {node.side === "focus" ? (
+          <button onClick={(event) => { event.stopPropagation(); data.onPin(); }}>{data.pinned ? "取消 Pin" : "Pin 焦点"}</button>
+        ) : (
+          <button
+            disabled={data.pinned}
+            title={data.pinned ? "取消固定焦点后可切换焦点" : "将此符号设为下一个焦点"}
+            onClick={(event) => { event.stopPropagation(); data.onExpand(); }}
+          >展开</button>
+        )}
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
@@ -100,9 +102,31 @@ export function inspectorFromContext(node: import("../../api/types").ContextNode
   };
 }
 
-export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, onRecipe, onNode, onEdge }: Props) {
-  const spacePan = useSpacePan();
+/**
+ * 符号关系主视图（原蝴蝶流与路径追踪收敛后的唯一入口）。
+ *
+ * 保留蝴蝶流的画布骨架与冷启动 Top 10 枢纽交互，通过 `recipe.exploreMode`
+ * 在「邻域」（单点双向扇面）与「路径」（两点最短可达链）两种查询间切换。
+ */
+export function ButterflyView(props: Props) {
+  if (props.recipe.exploreMode === "path") {
+    return (
+      <PathQueryPane
+        client={props.client}
+        recipe={props.recipe}
+        audit={props.audit}
+        impact={props.impact}
+        onNode={props.onNode}
+        onEdge={props.onEdge}
+      />
+    );
+  }
+  return <NeighborhoodPane {...props} />;
+}
+
+function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onEdge }: Props) {
   const [pinned, setPinned] = useState(false);
+  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
   const [lod, setLod] = useState<"macro" | "mid" | "micro">("mid");
   const params = useMemo(() => butterflyParams(recipe), [recipe]);
   const query = useData(() => client.butterfly(params), [client, params]);
@@ -110,35 +134,34 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
   useEffect(() => setPinned(false), [recipe.focus]);
 
   const graph = useMemo<ElkNode | null>(() => {
-    if (!data || !data.target) return null;
+    if (!data || !data.target || data.nodes.length === 0) return null;
     return {
       id: "root",
-      children: data.nodes.map((node) => ({ id: `${node.side}:${node.id}`, width: 260, height: 142 })),
+      children: data.nodes.map((node) => ({ id: butterflyNodeKey(node.side, node.id), width: 260, height: 142 })),
       edges: data.edges.map((edge, index) => {
-        const source = data.nodes.find((node) => node.id === edge.src);
-        const target = data.nodes.find((node) => node.id === edge.dst);
+        const endpoints = butterflyEdgeEndpoints(edge);
         return {
           id: `e${index}`,
-          sources: [`${source?.side ?? "outbound"}:${edge.src}`],
-          targets: [`${target?.side ?? "inbound"}:${edge.dst}`],
+          sources: [endpoints.source],
+          targets: [endpoints.target],
         };
       }),
     };
   }, [data]);
   const options = useMemo(() => ({
     "elk.algorithm": "elk.layered",
-    "elk.direction": "RIGHT",
+    "elk.direction": direction,
     "elk.spacing.nodeNode": "32",
     "elk.layered.spacing.nodeNodeBetweenLayers": "72",
     "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
     ...ORTHOGONAL_ROUTING_OPTIONS,
-  }), []);
+  }), [direction]);
   const layout = useElkLayout(graph, options);
 
   const baseNodes = useMemo<CardNode[]>(() => {
     if (!data) return [];
     return data.nodes.flatMap((context) => {
-      const key = `${context.side}:${context.id}`;
+      const key = butterflyNodeKey(context.side, context.id);
       const position = layout.positions[key];
       if (!position) return [];
       return [{
@@ -149,53 +172,40 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
         height: position.height,
         data: {
           context,
+          direction,
           pinned,
           impactDepth: impactDepth(impact, context.id, context.file, context.file),
           auditFlag: auditFlag(audit, context.id, context.file, context.file),
           onPin: () => setPinned((value) => !value),
           onExpand: () => {
-            if (!pinned) onRecipe({ ...recipe, view: "butterfly", focus: context.id });
+            if (!pinned) onRecipe({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: context.id });
           },
         },
       }];
     });
-  }, [data, layout.positions, pinned, onRecipe, recipe, audit, impact]);
+  }, [data, layout.positions, direction, pinned, onRecipe, recipe, audit, impact]);
 
-  const recommendations = useMemo(() => {
-    const typeKinds = new Set(["class", "interface", "type", "trait", "struct", "enum"]);
-    return (data?.recommendations ?? []).filter((entry) => !recipe.typeOnly || typeKinds.has(entry.kind));
-  }, [data, recipe.typeOnly]);
+  // 推荐与焦点投影共用后端类型集合；前端不再维护第二套 kind 白名单。
+  const recommendations = data?.recommendations ?? [];
 
   const baseEdges = useMemo<ButterflyFlowEdge[]>(() => {
     if (!data) return [];
-    return data.edges.flatMap((edge, index) => {
-      const source = data.nodes.find((node) => node.id === edge.src);
-      const target = data.nodes.find((node) => node.id === edge.dst);
-      if (!source || !target) return [];
-      const id = `e${index}`;
-      const isImpl = edge.relation === "implements" || edge.relation === "inherits";
-      const isRef = edge.relation === "imports" || edge.relation === "references" || edge.relation === "uses";
-      const stroke = isImpl
-        ? "var(--sem-trait)"
-        : isRef
-          ? "var(--edge-ref)"
-          : "var(--edge-default)";
-      const strokeDasharray = isImpl ? "6 4" : isRef ? "2 3" : undefined;
-      return [{
-        id,
+    return data.edges.map((edge, index) => {
+      const endpoints = butterflyEdgeEndpoints(edge);
+      const route = layout.edges[`e${index}`];
+      return {
+        id: `e${index}`,
         type: "elk",
-        source: `${source.side}:${source.id}`,
-        target: `${target.side}:${target.id}`,
-        data: { ...edge, curved: true },
+        ...endpoints,
+        data: { ...edge, ...(route ? { route } : {}), curved: true },
         ...(edge.relation !== "calls" ? { label: edge.relation } : {}),
         style: {
-          stroke,
+          ...butterflyEdgeVisual(edge.relation),
           strokeWidth: edge.confidence === "EXTRACTED" ? 1.6 : 1.3,
-          strokeDasharray,
         },
-      }];
+      };
     });
-  }, [data]);
+  }, [data, layout.edges]);
 
   const spotlight = useMemo(() => {
     if (!data) return null;
@@ -203,7 +213,7 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
       audit,
       impact,
       data.nodes.map((node) => ({
-        nodeId: `${node.side}:${node.id}`,
+        nodeId: butterflyNodeKey(node.side, node.id),
         matchId: node.id,
         file: node.file,
         path: node.file,
@@ -212,6 +222,12 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
   }, [data, audit, impact]);
 
   const interaction = useInteractiveGraph(baseNodes, baseEdges, spotlight);
+  const fitIdentity = useMemo(
+    () => (data && !layout.loading && baseNodes.length > 0
+      ? `butterfly:${data.target ?? ""}:${direction}:${layoutSignature(baseNodes)}`
+      : null),
+    [baseNodes, data, direction, layout.loading],
+  );
 
   if (!recipe.focus) {
     const hubSummary = (
@@ -226,7 +242,12 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
       />
     );
     return (
-      <ViewShell className="hub-picker" ariaLabel="蝴蝶流枢纽选择" summaryPill={hubSummary}>
+      <ViewShell
+        className="hub-picker"
+        ariaLabel="蝴蝶流枢纽选择"
+        contextPath={<ViewContextPath items={[{ label: "枢纽候选", current: true, title: "当前视图根：Top 10 枢纽候选" }]} />}
+        summaryPill={hubSummary}
+      >
         <div className="hub-intro">
           <span className="eyebrow">选择枢纽符号</span>
           <h2>选择一个枢纽符号</h2>
@@ -254,9 +275,14 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
     <ViewContextPath
       items={[
         {
-          label: "← 返回",
-          title: canBack ? "返回上一个焦点或视图" : "没有浏览历史，返回 Top 10 枢纽列表",
-          onClick: onBack,
+          label: "枢纽候选",
+          title: "清除当前焦点，回到本视图的 Top 10 枢纽候选",
+          onClick: () => onRecipe({
+            ...recipe,
+            view: "butterfly",
+            exploreMode: "neighborhood",
+            focus: null,
+          }),
         },
         { label: recipe.focus, current: true, title: recipe.focus },
       ]}
@@ -273,7 +299,7 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
         { label: "节点 / 边", value: `${data.nodes.length} / ${data.edges.length}`, hint: "当前入图的上下文规模" },
         { label: "镜头", value: recipe.typeOnly ? "Type / Trait" : "全部符号", hint: "Type / Trait 镜头在左栏切换" },
         { label: "预算截断", value: data.truncated ? "已截断" : "未截断", tone: data.truncated ? "warn" : "default", hint: "双向深度与枢纽预算" },
-        { label: "Pin 状态", value: pinned ? "已 Pin（后续点数不自动切换焦点）" : "未 Pin", hint: "卡片内 Pin 按钮勾选" },
+        { label: "Pin 状态", value: pinned ? "已 Pin（展开不会切换焦点）" : "未 Pin", hint: "仅焦点卡片提供 Pin / 取消 Pin" },
       ]}
     >
       {data.truncated && (
@@ -304,6 +330,17 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
       </ViewShell>
     );
   }
+  if (data.nodes.length === 0) {
+    return (
+      <ViewShell className="flow-view" ariaLabel="蝴蝶流" contextPath={contextPath} summaryPill={summaryPill}>
+        <div className="view-message">
+          {recipe.typeOnly
+            ? "当前焦点不是 Type / Trait 镜头可展示的类型符号；请关闭镜头，或改选 struct / enum / trait / impl / type_alias。"
+            : "当前焦点在所用过滤与跳数下没有可展示的符号上下文。"}
+        </div>
+      </ViewShell>
+    );
+  }
   if (layout.error) {
     return (
       <ViewShell className="flow-view" ariaLabel="蝴蝶流" contextPath={contextPath}>
@@ -321,46 +358,37 @@ export function ButterflyView({ client, recipe, audit, impact, canBack, onBack, 
       {...(banner ? { banner } : {})}
     >
       <div className="view-canvas-wrap">
-        <ReactFlow
-          className={spacePan ? SPACE_PAN_CLASS : undefined}
+        <GraphStage<CardNode, ButterflyFlowEdge>
           nodes={interaction.nodes}
           edges={interaction.edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          onNodesChange={interaction.onNodesChange}
-          onMove={(_: unknown, viewport: Viewport) => {
-            setLod(viewport.zoom < 0.52 ? "macro" : viewport.zoom >= 1.32 ? "micro" : "mid");
-          }}
-          elevateEdgesOnSelect
-          fitView
-          fitViewOptions={{ padding: 0.1, minZoom: 0.15, maxZoom: 1 }}
-          minZoom={0.15}
-          maxZoom={1.8}
-          nodesDraggable={!spacePan}
-          nodesConnectable={false}
-          onPaneClick={interaction.clearSelection}
-          onNodeClick={(_, node) => {
-            interaction.selectNode(node.id);
-            onNode(inspectorFromContext(node.data.context));
-          }}
-          onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-          onNodeMouseLeave={() => interaction.hoverNode(null)}
-          onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-          onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-          onEdgeClick={(_, edge) => {
-            interaction.selectEdge(edge.id);
+          interaction={interaction}
+          onNodeClick={(node) => onNode(inspectorFromContext(node.data.context))}
+          onEdgeClick={(edge) => {
             const link = edge.data as PathEdge | undefined;
             if (link) onEdge(`${link.src} → ${link.dst}`, [link]);
           }}
-        >
-          <Background gap={24} size={1} color="var(--grid-dot)" />
-          <CanvasLegend title="蝴蝶流图例" items={BUTTERFLY_LEGEND_ITEMS} />
-          <FlowCanvasControlIsland
-            onReset={interaction.resetLayout}
-            canReset={interaction.canReset}
-            fitPadding={0.1}
-          />
-        </ReactFlow>
+          legendTitle="蝴蝶流图例"
+          legendItems={butterflyLegendItems(direction)}
+          fitIdentity={fitIdentity}
+          direction={direction}
+          onToggleDirection={() => setDirection((previous) => previous === "DOWN" ? "RIGHT" : "DOWN")}
+          miniMap={baseNodes.length > 6}
+          miniMapLabel="符号关系邻域缩略图"
+          minZoom={0.15}
+          maxZoom={1.8}
+          elevateEdgesOnSelect
+          fitView
+          fitViewOptions={{ padding: 0.12, minZoom: 0.15, maxZoom: 1 }}
+          onInit={(instance) => {
+            const zoom = instance.getViewport().zoom;
+            setLod(zoom < 0.52 ? "macro" : zoom >= 1.32 ? "micro" : "mid");
+          }}
+          onMove={(_: unknown, viewport: Viewport) => {
+            setLod(viewport.zoom < 0.52 ? "macro" : viewport.zoom >= 1.32 ? "micro" : "mid");
+          }}
+        />
       </div>
     </ViewShell>
   );

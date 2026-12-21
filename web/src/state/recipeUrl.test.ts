@@ -14,7 +14,8 @@ function normalizeFlow(recipe: ViewRecipe): ViewRecipe {
 describe("View Recipe URL 持久化", () => {
   it("所有语义字段完整往返且坐标不存在", () => {
     const recipe = defaultRecipe();
-    recipe.view = "path";
+    recipe.view = "butterfly";
+    recipe.exploreMode = "path";
     recipe.focus = "src/lib.rs::run";
     recipe.from = "a";
     recipe.to = "b";
@@ -98,7 +99,7 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.view).toBe("architecture");
     expect(decoded.hopsIn).toBe(1);
     expect(decoded.hopsOut).toBe(3);
-    expect(decoded.pathDepth).toBe(4);
+    expect(decoded.pathDepth).toBe(0);
     expect(decoded.filters.relations).toEqual(["calls"]);
     expect(decoded.flowDepth).toBe(defaultRecipe().flowDepth);
     expect(decoded.flowHideTests).toBe(true);
@@ -113,6 +114,36 @@ describe("View Recipe URL 持久化", () => {
     expect("domainScope" in legacy).toBe(false);
     expect(serializeRecipe(legacy)).not.toContain("domain_id");
     expect(serializeRecipe(legacy)).not.toContain("domain_scope");
+  });
+
+  it("邻域允许单侧 0 跳，并把非法的 0/0 确定性归一化为 0/1", () => {
+    const outboundOnly = parseRecipe("v=butterfly&in=0&out=2");
+    expect(outboundOnly.hopsIn).toBe(0);
+    expect(outboundOnly.hopsOut).toBe(2);
+    const inboundOnly = parseRecipe("v=butterfly&in=2&out=0");
+    expect(inboundOnly.hopsIn).toBe(2);
+    expect(inboundOnly.hopsOut).toBe(0);
+    expect(serializeRecipe(outboundOnly)).toContain("in=0");
+    expect(serializeRecipe(inboundOnly)).toContain("out=0");
+
+    const invalid = normalizeRecipe({ ...defaultRecipe(), hopsIn: 0, hopsOut: 0 });
+    expect(invalid.hopsIn).toBe(0);
+    expect(invalid.hopsOut).toBe(1);
+    expect(parseRecipe("v=butterfly&in=0&out=0")).toMatchObject({ hopsIn: 0, hopsOut: 1 });
+  });
+
+  it("路径默认不限深度，缺省/0 不污染 URL，旧正整数深度仍可往返", () => {
+    const unlimited = defaultRecipe();
+    expect(unlimited.pathDepth).toBe(0);
+    expect(parseRecipe("v=butterfly&explore_mode=path").pathDepth).toBe(0);
+    expect(parseRecipe("v=butterfly&explore_mode=path&depth=0").pathDepth).toBe(0);
+    expect(parseRecipe("v=butterfly&explore_mode=path&depth=-2").pathDepth).toBe(0);
+    expect(parseRecipe("v=butterfly&explore_mode=path&depth=4").pathDepth).toBe(0);
+    expect(new URLSearchParams(serializeRecipe(unlimited)).has("depth")).toBe(false);
+    const bounded = parseRecipe("v=butterfly&explore_mode=path&depth=3");
+    expect(bounded.pathDepth).toBe(3);
+    expect(serializeRecipe(bounded)).toContain("depth=3");
+    expect(normalizeRecipe({ ...unlimited, pathDepth: Number.NaN }).pathDepth).toBe(0);
   });
 
   it("contracts 视图的协议/健康态/作用域/前缀/预算完整往返", () => {
@@ -147,13 +178,14 @@ describe("View Recipe URL 持久化", () => {
     expect(parseRecipe("v=data_model").view).toBe("data_model");
     expect(serializeRecipe({ ...defaultRecipe(), view: "data_model" })).toContain("v=data_model");
 
-    const legacy = "v=path&focus=a&from=a&to=b&in=1&out=2&depth=3&expanded=crates%2Fa"
+    const legacy = "v=butterfly&explore_mode=path&focus=a&from=a&to=b&in=1&out=2&depth=3&expanded=crates%2Fa"
       + "&hide_tests=0&extracted=1&relations=calls,references&reduce=1&expand_cross=0"
       + "&type=0&audit=0&impact=0&lane=file&flow_depth=6&max_steps=200&max_nodes=90"
       + "&flow_hide_tests=0&collapse_same_lane=1&collapse_fanout_over=12&flow_mode=topology"
       + "&domain_limit=120&domain_hide_tests=0&hide_isolated=0&hide_scaffolding=0&signature_refs=1";
     const decoded = parseRecipe(`#${legacy}`);
-    expect(decoded.view).toBe("path");
+    expect(decoded.view).toBe("butterfly");
+    expect(decoded.exploreMode).toBe("path");
     expect(decoded.from).toBe("a");
     expect(decoded.to).toBe("b");
     expect(decoded.pathDepth).toBe(3);
@@ -179,8 +211,8 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.contractHideTests).toBe(true);
   });
 
-  it("旧 7 个视图值全部保持可解析，非法协议/健康态被过滤并收敛预算", () => {
-    for (const view of ["architecture", "dsm", "treemap", "flow", "butterfly", "path"]) {
+  it("现有核心视图值保持可解析，非法协议/健康态被过滤并收敛预算", () => {
+    for (const view of ["architecture", "dsm", "treemap", "flow", "butterfly"]) {
       expect(parseRecipe(`v=${view}`).view).toBe(view);
     }
     const decoded = parseRecipe(
@@ -290,8 +322,8 @@ describe("架构/DSM 作用域与矩阵上限的 URL 往返", () => {
   });
 });
 
-describe("v1 URL 协议：11 个子形态与三工作台", () => {
-  /** 11 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
+describe("v1 URL 协议：10 个子形态与三工作台", () => {
+  /** 10 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
   const VIEW_WORKBENCH: ReadonlyArray<[string, string]> = [
     ["architecture", "dependencies"],
     ["dsm", "dependencies"],
@@ -299,15 +331,14 @@ describe("v1 URL 协议：11 个子形态与三工作台", () => {
     ["data_model", "dependencies"],
     ["events", "dependencies"],
     ["butterfly", "dependencies"],
-    ["path", "dependencies"],
     ["domain_governance", "domains"],
     ["treemap", "domains"],
     ["alignment", "domains"],
     ["flow", "flow"],
   ];
 
-  it("11 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
-    expect(VIEW_WORKBENCH).toHaveLength(11);
+  it("10 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
+    expect(VIEW_WORKBENCH).toHaveLength(10);
     for (const [view, workbench] of VIEW_WORKBENCH) {
       const parsed = parseRecipe(`#v=${view}`);
       expect(parsed.view).toBe(view);
@@ -326,7 +357,7 @@ describe("v1 URL 协议：11 个子形态与三工作台", () => {
       ["#v=data_model&data_mode=erd", "data_model", "dependencies"],
       ["#v=events&event_brokers=kafka", "events", "dependencies"],
       ["#v=butterfly&focus=src/lib.rs::run", "butterfly", "dependencies"],
-      ["#v=path&from=a&to=b&depth=3", "path", "dependencies"],
+      ["#v=butterfly&explore_mode=path&from=a&to=b&depth=3", "butterfly", "dependencies"],
       ["#v=domain_governance&treemap_mode=logical", "domain_governance", "domains"],
       ["#v=domain_governance&domain_violations_only=1", "domain_governance", "domains"],
       ["#v=alignment&treemap_mode=logical", "alignment", "domains"],
@@ -341,7 +372,7 @@ describe("v1 URL 协议：11 个子形态与三工作台", () => {
   });
 
   it("工作台 ID、未知 v= 与已下线的旧形态都不是合法形态：回退默认形态", () => {
-    for (const hash of ["#v=dependencies", "#v=domains", "#v=reflexion", "#v=unknown", ""]) {
+    for (const hash of ["#v=dependencies", "#v=domains", "#v=reflexion", "#v=path", "#v=unknown", ""]) {
       const parsed = parseRecipe(hash);
       expect(isViewKind(parsed.view)).toBe(true);
       expect(parsed.view).toBe("architecture");

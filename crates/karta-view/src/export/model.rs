@@ -433,7 +433,7 @@ pub struct ExportViewOptions {
     pub expand: Vec<String>,
     /// 事件 topic 前缀。
     pub topic_prefix: Option<String>,
-    /// 执行流/路径深度。
+    /// 执行流/路径深度；路径查询的 0 表示不限跳数。
     pub depth: usize,
     /// 蝴蝶流上游跳数。
     pub hops_in: usize,

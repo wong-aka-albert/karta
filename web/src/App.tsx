@@ -41,7 +41,6 @@ import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
 import { ArchView, inspectorFromArch, pickAutoExpandGroup, type PendingExpansion } from "./views/arch/ArchView";
 import { ButterflyView } from "./views/explore/ButterflyView";
 import { DsmView } from "./views/dsm/DsmView";
-import { PathView } from "./views/explore/PathView";
 import { TreemapView } from "./views/domains/TreemapView";
 import { assessExpansion, collapseWithDescendants } from "./shared/expansion";
 import { commonDirectory } from "./shared/dsmDrill";
@@ -287,16 +286,6 @@ function Workbench({ client }: { client: DataClient }) {
     historyRef.current.push(normalized);
     setRecipe(normalized);
   }, []);
-  const navigate = useCallback((direction: "back" | "forward") => {
-    setRecipe(direction === "back" ? historyRef.current.back() : historyRef.current.forward());
-  }, []);
-  const returnFromButterfly = () => {
-    if (historyRef.current.canBack) {
-      navigate("back");
-      return;
-    }
-    commit({ ...recipe, view: "butterfly", focus: null });
-  };
   const chooseView = (view: ViewKind) => {
     if (view !== recipe.view) {
       setInspector(null);
@@ -539,8 +528,8 @@ function Workbench({ client }: { client: DataClient }) {
       && recipe.view !== "data_model"
       && recipe.view !== "events"
     ) {
-      // 依赖全景里的搜索命中进入蝴蝶流；领域/契约/数据/事件各有自己的落点。
-      commit({ ...recipe, view: "butterfly", focus: hit.id });
+      // 依赖全景里的搜索命中进入符号关系邻域模式；领域/契约/数据/事件各有自己的落点。
+      commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: hit.id });
     }
   };
 
@@ -826,24 +815,12 @@ function Workbench({ client }: { client: DataClient }) {
                 recipe={recipe}
                 audit={audit.data}
                 impact={impact.data}
-                canBack={historyRef.current.canBack}
-                onBack={returnFromButterfly}
                 onRecipe={commit}
                 onNode={chooseNode}
                 onEdge={chooseEdge}
               />
             )}
-            {recipe.view === "path" && (
-              <PathView
-                client={client}
-                recipe={recipe}
-                audit={audit.data}
-                impact={impact.data}
-                onRecipe={commit}
-                onNode={chooseNode}
-                onEdge={chooseEdge}
-              />
-            )}
+
             {recipe.view === "dsm" && (
               <DsmView
                 client={client}
@@ -928,7 +905,7 @@ function Workbench({ client }: { client: DataClient }) {
                 audit={audit.data}
                 impact={impact.data}
                 onNode={chooseNode}
-                onDrill={(node) => commit({ ...recipe, view: "butterfly", focus: node.id })}
+                onDrill={(node) => commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: node.id })}
               />
             )}
             </div>
@@ -1012,7 +989,7 @@ function Workbench({ client }: { client: DataClient }) {
                 openInspector();
               }}
               onClose={() => setRightOpen(false)}
-              onFocusButterfly={(id) => commit({ ...recipe, view: "butterfly", focus: id })}
+              onFocusButterfly={(id) => commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: id })}
               onBlast={blastTarget}
               onTraceFlow={(id) => commit({ ...recipe, view: "flow", focus: id })}
               onExpandPure={recipe.view === "flow" ? () => commit({ ...recipe, flowShowPure: true }) : undefined}

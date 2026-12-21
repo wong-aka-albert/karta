@@ -206,7 +206,7 @@ describe("CanvasControlIsland：左下角唯一控制岛", () => {
     expect(html).toMatch(/class="canvas-control-reset" disabled=""/);
   });
 
-  it("路径追踪只保留 Fit；没有缩放或动作时不出现空分隔线", () => {
+  it("通用仅 Fit 配置没有缩放或动作时不出现空分隔线", () => {
     const html = renderToStaticMarkup(
       <CanvasControlIsland showZoom={false} onFit={noop} fitLabel="⊡" fitTitle="适配视图 (Fit)" />,
     );

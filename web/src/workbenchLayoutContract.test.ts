@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const viewsDir = fileURLToPath(new URL("./views", import.meta.url));
 const stylesEntry = fileURLToPath(new URL("./styles.css", import.meta.url));
 
-/** 11 个用户可见视图文件（按二级业务域归位）：全部必须直接使用共享 ViewShell。 */
+/** 10 个用户可见视图文件（按二级业务域归位）：全部必须直接使用共享 ViewShell。 */
 const VIEW_FILES = [
   "arch/ArchView.tsx",
   "dsm/DsmView.tsx",
@@ -13,7 +13,6 @@ const VIEW_FILES = [
   "data-model/DataModelView.tsx",
   "contracts/EventsView.tsx",
   "explore/ButterflyView.tsx",
-  "explore/PathView.tsx",
   "domains/DomainGovernanceView.tsx",
   "domains/TreemapView.tsx",
   "domains/DomainAlignmentView.tsx",
@@ -40,7 +39,7 @@ function stripComments(source: string): string {
 }
 
 describe("工作台布局契约：静态守门", () => {
-  it("11 个视图全部直接渲染唯一 ViewShell", () => {
+  it("10 个视图全部直接渲染唯一 ViewShell", () => {
     for (const file of VIEW_FILES) {
       const source = stripComments(readFileSync(`${viewsDir}/${file}`, "utf8"));
       expect(source, `${file} 必须使用共享 ViewShell`).toContain("<ViewShell");
@@ -59,7 +58,7 @@ describe("工作台布局契约：静态守门", () => {
       "treemap-crumb-bar",
     ];
     const files = viewSourceFiles(viewsDir);
-    expect(files.length).toBeGreaterThanOrEqual(11);
+    expect(files.length).toBeGreaterThanOrEqual(10);
     for (const name of files) {
       const source = stripComments(readFileSync(`${viewsDir}/${name}`, "utf8"));
       for (const token of forbidden) {
@@ -196,6 +195,55 @@ describe("工作台布局契约：静态守门", () => {
     expect(viewShell).toContain('label="退出影响面高亮"');
     expect(viewShell).not.toContain(">退出影响面</button>");
     expect(viewShell).not.toContain("impact-status-banner");
+  });
+
+  it("邻域使用层级面包屑，不再把返回按钮接到全局历史栈", () => {
+    const source = stripComments(readFileSync(`${viewsDir}/explore/ButterflyView.tsx`, "utf8"));
+    const app = stripComments(readFileSync(fileURLToPath(new URL("./App.tsx", import.meta.url)), "utf8"));
+    expect(source).toContain('label: "枢纽候选"');
+    expect(source).toContain('label: "枢纽候选", current: true');
+    expect(source).toContain('focus: null');
+    expect(source).not.toMatch(/\bcanBack\b|\bonBack\b/);
+    expect(source).not.toContain("返回上一个焦点或视图");
+    expect(app).not.toContain("returnFromButterfly");
+    expect(app).not.toContain("canBack={");
+  });
+
+  it("邻域只消费后端侧别与类型口径，Pin 仅属于焦点且有明确类型空态", () => {
+    const source = stripComments(readFileSync(`${viewsDir}/explore/ButterflyView.tsx`, "utf8"));
+    expect(source).not.toContain("typeKinds");
+    expect(source).not.toContain("data.nodes.find");
+    expect(source).toContain("butterflyEdgeEndpoints(edge)");
+    expect(source).toContain('node.side === "focus" ?');
+    expect(source).toContain("disabled={data.pinned}");
+    expect(source).toContain("当前焦点不是 Type / Trait 镜头可展示的类型符号");
+  });
+
+  it("符号关系的邻域与路径都使用 GraphStage，Fit 只跟随原始布局", () => {
+    const neighborhood = stripComments(readFileSync(`${viewsDir}/explore/ButterflyView.tsx`, "utf8"));
+    const path = stripComments(readFileSync(`${viewsDir}/explore/PathQueryPane.tsx`, "utf8"));
+    for (const [name, source] of [["邻域", neighborhood], ["路径", path]] as const) {
+      expect(source, `${name} 必须使用公共舞台`).toContain("<GraphStage");
+      expect(source, `${name} 不得再手写 ReactFlow`).not.toMatch(/<ReactFlow\b/);
+      expect(source, `${name} 不得再维护私有空格平移`).not.toContain("useSpacePan");
+      expect(source).toContain("fitIdentity={fitIdentity}");
+      expect(source).toContain("layoutSignature(baseNodes)");
+      expect(source).toContain('padding: 0.12');
+      expect(source, `${name} 必须接入完整方向控制`).toContain("direction={direction}");
+      expect(source).toContain("onToggleDirection={");
+      expect(source).toContain('"elk.direction": direction');
+      expect(source).toContain('data.direction === "DOWN" ? Position.Top : Position.Left');
+      expect(source).toContain('data.direction === "DOWN" ? Position.Bottom : Position.Right');
+      expect(source).toContain("miniMap={baseNodes.length > 6}");
+    }
+    const neighborhoodIdentity = neighborhood.slice(
+      neighborhood.indexOf("const fitIdentity"),
+      neighborhood.indexOf("if (!recipe.focus)"),
+    );
+    expect(neighborhoodIdentity).not.toContain("pinned");
+    const pathIdentity = path.slice(path.indexOf("const fitIdentity"), path.indexOf("const inspectNode"));
+    expect(pathIdentity).not.toContain("selectedPath");
+    expect(path).not.toContain("showZoom={false}");
   });
 
   it("新布局样式最后导入，保证覆盖旧的单视图定位规则", () => {

@@ -133,7 +133,7 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
     expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([true, false, false]);
   });
 
-  it("11 个子形态各自激活唯一的工作台", () => {
+  it("10 个子形态各自激活唯一的工作台", () => {
     const expected: Array<[ViewKind, number, ViewCategory]> = [
       ["architecture", 0, "dependencies"],
       ["dsm", 0, "dependencies"],
@@ -141,7 +141,6 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
       ["data_model", 0, "dependencies"],
       ["events", 0, "dependencies"],
       ["butterfly", 0, "dependencies"],
-      ["path", 0, "dependencies"],
       ["domain_governance", 1, "domains"],
       ["treemap", 1, "domains"],
       ["alignment", 1, "domains"],
@@ -159,7 +158,7 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
   it("工作台主按钮的 title 列出该组全部形态，供窄宽下的无障碍提示", () => {
     const html = markup({ view: "treemap" });
     expect(html).toContain(
-      "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 蝴蝶流 / 路径追踪",
+      "依赖全景：分层架构 / DSM / 接口契约 / 数据模型 / 异步事件流 / 符号关系",
     );
     expect(html).toContain("业务领域与治理：业务域边界 / Treemap / 物理-逻辑 Alluvial｜点击展开/收起形态浮层");
     expect(html).not.toContain("域聚类与反射");

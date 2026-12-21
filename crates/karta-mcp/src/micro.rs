@@ -206,10 +206,13 @@ fn push_edge(src: &str, dst: &str, evidence: &Value, edges: &mut Vec<Value>) {
 
 fn recipe(name: &str, args: &Value, value: &Value) -> Value {
     let focus = value["target"].as_str();
-    let depth = args["depth"].as_u64().unwrap_or(1);
+    let default_depth = if name == "trace_path" { 4 } else { 1 };
+    let depth = args["depth"].as_u64().unwrap_or(default_depth);
     let relations = args["relations"].clone();
     json!({
-        "view": if name == "trace_path" { "path" } else if name == "impact" { "architecture" } else { "butterfly" },
+        // 路径查询已并入符号关系；这里携带 ViewRecipe 对象，不再复活独立 v=path 入口。
+        "view": if name == "impact" { "architecture" } else { "butterfly" },
+        "exploreMode": if name == "trace_path" { "path" } else { "neighborhood" },
         "focus": focus,
         "from": if name == "trace_path" { value["from"].as_str() } else { None },
         "to": if name == "trace_path" { value["to"].as_str() } else { None },
@@ -225,7 +228,7 @@ fn recipe(name: &str, args: &Value, value: &Value) -> Value {
         "impact": name == "impact",
         "hopsIn": if name == "callers" { depth } else { 1 },
         "hopsOut": if name == "callees" { depth } else { 1 },
-        "pathDepth": if name == "trace_path" { depth } else { 4 },
+        "pathDepth": if name == "trace_path" { depth } else { 0 },
     })
 }
 
@@ -273,5 +276,29 @@ mod tests {
                 .is_some_and(|len| len <= MAX_EDGES)
         );
         assert_eq!(result["structuredContent"]["truncated"], true);
+    }
+
+    #[test]
+    fn trace_path_recipe_opens_the_unified_symbol_relation_path_mode() {
+        let traced = recipe(
+            "trace_path",
+            &json!({"depth": 3}),
+            &json!({"from": "src/a.rs::a", "to": "src/b.rs::b"}),
+        );
+        assert_eq!(traced["view"], "butterfly");
+        assert_eq!(traced["exploreMode"], "path");
+        assert_eq!(traced["from"], "src/a.rs::a");
+        assert_eq!(traced["to"], "src/b.rs::b");
+        assert_eq!(traced["pathDepth"], 3);
+
+        let default_trace = recipe("trace_path", &json!({}), &json!({"from": "a", "to": "b"}));
+        assert_eq!(
+            default_trace["pathDepth"], 4,
+            "与 trace_path 工具默认深度一致"
+        );
+        let callers = recipe("callers", &json!({}), &json!({"target": "a"}));
+        assert_eq!(callers["view"], "butterfly");
+        assert_eq!(callers["exploreMode"], "neighborhood");
+        assert_eq!(callers["pathDepth"], 0, "邻域配方不携带旧路径默认状态");
     }
 }

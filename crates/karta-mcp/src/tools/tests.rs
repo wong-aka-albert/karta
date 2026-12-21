@@ -1555,6 +1555,17 @@ fn trace_path_returns_located_edges_and_rejects_unknown_arguments() {
     assert_eq!(parsed["edges"][0]["file"], "src/lib.rs");
     assert_eq!(parsed["edges"][0]["line"], 2);
     assert_eq!(parsed["edges"][0]["confidence"], "EXTRACTED");
+    assert_eq!(result["structuredContent"]["recipe"]["view"], "butterfly");
+    assert_eq!(result["structuredContent"]["recipe"]["exploreMode"], "path");
+    assert_eq!(result["structuredContent"]["recipe"]["pathDepth"], 2);
+    assert_eq!(
+        result["structuredContent"]["recipe"]["from"],
+        "src/lib.rs::main"
+    );
+    assert_eq!(
+        result["structuredContent"]["recipe"]["to"],
+        "src/lib.rs::run"
+    );
 
     let error = call(
         &service(),

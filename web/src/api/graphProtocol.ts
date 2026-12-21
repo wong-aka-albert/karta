@@ -24,6 +24,7 @@
 export type GraphProjectionMethod =
   | "status"
   | "search"
+  | "symbol_tree"
   | "arch"
   | "flow"
   | "load_flow_snapshot"
@@ -55,6 +56,7 @@ export type GraphProjectionMethod =
 export type GraphProjection =
   | { method: "status" }
   | { method: "search"; query: string; kind: string | null; limit: number }
+  | { method: "symbol_tree"; path: string | null }
   | { method: "arch"; options: string }
   | { method: "flow"; entry: string | null; options: string }
   /**

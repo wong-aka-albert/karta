@@ -48,11 +48,11 @@ describe("工作台锚定浮层", () => {
     expect(html).toContain("left:12px");
   });
 
-  it("依赖全景收束 7 个形态，当前形态标为选中，其余条目仍是单 Tab 停留的 roving 焦点", () => {
+  it("依赖全景收束 6 个形态，当前形态标为选中，其余条目仍是单 Tab 停留的 roving 焦点", () => {
     const html = markup("dependencies", "contracts");
     const entries = items(html);
-    expect(entries).toHaveLength(7);
-    // 顺序即 `views`：architecture / dsm / contracts / data_model / events / butterfly / path。
+    expect(entries).toHaveLength(6);
+    // 顺序即 `views`：architecture / dsm / contracts / data_model / events / butterfly。
     expect(entries.map((entry) => entry.includes('aria-checked="true"'))).toEqual([
       false,
       false,
@@ -60,14 +60,14 @@ describe("工作台锚定浮层", () => {
       false,
       false,
       false,
-      false,
     ]);
     expect((html.match(/tabindex="0"/g) ?? []).length).toBe(1);
-    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(6);
+    expect((html.match(/tabindex="-1"/g) ?? []).length).toBe(5);
     expect(entries[2]).toContain("nav-menu-check");
-    for (const label of ["分层架构", "DSM", "接口契约", "数据模型", "异步事件流", "蝴蝶流", "路径追踪"]) {
+    for (const label of ["分层架构", "DSM", "接口契约", "数据模型", "异步事件流", "符号关系"]) {
       expect(html).toContain(label);
     }
+    expect(html).not.toContain("路径追踪");
   });
 
   it("流程工作台只有一个形态也不崩：菜单开着也能正确高亮", () => {
@@ -85,7 +85,7 @@ describe("工作台锚定浮层", () => {
   it("不在该工作台的形态（理论上不会发生）也不会让浮层崩溃", () => {
     const html = markup("dependencies", "flow");
     expect((html.match(/aria-checked="true"/g) ?? []).length).toBe(0);
-    expect(items(html)).toHaveLength(7);
+    expect(items(html)).toHaveLength(6);
   });
 
   it("3 个工作台的浮层 id 都唯一可寻址", () => {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ContractPartyNode } from "../api/types";
 import { defaultRecipe } from "../state/recipe";
-import { flowFromHandler, isFlowEntryHandler, pathFromEntry } from "./viewShortcuts";
+import {
+  flowFromHandler,
+  isFlowEntryHandler,
+  pathFromEntry,
+  pathWithEndpoint,
+  pathWithSwappedEndpoints,
+} from "./viewShortcuts";
 
 function party(overrides: Partial<ContractPartyNode> = {}): ContractPartyNode {
   return {
@@ -16,11 +22,11 @@ function party(overrides: Partial<ContractPartyNode> = {}): ContractPartyNode {
   };
 }
 
-describe("Flow → Path 上下文快捷动作", () => {
-  it("已选入口时进入路径追踪并携带 from=entry，保留用户已有终点", () => {
+describe("Flow → 符号关系（路径模式）上下文快捷动作", () => {
+  it("已选入口时进入符号关系路径模式并携带 from=entry，保留用户已有终点", () => {
     const recipe = {
       ...defaultRecipe(),
-      view: "path" as const,
+      view: "flow" as const,
       focus: "src/main.rs::run",
       from: "old",
       to: "target",
@@ -28,7 +34,8 @@ describe("Flow → Path 上下文快捷动作", () => {
     const next = pathFromEntry(recipe);
     expect(next).toEqual({
       ...recipe,
-      view: "path",
+      view: "butterfly",
+      exploreMode: "path",
       from: "src/main.rs::run",
     });
     expect(next?.to).toBe("target");
@@ -39,6 +46,41 @@ describe("Flow → Path 上下文快捷动作", () => {
     expect(pathFromEntry({ ...defaultRecipe(), view: "flow", focus: null })).toBeNull();
     expect(pathFromEntry({ ...defaultRecipe(), view: "flow", focus: "   " })).toBeNull();
     expect(pathFromEntry({ ...defaultRecipe(), view: "flow" })).toBeNull();
+  });
+});
+
+describe("路径端点 GUI 选择器的配方变换", () => {
+  it("点击搜索结果只写真实节点 ID，单端选择不依赖另一份本地草稿", () => {
+    const initial = { ...defaultRecipe(), view: "architecture" as const };
+    const withFrom = pathWithEndpoint(initial, "from", "  src/a.rs::alpha  ");
+    expect(withFrom).toMatchObject({
+      view: "butterfly",
+      exploreMode: "path",
+      from: "src/a.rs::alpha",
+      to: null,
+    });
+    const withBoth = pathWithEndpoint(withFrom, "to", "src/b.rs::beta");
+    expect(withBoth.from).toBe("src/a.rs::alpha");
+    expect(withBoth.to).toBe("src/b.rs::beta");
+  });
+
+  it("清空立即同步配方；对调支持完整端点和仅一个端点", () => {
+    const complete = {
+      ...defaultRecipe(),
+      exploreMode: "path" as const,
+      from: "src/a.rs::alpha",
+      to: "src/b.rs::beta",
+    };
+    expect(pathWithEndpoint(complete, "to", null)).toMatchObject({ from: "src/a.rs::alpha", to: null });
+    expect(pathWithEndpoint(complete, "from", "   ")).toMatchObject({ from: null, to: "src/b.rs::beta" });
+    expect(pathWithSwappedEndpoints(complete)).toMatchObject({
+      from: "src/b.rs::beta",
+      to: "src/a.rs::alpha",
+    });
+    expect(pathWithSwappedEndpoints({ ...complete, to: null })).toMatchObject({
+      from: null,
+      to: "src/a.rs::alpha",
+    });
   });
 });
 

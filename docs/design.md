@@ -197,10 +197,10 @@ flowchart TB
   n10 -->|×70| n14
   n10 -->|×84| n12
   n12 -->|×2| n16
-  n13 -->|×106| n14
+  n13 -->|×113| n14
   n11 -->|×68| n13
   n1 -->|×36| n13
-  n2 -->|×26| n11
+  n2 -->|×27| n11
 ```
 <!-- karta:end -->
 
@@ -1041,8 +1041,11 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 - DomainModel 只取 Struct/Enum/Trait/TypeAlias，容器按顶层分组或文件组织，类型卡片带方法采样和角色
   启发式（不写回图）。字段聚合与签名引用严格分离；完全没有 `has_field` 的旧图才启用带标记的
   `references` 降级。全仓中心度 TopN 先给各组代表名额，作用域模式先保核心再保直接外部邻居；
-- 蝴蝶流无焦点只给 `code_map` Top 10 推荐；有焦点时输出三栏富节点、双向预算化边和
-  Type/Trait 镜头；DSM 支持 `component_partition`（Lattix）、`aeap_banding`、`alap_banding`
+- 蝴蝶流无焦点只给 `code_map` Top 10 推荐；有焦点时输出三栏富节点与侧别无损的
+  `ButterflyEdge`（原证据字段 + `src_side/dst_side`）。`limit/max_visited` 保持两侧总预算，
+  双侧各有独立配额，候选按 `EXTRACTED`、全图度数和稳定证据排序，高扇入不再饿死下游；
+  前端与三种 DSL 导出都用 `(side,id)` 定位卡片。Type/Trait 镜头包含 `TypeAlias`，非类型焦点显示明确空态；
+  DSM 支持 `component_partition`（Lattix）、`aeap_banding`、`alap_banding`
   三种排序，以及 Direct/Indirect 传递闭包。单元格带方向、MFAS、文件对数、来源精度和
   `evidence_ids`，不再内联证据样本；
 - Treemap 支持 `physical_distribution`（物理目录嵌套、领域着色）与
@@ -1429,7 +1432,7 @@ client → tools/call {name, arguments}
 - DSM 核心只序列化单向 `RowUsesCol` 及互依/传递格，前端投影为单向直接格补转置的
   `ColUsesRow` 蓝格，不复制协议证据。互依保持黑色、传递闭包不补反向格；蓝格与原绿格共用
   evidence IDs，提示、Contributing 请求和局部拓扑都按真实的列→行方向解析；
-- 路径追踪器提供 A/B 真实候选消歧、最短路径切换和边证据；并行调用边只产生一个节点级
+- 路径追踪器的 A/B 端点通过 `PathEndpointTreeDialog` 按物理目录 → 文件 → 文件内符号逐层选择；core `symbol_tree` 为 Bridge / WASM 提供同一按需层级，不使用自由文本 ID；目录树与符号搜索在同一面板并存，清空搜索返回目录树。选完空缺的另一端后自动查询；路径默认 `depth=0` 不限跳数，仅保留结果条数与访问状态安全预算，旧 URL 的 1..=3 跳仍可作为显式上限，旧默认 4 自动迁移为不限深度；另提供最短路径切换和边证据；并行调用边只产生一个节点级
   BFS 状态，但所有调用行都保留。不可达显式显示，不当作异常；
 - Treemap 使用独立 Canvas 2D 与递归 squarify，面积指标和连续颜色指标可切换，支持 DPR、
   ResizeObserver、悬停指标、键盘选择与点击文件钻入蝴蝶流。Vitest 验证面积比例、1000 节点
@@ -1463,7 +1466,9 @@ client → tools/call {name, arguments}
   **双击可下钻的左侧行头**直接进入内部矩阵（分组先看目录聚合、目录再摊成文件级），
   单击行头额外给一个 `下钻 x ↘` 快捷入口；几千行大矩阵首次打开时按规模自适应
   初始格子边长（3/6/12px），先看到整体依赖热力与对角循环块；
-- 蝴蝶流可切换 Type/Trait 镜头，无焦点推荐也过滤为类型节点。EntryFlow 的 focus 兼作入口，
+- 蝴蝶流可切换 Type/Trait 镜头，无焦点推荐也过滤为类型节点；邻域允许单侧 0 跳，
+  `(0,0)` 配方统一归一化为 `(0,1)`。邻域与路径两种模式共用 `GraphStage`，`fitIdentity`
+  只绑定查询与 ELK 原始布局，hover、选中、Pin 和当前高亮路径不会触发重新 Fit。EntryFlow 的 focus 兼作入口，
   Flow/Domain/Contracts/DataModel 各自带独立的隐藏测试开关，不污染旧视图的共享过滤；
   契约图默认只消费 `calls_endpoint`/`handled_by`，数据模型默认只消费
   `reads_table`/`writes_table`/`foreign_key`（Web 侧显式传同一组 `relations`），

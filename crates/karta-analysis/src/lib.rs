@@ -29,6 +29,7 @@ pub use icfg::{
 pub use query::{
     CallSite, CodeMap, CodeMapEntry, CodeMapGroup, ContextNode, ContextSide, CycleGroup,
     DEFAULT_IMPACT_RELATIONS, Impact, ImpactFile, PathEdge, PathSubgraph, QueryOptions,
-    ResolveError, SymbolContext, SymbolHit, SymbolQuery, callees, callers, code_map, impact,
-    impact_many, import_cycles, resolve_target, search, symbol_context, trace_paths,
+    ResolveError, SymbolContext, SymbolHit, SymbolQuery, SymbolTreeEntry, SymbolTreeLevel, callees,
+    callers, code_map, impact, impact_many, import_cycles, resolve_target, search, symbol_context,
+    symbol_tree, trace_paths,
 };

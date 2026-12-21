@@ -69,7 +69,7 @@ const VIEW_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   dsm: ["DsmView.tsx"],
   contracts: ["ContractsView.tsx", "EventsView.tsx"],
   "data-model": ["DataModelView.tsx"],
-  explore: ["ButterflyView.tsx", "PathView.tsx"],
+  explore: ["ButterflyView.tsx"],
   domains: ["DomainGovernanceView.tsx", "DomainAlignmentView.tsx", "TreemapView.tsx"],
   flow: ["FlowView.tsx"],
 };
@@ -276,7 +276,7 @@ describe("web/src 分层与视图分域守卫（案例 03 + 案例 09）", () =>
       seen.add(target);
     }
     expect(violations).toEqual([]);
-    // 门面导入覆盖全部 11 个子形态入口（含域面板与对齐视图）。
-    expect(seen.size).toBeGreaterThanOrEqual(11);
+    // 门面导入覆盖全部 10 个子形态入口（符号关系已收敛为单入口）。
+    expect(seen.size).toBeGreaterThanOrEqual(10);
   });
 });

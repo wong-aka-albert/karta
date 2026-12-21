@@ -20,7 +20,7 @@ describe("NavHistory", () => {
     expect(history.back()).toBe("A");
   });
 
-  it("蝴蝶图焦点可逐级返回，重复配方不会制造假历史", () => {
+  it("通用配方栈可逐级后退，重复配方不会制造假历史", () => {
     const hub = { ...defaultRecipe(), view: "butterfly" as const };
     const focusA = { ...hub, focus: "file:a.rs::a" };
     const focusB = { ...hub, focus: "file:b.rs::b" };

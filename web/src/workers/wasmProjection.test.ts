@@ -8,6 +8,7 @@ import { applyProjection, type WasmEngine } from "./wasmProjection";
 const METHODS: readonly GraphProjectionMethod[] = [
   "status",
   "search",
+  "symbol_tree",
   "arch",
   "flow",
   "load_flow_snapshot",
@@ -61,6 +62,7 @@ function recordingEngine(
 const PROJECTIONS: readonly GraphProjection[] = [
   { method: "status" },
   { method: "search", query: "orders", kind: null, limit: 20 },
+  { method: "symbol_tree", path: "src/lib.rs" },
   { method: "arch", options: "{\"scope\":null}" },
   { method: "flow", entry: null, options: "{}" },
   { method: "load_flow_snapshot", snapshot: "{\"entries\":{}}" },
@@ -98,6 +100,7 @@ describe("Worker 侧投影分发", () => {
     const expected: Record<string, unknown[]> = {
       status: [],
       search: ["orders", undefined, 20],
+      symbol_tree: ["src/lib.rs"],
       arch: ["{\"scope\":null}"],
       flow: [undefined, "{}"],
       load_flow_snapshot: ["{\"entries\":{}}"],

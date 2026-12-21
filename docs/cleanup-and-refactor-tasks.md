@@ -92,3 +92,29 @@
   * `cargo test -p karta-view -p karta-viz-server -p karta-viz-web` 通过；
   * `pnpm --dir web typecheck`、`pnpm --dir web test`、`pnpm --dir web build` 通过；
   * 在 `karta viz` 中点进 `web/src` 后，左侧子目录与右侧前端子域呈蓝带对齐，无全局假分裂红带。
+
+### T8. 将「符号关系」（`ButterflyView` / `PathQueryPane`）迁入公共画布舞台 `GraphStage`
+* **实施状态**：已完成；详细契约与验收见 [symbol-relation-t8-t9-design.md](symbol-relation-t8-t9-design.md)。
+* **现状位置**：
+  * `web/src/components/shell/GraphStage.tsx`：`ArchView` 与 `DomainGovernanceView` 已共用的统一画布舞台；
+  * `web/src/views/explore/ButterflyView.tsx`、`web/src/views/explore/PathQueryPane.tsx`：仍各自手写裸 `<ReactFlow>`、`useSpacePan`、hover/select 绑定、`<Background>`、`<CanvasLegend>` 与 `<FlowCanvasControlIsland>`。
+* **问题**：两处子画布重复 70+ 行 `<ReactFlow>` 样板，且适配视图未走 `LayoutFitController`（按 `fitIdentity` 避免 hover/选中抖动），`PathQueryPane` 还隐藏了缩放与重置布局控件，与 `ArchView` / `DomainGovernanceView` 手感不一致。
+* **执行动作**：
+  1. 在 `ButterflyView.tsx`（`NeighborhoodPane`）与 `PathQueryPane.tsx` 中改为直接渲染 `<GraphStage>`，透传 `onMove`（LOD 计算）、`elevateEdgesOnSelect`、`fitIdentity`、`edgeTypes` 与 `interaction`；
+  2. 移除两处手写 `<ReactFlow>`、`<Background>`、`<CanvasLegend>`、`<FlowCanvasControlIsland>` 与 `useSpacePan` 样板，统一控制岛与 `padding: 0.12` 适配口径。
+* **验收**：`pnpm --dir web typecheck`、`pnpm --dir web test`、`pnpm --dir web build` 通过；符号关系邻域/路径模式均使用 `GraphStage` 且左下角控制岛与 `ArchView` 一致。
+
+### T9. 修复符号关系（蝴蝶流）前后端逻辑缺陷与交互规范对齐
+* **实施状态**：已完成；详细契约与验收见 [symbol-relation-t8-t9-design.md](symbol-relation-t8-t9-design.md)。
+* **现状位置**：
+  * `crates/karta-view/src/flow/butterfly.rs`（`butterfly_view`、`is_type_model`、`compare_raw_edges`）；
+  * `web/src/views/explore/ButterflyView.tsx`、`web/src/state/recipe.ts`、`web/src/components/shell/LeftSidebar.tsx`、`web/src/components/base/legendItems.ts`。
+* **问题**：
+  1. **同节点双侧出现时边绑错侧**：后端按 `(side, id)` 生成双侧卡片，前端却用 `data.nodes.find((n) => n.id === edge.src)` 按裸 ID 查找端点，且后端直接返回诱导子图全量边，易造成跨栏错连或打乱三栏布局；
+  2. **高扇入饿死下游**：`Inbound` 先入队且左右共享 `limit = 50`，加之按字典序截断，高扇入工具函数会吃光配额导致右侧被调方为空；
+  3. **Type / Trait 镜头口径割裂与白屏**：后端 `is_type_model` 漏掉 `NodeKind::TypeAlias`，前端又重复过滤了一套不匹配的 kind 集合；聚焦普通函数开启该镜头时后端返回空节点，前端无空态提示；
+  4. **交互与规范细节**：视图级 `pinned` 状态渲染在每张卡片上导致全局联动；`BUTTERFLY_LEGEND_ITEMS` 仍为英文枚举且 `has_field` / `uses` 未映射线型；前端把 `hopsIn`/`hopsOut` 下限锁在 `1`，无法做单侧 `0` 跳排查。
+* **执行动作**：
+  1. 后端改为左右独立预算，优先按置信度（`EXTRACTED` 优先）与节点度数排序，并为边附带归属侧或按展开方向剪枝；`is_type_model` 补齐 `TypeAlias`；
+  2. 前端删除重复的 `typeKinds` 过滤，补齐非类型焦点空态提示；把 `Pin` 收口至焦点卡片或画布头主动作；按 `workbench-layout-spec.md §5.2` 中文化图例并补齐 `has_field` / `uses` 线型；放开 `hopsIn`/`hopsOut` 最小为 `0`（约束 `hopsIn + hopsOut >= 1`）。
+* **验收**：`cargo test -p karta-view` 与 `pnpm --dir web test` 补充对应单测并全部通过。

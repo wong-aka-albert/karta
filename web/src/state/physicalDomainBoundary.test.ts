@@ -59,7 +59,7 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     for (const view of logicalDomainViews) {
       expect(dependencyViews).not.toContain(view);
     }
-    // 三个工作台主菜单保持 7 / 3 / 1；隐藏的 domain 仅通过业务域边界或目录节点进入。
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 3, 1]);
+    // 三个工作台主菜单保持 6 / 3 / 1；路径查询已并入符号关系，隐藏的 domain 不再作为独立入口。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([6, 3, 1]);
   });
 });

@@ -63,9 +63,10 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   if (normalized.focus) params.set("focus", normalized.focus);
   if (normalized.from) params.set("from", normalized.from);
   if (normalized.to) params.set("to", normalized.to);
+  params.set("explore_mode", normalized.exploreMode);
   params.set("in", String(normalized.hopsIn));
   params.set("out", String(normalized.hopsOut));
-  params.set("depth", String(normalized.pathDepth));
+  if (normalized.pathDepth > 0) params.set("depth", String(normalized.pathDepth));
   params.set("expanded", [...normalized.expanded].sort().join(","));
   if (normalized.archScope) params.set("arch_scope", normalized.archScope);
   // 分层架构只绑定物理工程结构，不再序列化包含树参数。
@@ -166,6 +167,7 @@ export function parseRecipe(hash: string): ViewRecipe {
     typeOnly: boolValue(params.get("type"), defaults.typeOnly),
     audit: boolValue(params.get("audit"), defaults.audit),
     impact: boolValue(params.get("impact"), defaults.impact),
+    exploreMode: params.get("explore_mode") === "path" ? "path" : defaults.exploreMode,
     hopsIn: numberValue(params.get("in"), defaults.hopsIn),
     hopsOut: numberValue(params.get("out"), defaults.hopsOut),
     pathDepth: numberValue(params.get("depth"), defaults.pathDepth),

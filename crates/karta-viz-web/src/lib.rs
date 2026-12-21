@@ -20,7 +20,8 @@ use std::path::Path;
 
 use karta_analysis::flow::FlowOptions;
 use karta_analysis::{
-    AnalysisMode, QueryOptions, SymbolQuery, resolve_target, search, symbol_context, trace_paths,
+    AnalysisMode, QueryOptions, SymbolQuery, resolve_target, search, symbol_context, symbol_tree,
+    trace_paths,
 };
 use karta_index::{GraphFile, IndexManifest, IndexStatus};
 use karta_model::{Graph, NodeKind, Relation};
@@ -103,6 +104,11 @@ impl VizEngine {
                 limit: limit.clamp(1, 100),
             })}),
         )
+    }
+
+    /// 路径端点的物理目录树；按目录 / 文件逐层读取，不依赖架构投影。
+    pub fn symbol_tree(&self, path: Option<String>) -> Result<String, JsValue> {
+        to_json(symbol_tree(&self.graph, path.as_deref()))
     }
 
     /// 分层架构图。
@@ -268,7 +274,8 @@ impl VizEngine {
             &to,
             &relations,
             &QueryOptions {
-                depth: depth.clamp(1, 4),
+                // 0 = 不限跳数；正整数上限由 core 统一收紧。
+                depth,
                 limit: limit.clamp(1, 200),
                 ..QueryOptions::default()
             },
@@ -718,6 +725,9 @@ mod tests {
         .unwrap();
         let arch: serde_json::Value = serde_json::from_str(&engine.arch("").unwrap()).unwrap();
         assert!(arch["nodes"].is_array());
+        let tree: serde_json::Value =
+            serde_json::from_str(&engine.symbol_tree(None).unwrap()).unwrap();
+        assert_eq!(tree["entries"].as_array().map(Vec::len), Some(0));
         let status: serde_json::Value = serde_json::from_str(&engine.status().unwrap()).unwrap();
         assert_eq!(status["state"], "ready");
         let domains: serde_json::Value =
@@ -740,6 +750,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(recomputed["domains"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn butterfly_serializes_side_aware_edges_in_memory() {
+        use karta_model::{Confidence, Edge, Node, NodeKind, Relation};
+
+        let mut graph = Graph::new();
+        for id in ["src/lib.rs::focus", "src/lib.rs::shared"] {
+            graph.add_node(Node {
+                id: id.to_string(),
+                label: id.to_string(),
+                kind: NodeKind::Function,
+                file: "src/lib.rs".to_string(),
+                line: 1,
+                end_line: 1,
+                signature: None,
+                language: Some("rust".to_string()),
+            });
+        }
+        for (src, dst) in [
+            ("src/lib.rs::shared", "src/lib.rs::focus"),
+            ("src/lib.rs::focus", "src/lib.rs::shared"),
+        ] {
+            graph.add_edge(Edge {
+                scope: Default::default(),
+                provenance: Default::default(),
+                src: src.to_string(),
+                dst: dst.to_string(),
+                relation: Relation::Calls,
+                confidence: Confidence::Extracted,
+                file: Some("src/lib.rs".to_string()),
+                line: 2,
+            });
+        }
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+        let view: serde_json::Value = serde_json::from_str(
+            &engine
+                .butterfly(
+                    Some("src/lib.rs::focus".to_string()),
+                    r#"{"hops_in":1,"hops_out":1,"limit":50}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(view["nodes"].as_array().map(Vec::len), Some(3));
+        assert!(view["edges"].as_array().is_some_and(|edges| {
+            edges
+                .iter()
+                .any(|edge| edge["src_side"] == "inbound" && edge["dst_side"] == "focus")
+                && edges
+                    .iter()
+                    .any(|edge| edge["src_side"] == "focus" && edge["dst_side"] == "outbound")
+        }));
     }
 
     #[test]

@@ -91,6 +91,63 @@ pub struct SymbolHit {
     pub score: u32,
 }
 
+/// 路径端点目录树的一层条目；目录与文件只携带计数，符号保留真实节点身份。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "entry_kind", rename_all = "snake_case")]
+pub enum SymbolTreeEntry {
+    /// 物理目录。
+    Directory {
+        /// 树内稳定 ID。
+        id: String,
+        /// 目录名。
+        label: String,
+        /// 工作区相对目录。
+        path: String,
+        /// 递归文件数。
+        file_count: usize,
+        /// 递归符号数。
+        symbol_count: usize,
+    },
+    /// 物理文件。
+    File {
+        /// 树内稳定 ID。
+        id: String,
+        /// 文件名。
+        label: String,
+        /// 工作区相对文件路径。
+        path: String,
+        /// 文件内可选符号数。
+        symbol_count: usize,
+    },
+    /// 文件内真实图节点。
+    Symbol {
+        /// 原始节点 ID，路径查询直接使用它。
+        id: NodeId,
+        /// 符号显示名。
+        label: String,
+        /// 原始节点类型。
+        kind: NodeKind,
+        /// 所在文件。
+        file: String,
+        /// 起始行。
+        line: u32,
+        /// 结束行。
+        end_line: u32,
+        /// 签名。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+}
+
+/// 目录树按需加载的一层；`path=None` 是仓库根，文件路径则返回文件内符号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolTreeLevel {
+    /// 回显规范化后的目录 / 文件路径。
+    pub path: Option<String>,
+    /// 当前层的直接子项，稳定排序且不按架构连通性删减。
+    pub entries: Vec<SymbolTreeEntry>,
+}
+
 /// 目标解析失败:没找到,或命中多个候选。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveError {
@@ -457,6 +514,113 @@ pub fn search(graph: &Graph, query: &SymbolQuery) -> Vec<SymbolHit> {
     });
     hits.truncate(query.limit.clamp(1, 200));
     hits
+}
+
+/// 路径端点选择器的物理目录树，按层加载且不依赖架构图的展开 / 连通性投影。
+///
+/// 根层只返回顶级目录与根文件；目录层只返回直接子目录与直属文件；文件层返回全部真实
+/// 符号节点。所有文件与符号计数直接来自原图，孤立目录也不会被漏掉。
+pub fn symbol_tree(graph: &Graph, path: Option<&str>) -> SymbolTreeLevel {
+    let requested = path
+        .map(|value| {
+            value
+                .trim()
+                .replace('\\', "/")
+                .trim_matches('/')
+                .to_string()
+        })
+        .filter(|value| !value.is_empty());
+    let files: OrderedSet<String> = graph
+        .nodes()
+        .map(|node| node.file.trim().replace('\\', "/"))
+        .filter(|file| !file.is_empty())
+        .collect();
+    let mut symbol_counts: OrderedMap<String, usize> = OrderedMap::new();
+    for node in graph.nodes().filter(|node| node.kind != NodeKind::File) {
+        *symbol_counts.entry(node.file.clone()).or_insert(0) += 1;
+    }
+
+    if let Some(file_path) = requested.as_deref().filter(|path| files.contains(*path)) {
+        let mut symbols: Vec<_> = graph
+            .nodes()
+            .filter(|node| node.kind != NodeKind::File && node.file == file_path)
+            .collect();
+        symbols.sort_by(|left, right| {
+            left.line
+                .cmp(&right.line)
+                .then_with(|| left.label.cmp(&right.label))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        return SymbolTreeLevel {
+            path: requested,
+            entries: symbols
+                .into_iter()
+                .map(|node| SymbolTreeEntry::Symbol {
+                    id: node.id.clone(),
+                    label: node.label.clone(),
+                    kind: node.kind,
+                    file: node.file.clone(),
+                    line: node.line,
+                    end_line: node.end_line,
+                    signature: node.signature.clone(),
+                })
+                .collect(),
+        };
+    }
+
+    let mut directories: OrderedMap<String, (usize, usize)> = OrderedMap::new();
+    let mut direct_files = Vec::new();
+    for file in &files {
+        let relative = match requested.as_deref() {
+            Some(directory) => {
+                let Some(relative) = file.strip_prefix(&format!("{directory}/")) else {
+                    continue;
+                };
+                relative
+            }
+            None => file.as_str(),
+        };
+        let count = symbol_counts.get(file).copied().unwrap_or(0);
+        if let Some((directory, _)) = relative.split_once('/') {
+            let path = match requested.as_deref() {
+                Some(parent) => format!("{parent}/{directory}"),
+                None => directory.to_string(),
+            };
+            let entry = directories.entry(path).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += count;
+        } else {
+            direct_files.push(file.clone());
+        }
+    }
+
+    let mut entries = Vec::with_capacity(directories.len() + direct_files.len());
+    for (directory, (file_count, symbol_count)) in directories {
+        entries.push(SymbolTreeEntry::Directory {
+            id: format!("dir:{directory}"),
+            label: directory
+                .rsplit('/')
+                .next()
+                .unwrap_or(&directory)
+                .to_string(),
+            path: directory,
+            file_count,
+            symbol_count,
+        });
+    }
+    direct_files.sort();
+    for file in direct_files {
+        entries.push(SymbolTreeEntry::File {
+            id: format!("file:{file}"),
+            label: file.rsplit('/').next().unwrap_or(&file).to_string(),
+            symbol_count: symbol_counts.get(&file).copied().unwrap_or(0),
+            path: file,
+        });
+    }
+    SymbolTreeLevel {
+        path: requested,
+        entries,
+    }
 }
 
 /// 把用户输入解析成唯一节点 ID。
@@ -908,8 +1072,9 @@ pub fn import_cycles(graph: &Graph, max_cycles: usize) -> Vec<CycleGroup> {
 
 /// 追踪 `from → to` 的简单路径；BFS 保证最短路径优先，逐路径去环避免死循环。
 ///
-/// `options.limit` 限制路径数，`max_visited` 限制已发现的路径状态数。两者都会设置
-/// `truncated`；不可达或端点不存在返回空 `paths`，不是错误。`relations` 为空时不沿边扩展。
+/// `options.depth = 0` 表示不限跳数，正整数保留显式深度上限。`options.limit` 限制路径数，
+/// `max_visited` 限制已发现的路径状态数。后两者都会设置 `truncated`；不可达或端点不存在
+/// 返回空 `paths`，不是错误。`relations` 为空时不沿边扩展。
 pub fn trace_paths(
     graph: &Graph,
     from: &NodeId,
@@ -917,7 +1082,11 @@ pub fn trace_paths(
     relations: &[Relation],
     options: &QueryOptions,
 ) -> PathSubgraph {
-    let options = options.clamped();
+    let unlimited_depth = options.depth == 0;
+    let mut options = options.clamped();
+    if unlimited_depth {
+        options.depth = usize::MAX;
+    }
     let mut result = PathSubgraph {
         from: from.clone(),
         to: to.clone(),
@@ -1526,6 +1695,44 @@ mod tests {
     }
 
     #[test]
+    fn symbol_tree_drills_from_directories_to_real_symbols_without_edge_filtering() {
+        let mut graph = sample();
+        graph.add_node(Node::file_with_meta("isolated/island.rs", 1, Some("rust")));
+        graph.add_node(node(
+            "isolated/island.rs::island",
+            "island",
+            NodeKind::Function,
+            "isolated/island.rs",
+            1,
+        ));
+
+        let root = symbol_tree(&graph, None);
+        assert!(root.entries.iter().any(|entry| matches!(
+            entry,
+            SymbolTreeEntry::Directory { path, file_count: 1, symbol_count: 1, .. }
+                if path == "isolated"
+        )));
+        let src = symbol_tree(&graph, Some("src"));
+        assert!(matches!(
+            src.entries.as_slice(),
+            [SymbolTreeEntry::File { path, symbol_count: 3, .. }] if path == "src/lib.rs"
+        ));
+        let file = symbol_tree(&graph, Some("src/lib.rs"));
+        let ids: Vec<_> = file
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                SymbolTreeEntry::Symbol { id, .. } => id.as_str(),
+                _ => panic!("文件层只能返回符号"),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            ["src/lib.rs::main", "src/lib.rs::run", "src/lib.rs::helper"]
+        );
+    }
+
+    #[test]
     fn resolve_rejects_ambiguity() {
         let mut graph = sample();
         graph.add_node(node(
@@ -1828,6 +2035,54 @@ mod tests {
             },
         );
         assert!(budgeted.truncated, "访问预算必须能截断分支爆炸");
+    }
+
+    #[test]
+    fn trace_paths_zero_depth_finds_paths_beyond_four_hops() {
+        let mut graph = Graph::new();
+        for index in 0..=6 {
+            let id = format!("n{index}");
+            graph.add_node(node(
+                &id,
+                &id,
+                NodeKind::Function,
+                "src/chain.rs",
+                index + 1,
+            ));
+        }
+        for index in 0..6 {
+            graph.add_edge(edge(
+                &format!("n{index}"),
+                &format!("n{}", index + 1),
+                Relation::Calls,
+                index + 10,
+            ));
+        }
+        let unlimited = trace_paths(
+            &graph,
+            &"n0".to_string(),
+            &"n6".to_string(),
+            &[Relation::Calls],
+            &QueryOptions {
+                depth: 0,
+                ..QueryOptions::default()
+            },
+        );
+        assert!(unlimited.reachable);
+        assert!(!unlimited.truncated);
+        assert_eq!(unlimited.paths[0].len(), 7, "6 跳路径应包含 7 个节点");
+
+        let bounded = trace_paths(
+            &graph,
+            &"n0".to_string(),
+            &"n6".to_string(),
+            &[Relation::Calls],
+            &QueryOptions {
+                depth: 4,
+                ..QueryOptions::default()
+            },
+        );
+        assert!(!bounded.reachable, "显式正整数深度仍保留原有上限语义");
     }
 
     #[test]

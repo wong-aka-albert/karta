@@ -319,6 +319,48 @@ fn every_view_renders_in_every_format_deterministically() {
 }
 
 #[test]
+fn butterfly_export_preserves_dual_side_node_identities() {
+    let mut graph = Graph::new();
+    for id in ["focus", "shared"] {
+        graph.add_node(node(id, id, NodeKind::Function, "src/lib.rs", 1));
+    }
+    graph.add_edge(edge("shared", "focus", Relation::Calls, "src/lib.rs", 2));
+    graph.add_edge(edge("focus", "shared", Relation::Calls, "src/lib.rs", 3));
+    let view = butterfly_view(
+        &graph,
+        Some(&"focus".to_string()),
+        &ButterflyOptions::default(),
+    );
+
+    let diagram = super::common::from_butterfly(&view);
+    let ids: std::collections::BTreeSet<&str> = diagram
+        .nodes
+        .iter()
+        .map(|node| node.raw_id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains("focus:focus"));
+    assert!(ids.contains("inbound:shared"));
+    assert!(ids.contains("outbound:shared"));
+    assert!(
+        diagram
+            .edges
+            .iter()
+            .all(|edge| { ids.contains(edge.src.as_str()) && ids.contains(edge.dst.as_str()) })
+    );
+
+    for format in formats() {
+        let request = ExportRequest {
+            format,
+            ..ExportRequest::default()
+        };
+        let first = export(ViewSnapshot::Butterfly(&view), &request);
+        let second = export(ViewSnapshot::Butterfly(&view), &request);
+        assert_eq!(first.content, second.content, "{format:?} 双侧导出不确定");
+    }
+}
+
+#[test]
 fn mermaid_uses_the_matching_diagram_kind() {
     let graph = fixture();
     with_snapshots(&graph, |snapshots| {

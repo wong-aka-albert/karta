@@ -55,6 +55,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("HttpBridgeClient.symbolTree", () => {
+  it("根目录不传 path，目录与文件路径按同一接口透传", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({ path: null, entries: [] }), { status: 200 });
+    });
+    const client = new HttpBridgeClient();
+    await client.symbolTree(null);
+    await client.symbolTree("crates/karta-model/src/graph.rs");
+    const root = new URL(urls[0]!, "http://localhost");
+    const file = new URL(urls[1]!, "http://localhost");
+    expect(root.pathname).toBe("/api/symbol-tree");
+    expect(root.searchParams.has("path")).toBe(false);
+    expect(file.pathname).toBe("/api/symbol-tree");
+    expect(file.searchParams.get("path")).toBe("crates/karta-model/src/graph.rs");
+  });
+});
+
 describe("HttpBridgeClient.contracts", () => {
   it("查询串与 Bridge /api/view/contracts 口径一致", async () => {
     const urls: string[] = [];

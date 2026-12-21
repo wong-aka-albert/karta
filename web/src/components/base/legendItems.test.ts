@@ -57,6 +57,16 @@ describe("画布图例文案", () => {
     expect(Object.keys(legendItems).filter((name) => /^(cluster|reflex)/i.test(name))).toEqual([]);
   });
 
+  it("符号关系图例方位跟随分层方向", () => {
+    const horizontal = legendItems.butterflyLegendItems("RIGHT");
+    const vertical = legendItems.butterflyLegendItems("DOWN");
+    expect(horizontal.at(-1)?.label).toContain("左 = 调用方");
+    expect(horizontal.at(-1)?.label).toContain("右 = 被调方");
+    expect(vertical.at(-1)?.label).toContain("上 = 调用方");
+    expect(vertical.at(-1)?.label).toContain("下 = 被调方");
+    expect(vertical.slice(0, -1)).toEqual(horizontal.slice(0, -1));
+  });
+
   it("循环依赖用红色实线色条，不是 ↺ 符号", () => {
     const cycle = ARCH_LEGEND_ITEMS.find((item) => item.label.includes("循环依赖"));
     expect(cycle).toEqual({ swatch: "solid", color: "var(--sem-risk)", label: "红色 = 循环依赖" });

@@ -11,7 +11,7 @@
  * - [`SidebarPanel`] —三面板类型；
  * - [`isStructureView`] —结构视图（分层架构/DSM/Treemap）判据；
  * - [`LeftSidebar`] —Activity Bar、面板头与三面板内容；
- * - [`PathEndpointFields`] / [`PathEndpointInput`] —路径追踪起点/终点搜索（含候选下拉）。
+ * - [`PathEndpointFields`] / [`PathEndpointPicker`] —路径起点/终点的目录树选择、清空与对调。
  *
  * 约束：所有表单控件走 `FilterFields` 的统一栅格；筛选/投影只在这里出现；顶栏与画布头不重复控件。
  */
@@ -22,8 +22,8 @@ import type {
   ArchitectureView,
   AuditOverlay,
   DataClient,
+  GraphNode,
   Relation,
-  SymbolHit,
   ViewFilters,
   ViewKind,
 } from "../../api/types";
@@ -42,9 +42,11 @@ import {
 } from "../../state/recipe";
 import { NumberFilter, RangeFilter, SelectFilter, TextFilter } from "../base/FilterFields";
 import { GraphHealthPanel, healthTone } from "../panels/GraphHealth";
-import { Button, IconButton } from "../base/Button";
+import { IconButton } from "../base/Button";
 import { SidebarTreeOutline, type SidebarTreeGroup, type SidebarTreeItem } from "./SidebarTreeOutline";
-import { relationShortLabel, type InspectorNode } from "../../shared/ui";
+import { PathEndpointTreeDialog } from "./PathEndpointTreeDialog";
+import { relationShortLabel, shortPath, type InspectorNode } from "../../shared/ui";
+import { pathWithEndpoint, pathWithSwappedEndpoints, type PathEndpointKey } from "../../shared/viewShortcuts";
 import { useData } from "../../hooks/useData";
 import {
   CONTRACT_PROTOCOLS,
@@ -126,7 +128,7 @@ interface Props {
   filters: ViewFilters;
   /** 当前业务视图没有任何真实数据（无端点/无表）时，筛选控件收成一句说明。 */
   businessEmpty: boolean;
-  /** 路径追踪候选搜索与图健康按需 Audit 读取；旧调用方可省略（省略时仍渲染端点输入框与健康面板壳）。 */
+  /** 路径端点目录树与图健康按需读取；旧调用方可省略（省略时端点卡片禁用，仍渲染健康面板壳）。 */
   client?: DataClient;
   /** 当前激活面板；缺省为 Explorer（兼容旧调用方）。 */
   activePanel?: SidebarPanel;
@@ -182,77 +184,57 @@ function ActivityIcon({ panel }: { panel: SidebarPanel }) {
   );
 }
 
-function PathEndpointInput({
-  label,
+function endpointFallback(id: string): { label: string; file: string } {
+  const separator = id.indexOf("::");
+  if (separator < 0) return { label: id, file: id };
+  const file = id.slice(0, separator);
+  const qualified = id.slice(separator + 2);
+  return { label: qualified.split("::").pop() || qualified || id, file };
+}
+
+function PathEndpointPicker({
+  endpoint,
   value,
-  client,
-  onChange,
+  hit,
+  disabled,
+  onPick,
+  onClear,
 }: {
-  label: string;
-  value: string;
-  client: DataClient | undefined;
-  onChange(id: string): void;
+  endpoint: PathEndpointKey;
+  value: string | null;
+  hit: GraphNode | null;
+  disabled: boolean;
+  onPick(): void;
+  onClear(): void;
 }) {
-  const [text, setText] = useState(value);
-  const [focused, setFocused] = useState(false);
-  const [hits, setHits] = useState<SymbolHit[]>([]);
-  useEffect(() => setText(value), [value]);
-  useEffect(() => {
-    if (!focused || !text.trim() || !client) {
-      setHits([]);
-      return;
-    }
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void client.search(text.trim(), undefined, 10).then((result) => {
-        if (active) setHits(result.hits);
-      }).catch(() => {
-        if (active) setHits([]);
-      });
-    }, 100);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [client, focused, text]);
-  const choose = (hit: SymbolHit) => {
-    setText(hit.id);
-    onChange(hit.id);
-    setHits([]);
-  };
+  const label = endpoint === "from" ? "起点 A" : "终点 B";
+  const fallback = value ? endpointFallback(value) : null;
+  const displayLabel = hit?.label ?? fallback?.label ?? "选择符号";
+  const displayFile = hit?.file ?? fallback?.file;
   return (
-    <label className="contract-field filter-field path-endpoint">
+    <div className="path-endpoint" data-endpoint={endpoint}>
       <span className="filter-label">{label}</span>
-      <span className="field-control">
-        <input
-          className="filter-input"
-          value={text}
-          onFocus={() => setFocused(true)}
-          onBlur={() => window.setTimeout(() => setFocused(false), 120)}
-          onChange={(event) => {
-            setText(event.target.value);
-            onChange(event.target.value);
-          }}
-          placeholder="符号名或完整节点 ID"
-        />
-        {focused && hits.length > 0 && (
-          <div className="endpoint-candidates">
-            {hits.map((hit) => (
-              <button
-                key={hit.id}
-                type="button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => choose(hit)}
-              >
-                <strong>{hit.label}</strong>
-                <span className="kind-badge">{hit.kind}</span>
-                <small>{hit.file}:{hit.line}</small>
-              </button>
-            ))}
-          </div>
-        )}
-      </span>
-    </label>
+      <div className="path-endpoint-value">
+        <button
+          type="button"
+          className={`path-endpoint-trigger ${value ? "has-value" : ""}`}
+          aria-label={`${value ? "更改" : "选择"}${label}`}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          title={value ?? `从目录树选择${label}`}
+          onClick={onPick}
+        >
+          <span className="path-endpoint-marker" aria-hidden="true">{endpoint === "from" ? "A" : "B"}</span>
+          <span className="path-endpoint-copy">
+            <strong>{displayLabel}</strong>
+            {displayFile && <small>{shortPath(displayFile, 38)}{hit ? `:${hit.line}` : ""}</small>}
+          </span>
+          {hit && <span className="kind-badge">{hit.kind}</span>}
+          <span className="path-endpoint-open" aria-hidden="true">›</span>
+        </button>
+        {value && <IconButton label={`清除${label}`} onClick={onClear} />}
+      </div>
+    </div>
   );
 }
 
@@ -265,38 +247,64 @@ function PathEndpointFields({
   recipe: ViewRecipe;
   onRecipe(recipe: ViewRecipe): void;
 }) {
-  const [from, setFrom] = useState(recipe.from ?? "");
-  const [to, setTo] = useState(recipe.to ?? "");
-  useEffect(() => setFrom(recipe.from ?? ""), [recipe.from]);
-  useEffect(() => setTo(recipe.to ?? ""), [recipe.to]);
-  const commit = (nextFrom: string, nextTo: string) => {
-    if (!nextFrom.trim() || !nextTo.trim()) return;
-    onRecipe({ ...recipe, view: "path", from: nextFrom.trim(), to: nextTo.trim() });
+  const [picking, setPicking] = useState<PathEndpointKey | null>(null);
+  /** 仅缓存本次点击得到的友好标签；URL/历史恢复时由 ID 推导可读回退，不另造状态副本。 */
+  const [selectedHits, setSelectedHits] = useState<Partial<Record<PathEndpointKey, GraphNode>>>({});
+  const fromHit = selectedHits.from?.id === recipe.from ? selectedHits.from : null;
+  const toHit = selectedHits.to?.id === recipe.to ? selectedHits.to : null;
+  const choose = (node: GraphNode) => {
+    if (!picking) return;
+    const endpoint = picking;
+    setSelectedHits((previous) => ({ ...previous, [endpoint]: node }));
+    onRecipe(pathWithEndpoint(recipe, endpoint, node.id));
+    // 首次选完起点后留在同一棵树中，直接继续选终点；已有终点或改选完成后关闭。
+    if (endpoint === "from" && !recipe.to) setPicking("to");
+    else setPicking(null);
   };
   const swap = () => {
-    const nextFrom = to.trim();
-    const nextTo = from.trim();
-    setFrom(nextFrom);
-    setTo(nextTo);
-    if (nextFrom && nextTo) commit(nextFrom, nextTo);
+    setSelectedHits((previous) => ({
+      ...(previous.to ? { from: previous.to } : {}),
+      ...(previous.from ? { to: previous.from } : {}),
+    }));
+    onRecipe(pathWithSwappedEndpoints(recipe));
   };
   return (
-    <form
-      className="sidebar-endpoint-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        commit(from, to);
-      }}
-    >
-      <PathEndpointInput label="起点 A" value={from} client={client} onChange={setFrom} />
-      <button type="button" className="path-swap" title="对调起点与终点" onClick={swap}>⇄ 对调</button>
-      <PathEndpointInput label="终点 B" value={to} client={client} onChange={setTo} />
-      <Button
-        type="submit"
-        variant="primary"
-        disabled={!from.trim() || !to.trim()}
-      >追踪路径</Button>
-    </form>
+    <div className="sidebar-endpoint-picker" role="group" aria-label="路径端点选择">
+      <PathEndpointPicker
+        endpoint="from"
+        value={recipe.from}
+        hit={fromHit ?? null}
+        disabled={!client}
+        onPick={() => setPicking("from")}
+        onClear={() => onRecipe(pathWithEndpoint(recipe, "from", null))}
+      />
+      <button
+        type="button"
+        className="path-swap"
+        title="对调起点与终点"
+        disabled={!recipe.from && !recipe.to}
+        onClick={swap}
+      >⇄ 对调端点</button>
+      <PathEndpointPicker
+        endpoint="to"
+        value={recipe.to}
+        hit={toHit ?? null}
+        disabled={!client}
+        onPick={() => setPicking("to")}
+        onClear={() => onRecipe(pathWithEndpoint(recipe, "to", null))}
+      />
+      {client && picking && (
+        <PathEndpointTreeDialog
+          client={client}
+          endpoint={picking}
+          from={recipe.from}
+          to={recipe.to}
+          onEndpointChange={setPicking}
+          onClose={() => setPicking(null)}
+          onSelect={choose}
+        />
+      )}
+    </div>
   );
 }
 
@@ -653,15 +661,7 @@ export function LeftSidebar(props: Props) {
           </div>
         );
         break;
-      case "path":
-        task = (
-          <div className="filter-body">
-            <div className="section-title">路径端点</div>
-            <PathEndpointFields client={props.client} recipe={recipe} onRecipe={props.onRecipe} />
-            <p className="sidebar-hint">候选列表区分同名符号的文件与行号；未选择完整节点前不会猜测。</p>
-          </div>
-        );
-        break;
+
       case "alignment":
         task = (
           <div className="filter-body">
@@ -679,17 +679,22 @@ export function LeftSidebar(props: Props) {
         );
         break;
       case "butterfly":
-        task = (
+        task = recipe.exploreMode === "path" ? (
+          <div className="filter-body">
+            <div className="section-title">路径端点</div>
+            <PathEndpointFields client={props.client} recipe={recipe} onRecipe={props.onRecipe} />
+          </div>
+        ) : (
           <div className="filter-body">
             <div className="section-title">当前焦点</div>
             {recipe.focus && (
               <button
                 type="button"
                 className="summary-pill sidebar-wide"
-                onClick={() => props.onRecipe({ ...recipe, view: "butterfly", focus: null })}
+                onClick={() => props.onRecipe({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: null })}
               >清除当前焦点</button>
             )}
-            <p className="sidebar-hint">上下游展开深度与 Type/Trait 镜头在「投影与分组」。</p>
+            <p className="sidebar-hint">查询模式、展开深度与 Type/Trait 镜头在「投影与分组」。</p>
           </div>
         );
         break;
@@ -763,55 +768,75 @@ export function LeftSidebar(props: Props) {
     case "butterfly":
       projection = (
         <>
-          <div className="filter-form">
-            <RangeFilter
-              label="入向深度"
-              value={recipe.hopsIn}
-              min={1}
-              max={3}
-              display={`${recipe.hopsIn} 跳`}
-              onChange={(hopsIn) => props.onRecipe({ ...recipe, hopsIn })}
-            />
-            <RangeFilter
-              label="出向深度"
-              value={recipe.hopsOut}
-              min={1}
-              max={3}
-              display={`${recipe.hopsOut} 跳`}
-              onChange={(hopsOut) => props.onRecipe({ ...recipe, hopsOut })}
-            />
+          <div className="projection-segmented">
+            <span className="filter-label">模式</span>
+            <div className="segmented-control" role="group" aria-label="符号关系查询模式">
+              <button
+                type="button"
+                className={recipe.exploreMode === "neighborhood" ? "active" : ""}
+                aria-pressed={recipe.exploreMode === "neighborhood"}
+                title="单点双向邻域扇面（调用方 ← 焦点 → 被调方）"
+                onClick={() => props.onRecipe({
+                  ...recipe,
+                  exploreMode: "neighborhood",
+                  focus: recipe.focus || recipe.from,
+                })}
+              >邻域</button>
+              <button
+                type="button"
+                className={recipe.exploreMode === "path" ? "active" : ""}
+                aria-pressed={recipe.exploreMode === "path"}
+                title="两点之间的最短依赖路径与可达性证明"
+                onClick={() => props.onRecipe({
+                  ...recipe,
+                  exploreMode: "path",
+                  from: recipe.from || recipe.focus,
+                })}
+              >路径</button>
+            </div>
           </div>
-          <label className="toggle-row">
-            <input
-              type="checkbox"
-              checked={recipe.typeOnly}
-              onChange={(event) => props.onRecipe({ ...recipe, typeOnly: event.target.checked })}
-            />Type / Trait 镜头
-          </label>
+          {recipe.exploreMode === "path" ? (
+            <div className="filter-form">
+              <SelectFilter
+                label="关系范围"
+                value={recipe.pathCallsOnly ? "calls" : "all"}
+                options={[
+                  { value: "calls", label: "仅 calls" },
+                  { value: "all", label: "全部关系" },
+                ]}
+                onChange={(value) => props.onRecipe({ ...recipe, pathCallsOnly: value === "calls" })}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="filter-form">
+                <RangeFilter
+                  label="入向深度"
+                  value={recipe.hopsIn}
+                  min={0}
+                  max={3}
+                  display={`${recipe.hopsIn} 跳`}
+                  onChange={(hopsIn) => props.onRecipe({ ...recipe, hopsIn })}
+                />
+                <RangeFilter
+                  label="出向深度"
+                  value={recipe.hopsOut}
+                  min={0}
+                  max={3}
+                  display={`${recipe.hopsOut} 跳`}
+                  onChange={(hopsOut) => props.onRecipe({ ...recipe, hopsOut })}
+                />
+              </div>
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  checked={recipe.typeOnly}
+                  onChange={(event) => props.onRecipe({ ...recipe, typeOnly: event.target.checked })}
+                />Type / Trait 镜头
+              </label>
+            </>
+          )}
         </>
-      );
-      break;
-    case "path":
-      projection = (
-        <div className="filter-form">
-          <RangeFilter
-            label="路径深度"
-            value={recipe.pathDepth}
-            min={1}
-            max={4}
-            display={`${recipe.pathDepth} 跳`}
-            onChange={(pathDepth) => props.onRecipe({ ...recipe, pathDepth })}
-          />
-          <SelectFilter
-            label="关系范围"
-            value={recipe.pathCallsOnly ? "calls" : "all"}
-            options={[
-              { value: "calls", label: "仅 calls" },
-              { value: "all", label: "全部关系" },
-            ]}
-            onChange={(value) => props.onRecipe({ ...recipe, pathCallsOnly: value === "calls" })}
-          />
-        </div>
       );
       break;
     case "domain_governance":
@@ -1052,6 +1077,33 @@ export function LeftSidebar(props: Props) {
       advanced = <p className="sidebar-hint">此视图没有额外的低频参数。</p>;
   }
 
+  const projectionSection = !props.businessEmpty && projection !== null ? (
+    <section
+      className="sidebar-section sidebar-projection"
+      data-section="projection"
+      aria-label={domainStructure ? "投影与降噪" : "投影与分组"}
+    >
+      <div className="section-title">{domainStructure ? "投影与降噪" : "投影与分组"}</div>
+      {projection}
+      {domainStructure && (
+        <>
+          <label className="toggle-row">
+            <input type="checkbox" checked={hideTests} onChange={(event) => setHideTests(event.target.checked)} />隐藏测试
+          </label>
+          <label className="toggle-row" title="只保留语法树直接确认的关系，隐藏跨文件推断连线">
+            <input
+              type="checkbox"
+              checked={props.filters.extracted_only}
+              onChange={(event) => props.onFilters({ ...props.filters, extracted_only: event.target.checked })}
+            />仅精确解析
+          </label>
+        </>
+      )}
+    </section>
+  ) : null;
+  // 符号关系先选查询模式，再选择该模式的焦点或路径端点；目录大纲 Tab 仍让目录优先。
+  const projectionBeforeTask = recipe.view === "butterfly" && showTask;
+
   return (
     <aside className={`left-sidebar panel sidebar-panel-${activePanel}`}>
       <nav className="activity-bar" aria-label="左栏面板">
@@ -1120,6 +1172,7 @@ export function LeftSidebar(props: Props) {
             >目录大纲</button>
           </div>
         )}
+        {projectionBeforeTask && projectionSection}
         <section className="sidebar-section sidebar-primary" data-section="filter" aria-label="大纲与当前筛选">
           {structureView && (
             <div className="section-title sidebar-outline-title">
@@ -1138,30 +1191,7 @@ export function LeftSidebar(props: Props) {
           {showTask && task}
         </section>
 
-        {!props.businessEmpty && projection !== null && (
-          <section
-            className="sidebar-section sidebar-projection"
-            data-section="projection"
-            aria-label={domainStructure ? "投影与降噪" : "投影与分组"}
-          >
-            <div className="section-title">{domainStructure ? "投影与降噪" : "投影与分组"}</div>
-            {projection}
-            {domainStructure && (
-              <>
-                <label className="toggle-row">
-                  <input type="checkbox" checked={hideTests} onChange={(event) => setHideTests(event.target.checked)} />隐藏测试
-                </label>
-                <label className="toggle-row" title="只保留语法树直接确认的关系，隐藏跨文件推断连线">
-                  <input
-                    type="checkbox"
-                    checked={props.filters.extracted_only}
-                    onChange={(event) => props.onFilters({ ...props.filters, extracted_only: event.target.checked })}
-                  />仅精确解析
-                </label>
-              </>
-            )}
-          </section>
-        )}
+        {!projectionBeforeTask && projectionSection}
 
         {!props.businessEmpty && !domainStructure && (
         <section className="sidebar-section sidebar-advanced" data-section="advanced" aria-label="降噪与高级">

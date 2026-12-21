@@ -20,7 +20,7 @@ use crate::domain::{ContractHealth, DomainEdgeKind, DomainModelView, EventChanne
 use crate::flow::ButterflyView;
 use crate::governance::{ReflexionState, ReflexionView};
 use karta_analysis::flow::EntryFlowView;
-use karta_analysis::query::PathSubgraph;
+use karta_analysis::query::{ContextSide, PathSubgraph};
 use karta_model::graph::NodeKind;
 
 // ---------- 视图 → 中间图 ----------
@@ -220,6 +220,15 @@ fn domain_edge_label(kind: DomainEdgeKind) -> &'static str {
     }
 }
 
+fn butterfly_raw_id(side: ContextSide, id: &str) -> String {
+    let side = match side {
+        ContextSide::Inbound => "inbound",
+        ContextSide::Focus => "focus",
+        ContextSide::Outbound => "outbound",
+    };
+    format!("{side}:{id}")
+}
+
 pub(crate) fn from_butterfly(view: &ButterflyView) -> Diagram {
     let mut diagram = Diagram::new(DiagramMode::Flow, "蝴蝶流");
     let inbound = diagram.group("上游");
@@ -227,12 +236,12 @@ pub(crate) fn from_butterfly(view: &ButterflyView) -> Diagram {
     let outbound = diagram.group("下游");
     for node in &view.nodes {
         let group = match node.side {
-            karta_analysis::query::ContextSide::Inbound => inbound,
-            karta_analysis::query::ContextSide::Focus => focus,
-            karta_analysis::query::ContextSide::Outbound => outbound,
+            ContextSide::Inbound => inbound,
+            ContextSide::Focus => focus,
+            ContextSide::Outbound => outbound,
         };
         diagram.node(DiagramNode {
-            raw_id: node.id.clone(),
+            raw_id: butterfly_raw_id(node.side, &node.id),
             label: node.label.clone(),
             group: Some(group),
             shape: NodeShape::Box,
@@ -243,8 +252,8 @@ pub(crate) fn from_butterfly(view: &ButterflyView) -> Diagram {
     }
     for edge in &view.edges {
         diagram.edge(DiagramEdge {
-            src: edge.src.clone(),
-            dst: edge.dst.clone(),
+            src: butterfly_raw_id(edge.src_side, &edge.src),
+            dst: butterfly_raw_id(edge.dst_side, &edge.dst),
             label: edge.relation.as_str().to_string(),
             dashed: false,
             warning: false,

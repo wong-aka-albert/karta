@@ -46,8 +46,9 @@ export function coreExportView(view: ViewKind): ExportViewKind {
   }
 }
 
-/** recipe 里的视图名与 core `ExportView` 同名,直接透传。 */
+/** recipe 里的视图名与 core `ExportView` 同名；符号关系路径模式映射到 core `path`。 */
 function viewOf(recipe: ViewRecipe): ExportViewKind {
+  if (recipe.view === "butterfly" && recipe.exploreMode === "path") return "path";
   return coreExportView(recipe.view);
 }
 

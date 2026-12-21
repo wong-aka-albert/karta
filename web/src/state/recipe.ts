@@ -40,6 +40,9 @@ export type TreemapTintKey =
 /** 物理→逻辑 Alluvial 的流带面积口径。 */
 export type AlignmentWeightKey = "file_count" | "loc";
 
+/** 符号关系视图的两种查询模式：单点双向邻域 / 两点最短路径。 */
+export type ExploreMode = "neighborhood" | "path";
+
 export const FLOW_RENDER_MODES: readonly FlowRenderMode[] = [
   "swimlane",
   "sequence",
@@ -85,6 +88,8 @@ export interface ViewRecipe {
   typeOnly: boolean;
   audit: boolean;
   impact: boolean;
+  /** 符号关系查询模式：单点邻域（默认）或两点路径。 */
+  exploreMode: ExploreMode;
   hopsIn: number;
   hopsOut: number;
   pathDepth: number;
@@ -220,9 +225,11 @@ export function defaultRecipe(): ViewRecipe {
     typeOnly: false,
     audit: false,
     impact: false,
+    exploreMode: "neighborhood",
     hopsIn: 1,
     hopsOut: 1,
-    pathDepth: 4,
+    // 两点路径默认不限跳数；0 由 core trace_paths 统一解释，保留旧正整数 URL 的显式上限。
+    pathDepth: 0,
     flowDepth: 6,
     flowNodes: 180,
     flowHideTests: true,
@@ -320,6 +327,11 @@ function normalizeTreemapTint(value: unknown): TreemapTintKey {
 }
 
 export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
+  const hopsIn = Math.max(0, Math.min(3, recipe.hopsIn));
+  const hopsOut = Math.max(0, Math.min(3, recipe.hopsOut));
+  const normalizedHops = hopsIn + hopsOut > 0
+    ? { hopsIn, hopsOut }
+    : { hopsIn: 0, hopsOut: 1 };
   return {
     ...recipe,
     expanded: [...new Set(recipe.expanded)].sort(),
@@ -333,9 +345,13 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
       ...recipe.filters,
       relations: [...new Set(recipe.filters.relations)],
     },
-    hopsIn: Math.max(1, Math.min(3, recipe.hopsIn)),
-    hopsOut: Math.max(1, Math.min(3, recipe.hopsOut)),
-    pathDepth: Math.max(1, Math.min(4, recipe.pathDepth)),
+    exploreMode: recipe.exploreMode === "path" ? "path" : "neighborhood",
+    hopsIn: normalizedHops.hopsIn,
+    hopsOut: normalizedHops.hopsOut,
+    // 旧 UI 的默认 / 最大值 4 迁移为不限深度；1..=3 是仍受支持的旧显式上限。
+    pathDepth: Number.isFinite(recipe.pathDepth) && recipe.pathDepth > 0 && recipe.pathDepth < 4
+      ? Math.max(1, Math.round(recipe.pathDepth))
+      : 0,
     flowDepth: Math.max(1, Math.min(8, Math.round(recipe.flowDepth))),
     flowNodes: Math.max(10, Math.min(400, Math.round(recipe.flowNodes))),
     flowIncludeCallers: recipe.flowIncludeCallers === true,

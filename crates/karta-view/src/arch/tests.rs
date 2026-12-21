@@ -646,7 +646,11 @@ fn butterfly_dsm_treemap_and_overlays_are_complete() {
     assert!(typed.nodes.iter().all(|node| {
         matches!(
             node.kind,
-            NodeKind::Struct | NodeKind::Enum | NodeKind::Trait | NodeKind::Impl
+            NodeKind::Struct
+                | NodeKind::Enum
+                | NodeKind::Trait
+                | NodeKind::Impl
+                | NodeKind::TypeAlias
         )
     }));
     assert!(typed.edges.iter().all(|edge| {

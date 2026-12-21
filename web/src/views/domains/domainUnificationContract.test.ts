@@ -249,7 +249,7 @@ describe("Step 3：旧 DomainView 已彻底下线", () => {
 describe("Step 4：旧「域聚类与反射」视图已彻底下线，三项实用能力并入业务域边界", () => {
   it("业务领域与治理只有三形态：业务域边界 / Treemap / 物理-逻辑 Alluvial", () => {
     expect(viewsOfCategory("domains")).toEqual(["domain_governance", "treemap", "alignment"]);
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([7, 3, 1]);
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([6, 3, 1]);
     expect(isViewKind("reflexion")).toBe(false);
     expect(VIEW_CATEGORIES.flatMap((category) => [...category.views])).not.toContain("reflexion");
   });

@@ -16,7 +16,8 @@ describe("导出参数与 Markdown 围栏", () => {
 
   it("只带当前视图真正会用的参数", () => {
     const recipe = defaultRecipe();
-    recipe.view = "path";
+    recipe.view = "butterfly";
+    recipe.exploreMode = "path";
     recipe.from = "src/a.rs::run";
     recipe.to = "src/b.rs::step";
     recipe.pathDepth = 3;
@@ -27,6 +28,8 @@ describe("导出参数与 Markdown 围栏", () => {
       to: "src/b.rs::step",
       depth: 3,
     });
+    recipe.pathDepth = 0;
+    expect(exportParams(recipe, "d2").depth).toBe(0);
 
     recipe.view = "events";
     recipe.eventsScope = "crates/orders";

@@ -22,6 +22,7 @@ import type { FlowSnapshotLoadStatus, GraphProjection } from "../api/graphProtoc
 export interface WasmEngine {
   status(): string;
   search(query: string, kind: string | undefined, limit: number): string;
+  symbol_tree(path: string | undefined): string;
   arch(options: string): string;
   flow(entry: string | undefined, options: string): string;
   /**
@@ -91,6 +92,8 @@ export function applyProjection(engine: WasmEngine, projection: GraphProjection)
       return engine.status();
     case "search":
       return engine.search(projection.query, projection.kind ?? undefined, projection.limit);
+    case "symbol_tree":
+      return engine.symbol_tree(projection.path ?? undefined);
     case "arch":
       return engine.arch(projection.options);
     case "flow":

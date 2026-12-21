@@ -67,7 +67,6 @@ export type ViewKind =
   | "treemap"
   | "flow"
   | "butterfly"
-  | "path"
   | "domain_governance"
   | "alignment"
   | "contracts"
@@ -89,6 +88,30 @@ export interface SymbolHit extends GraphNode {
   score: number;
 }
 
+/** 路径端点目录树的按需层级；与 core `symbol_tree` 的 tagged enum 一致。 */
+export type SymbolTreeEntry =
+  | {
+    entry_kind: "directory";
+    id: string;
+    label: string;
+    path: string;
+    file_count: number;
+    symbol_count: number;
+  }
+  | {
+    entry_kind: "file";
+    id: string;
+    label: string;
+    path: string;
+    symbol_count: number;
+  }
+  | (GraphNode & { entry_kind: "symbol" });
+
+export interface SymbolTreeLevel {
+  path: string | null;
+  entries: SymbolTreeEntry[];
+}
+
 export interface PathEdge {
   src: string;
   dst: string;
@@ -96,6 +119,12 @@ export interface PathEdge {
   confidence: Confidence;
   file?: string;
   line: number;
+}
+
+/** 邻域专用边：保留原始证据，同时唯一标识三栏中的两个卡片端点。 */
+export interface ButterflyEdge extends PathEdge {
+  src_side: ContextSide;
+  dst_side: ContextSide;
 }
 
 export interface ViewFilters {
@@ -291,7 +320,7 @@ export interface ButterflyView {
   target: string | null;
   recommendations: CodeMapEntry[];
   nodes: ContextNode[];
-  edges: PathEdge[];
+  edges: ButterflyEdge[];
   truncated: boolean;
 }
 
@@ -1588,6 +1617,8 @@ export interface DataClient {
   readonly capabilities: ClientCapabilities;
   status(): Promise<IndexStatus>;
   search(query: string, kind?: string, limit?: number): Promise<{ hits: SymbolHit[] }>;
+  /** 路径端点物理目录树：null=仓库根，目录=直接子项，文件=文件内真实符号。 */
+  symbolTree(path: string | null): Promise<SymbolTreeLevel>;
   arch(params: ArchParams): Promise<ArchitectureView>;
   flow(params: FlowParams): Promise<BusinessFlowView>;
   domain(params: DomainParams): Promise<DomainModelView>;

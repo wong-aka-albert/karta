@@ -23,7 +23,38 @@ import { isFlowEntryHandler } from "./contractsShared";
 export function pathFromEntry(recipe: ViewRecipe, entry = recipe.focus): ViewRecipe | null {
   const from = entry?.trim();
   if (!from) return null;
-  return { ...recipe, view: "path", from };
+  return { ...recipe, view: "butterfly", exploreMode: "path", from };
+}
+
+export type PathEndpointKey = "from" | "to";
+
+/**
+ * GUI 符号选择器只提交真实搜索结果的节点 ID；清空时写 null。
+ * 单端变化也立即进入配方，画布只在两端齐全时查询，避免本地草稿与结果脱节。
+ */
+export function pathWithEndpoint(
+  recipe: ViewRecipe,
+  endpoint: PathEndpointKey,
+  id: string | null,
+): ViewRecipe {
+  const value = id?.trim() || null;
+  return {
+    ...recipe,
+    view: "butterfly",
+    exploreMode: "path",
+    ...(endpoint === "from" ? { from: value } : { to: value }),
+  };
+}
+
+/** 对调是原子配方变换：允许只选了一个端点时交换，且不会留下另一份本地草稿。 */
+export function pathWithSwappedEndpoints(recipe: ViewRecipe): ViewRecipe {
+  return {
+    ...recipe,
+    view: "butterfly",
+    exploreMode: "path",
+    from: recipe.to,
+    to: recipe.from,
+  };
 }
 
 /**

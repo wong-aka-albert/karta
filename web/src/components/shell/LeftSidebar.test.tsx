@@ -7,7 +7,7 @@ import { LeftSidebar, type SidebarPanel } from "./LeftSidebar";
 const noop = () => {};
 
 function markup(options: {
-  view: "contracts" | "data_model" | "architecture" | "dsm" | "path" | "flow" | "treemap" | "domain_governance";
+  view: "contracts" | "data_model" | "architecture" | "dsm" | "butterfly" | "flow" | "treemap" | "domain_governance";
   recipe?: Partial<ReturnType<typeof defaultRecipe>>;
   businessEmpty?: boolean;
   activePanel?: SidebarPanel;
@@ -107,18 +107,67 @@ describe("左栏：业务视图筛选的唯一入口", () => {
     expect(contracts).not.toContain("降噪与投影");
   });
 
-  it("投影与分组按视图按需出现：DSM 有粒度/排序，路径追踪起点终点收进当前筛选", () => {
+  it("投影与分组按视图按需出现：DSM 有粒度/排序，符号关系可切换邻域与路径查询", () => {
     const dsm = markup({ view: "dsm" });
     expect(dsm).toContain('data-section="projection"');
     expect(dsm).toContain("粒度");
     expect(dsm).toContain("排序");
 
-    const path = markup({ view: "path" });
+    const neighborhood = markup({ view: "butterfly", recipe: { exploreMode: "neighborhood" } });
+    expect(neighborhood).toContain("邻域");
+    expect(neighborhood).toContain("路径");
+    expect(neighborhood).toContain("入向深度");
+    expect(neighborhood).toContain("Type / Trait 镜头");
+    const hopRanges = neighborhood.match(/<input[^>]*type="range"[^>]*>/g) ?? [];
+    expect(hopRanges).toHaveLength(2);
+    for (const input of hopRanges) expect(input).toContain('min="0"');
+    expect(neighborhood).not.toContain('class="sidebar-endpoint-picker"');
+
+    const path = markup({ view: "butterfly", recipe: { exploreMode: "path" } });
     expect(path).toContain("起点");
     expect(path).toContain("终点");
-    expect(path).toContain('class="sidebar-endpoint-form"');
+    expect(path).not.toContain("路径深度");
+    expect(path).toContain('class="sidebar-endpoint-picker" role="group" aria-label="路径端点选择"');
+    expect(path).toContain('aria-label="选择起点 A"');
+    expect(path).toContain('aria-label="选择终点 B"');
+    expect(path).toContain('aria-haspopup="dialog"');
+    expect(path).toContain("对调端点");
+    expect(path.match(/>选择符号<\/strong>/g)).toHaveLength(2);
+    expect(path).not.toContain("目录 → 文件 → 符号");
+    expect(path).not.toContain("无需输入完整节点 ID");
+    expect(path).not.toContain("先选起点 A");
+    expect(path).not.toContain('placeholder="符号名或完整节点 ID"');
+    expect(path).not.toContain('class="sidebar-endpoint-form"');
     expect(path).not.toContain('class="path-form"');
     expect(path).not.toContain("path-results-bar");
+
+    // 模式是端点/焦点表单的上游控制：当前筛选页必须先选邻域或路径，再填写对应输入。
+    for (const html of [neighborhood, path]) {
+      const projectionIndex = html.indexOf('data-section="projection"');
+      const filterIndex = html.indexOf('data-section="filter"');
+      expect(projectionIndex).toBeGreaterThanOrEqual(0);
+      expect(filterIndex).toBeGreaterThanOrEqual(0);
+      expect(projectionIndex).toBeLessThan(filterIndex);
+    }
+    expect(path.indexOf("邻域")).toBeLessThan(path.indexOf("路径端点"));
+  });
+
+  it("路径端点以可读符号卡片呈现 URL 恢复值，并提供独立清空", () => {
+    const path = markup({
+      view: "butterfly",
+      recipe: {
+        exploreMode: "path",
+        from: "src/a.rs::alpha",
+        to: "src/b.rs::beta",
+      },
+    });
+    expect(path).toContain(">alpha</strong>");
+    expect(path).toContain(">beta</strong>");
+    expect(path).toContain('aria-label="清除起点 A"');
+    expect(path).toContain('aria-label="清除终点 B"');
+    expect(path).not.toContain("路径已自动查询");
+    expect(path).not.toContain("点击卡片可更改");
+    expect(path).not.toContain(">追踪路径</button>");
   });
 
   it("业务流程四形态与开关住在左栏投影区，节点上限折叠在高级参数", () => {
@@ -244,10 +293,10 @@ describe("左栏 Activity Bar 与三面板互斥", () => {
   });
 
   it("健康面板允许由宿主注入内容；省略时由自身按需渲染 GraphHealthPanel", () => {
-    const custom = markup({ view: "path", activePanel: "health", healthPanel: <div className="custom-health">自定义健康</div> });
+    const custom = markup({ view: "butterfly", activePanel: "health", healthPanel: <div className="custom-health">自定义健康</div> });
     expect(custom).toContain("自定义健康");
     expect(custom).not.toContain("graph-health-content");
-    const fallback = markup({ view: "path", activePanel: "health" });
+    const fallback = markup({ view: "butterfly", activePanel: "health" });
     expect(fallback).toContain('class="graph-health-content"');
   });
 });

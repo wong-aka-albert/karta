@@ -8,7 +8,7 @@ use std::process::Command;
 use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
 use karta_analysis::{
     AnalysisMode, IcfgBuildOptions, QueryOptions, SymbolQuery, build_business_icfg, resolve_target,
-    search, trace_paths,
+    search, symbol_tree, trace_paths,
 };
 use karta_index::{IndexStatus, detect_stale, display_path};
 use karta_model::filter::FilterOptions;
@@ -328,6 +328,10 @@ impl Bridge {
                 );
                 Ok(ApiResponse::json(200, json!({"hits": hits})))
             }
+            ("GET", "/api/symbol-tree") => Ok(ApiResponse::json(
+                200,
+                symbol_tree(&snapshot.graph, query.get("path")),
+            )),
             ("GET", "/api/view/arch") => {
                 let expanded_containers = query
                     .get("expanded")
@@ -519,7 +523,8 @@ impl Bridge {
                     &to,
                     &query.relations(vec![Relation::Calls]),
                     &QueryOptions {
-                        depth: query.usize("depth", 4)?.clamp(1, 4),
+                        // 路径默认不限跳数；0 的语义由 core trace_paths 统一实现。
+                        depth: query.usize("depth", 0)?,
                         limit: query.usize("limit", 50)?.clamp(1, 200),
                         ..QueryOptions::default()
                     },
@@ -2341,6 +2346,7 @@ include_globs = ["crates/b/**"]
             // 追加在末尾:下标断言与顺序绑定,新端点不许挤动已有响应。
             ("GET", "/api/view/events?limit=10", ""),
             ("GET", "/api/export?view=events&format=mermaid", ""),
+            ("GET", "/api/symbol-tree", ""),
         ];
         let mut responses = Vec::new();
         for (method, path, body) in requests {
@@ -2368,11 +2374,15 @@ include_globs = ["crates/b/**"]
             responses[3]["packages"][0]["file_pairs"][0]["callsites"][0]["line"],
             2
         );
-        assert!(
-            responses[4]["nodes"]
-                .as_array()
-                .is_some_and(|nodes| !nodes.is_empty())
-        );
+        assert!(responses[4]["nodes"].as_array().is_some_and(
+            |nodes| !nodes.is_empty() && nodes.iter().all(|node| node["side"] != "inbound")
+        ));
+        assert!(responses[4]["edges"].as_array().is_some_and(|edges| {
+            !edges.is_empty()
+                && edges
+                    .iter()
+                    .all(|edge| edge["src_side"] == "focus" && edge["dst_side"] == "outbound")
+        }));
         assert_eq!(responses[5]["reachable"], true);
         assert_eq!(responses[5]["edges"][0]["file"], "crates/a/src/main.rs");
         assert!(!responses[6]["items"].as_array().unwrap().is_empty());
@@ -2405,6 +2415,11 @@ include_globs = ["crates/b/**"]
         );
         assert!(responses[16]["modules"].as_u64().is_some_and(|n| n > 0));
         assert_eq!(responses[16]["format"], "toml");
+        assert!(responses[19]["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["entry_kind"] == "directory" && entry["path"] == "crates")
+        }));
 
         let (flow_status, flow) = request(
             address,
