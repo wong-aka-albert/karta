@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{protocol, resources};
 
 /// 声明微视图能力的工具。
-pub const UI_TOOLS: [&str; 5] = ["code_map", "callers", "callees", "impact", "trace_path"];
+pub const UI_TOOLS: [&str; 3] = ["architecture", "impact", "trace_path"];
 const MAX_NODES: usize = 20;
 const MAX_EDGES: usize = 40;
 
@@ -40,33 +40,6 @@ fn payload(name: &str, args: &Value, graph: &Graph, value: &Value) -> Value {
     let mut truncated = value["truncated"].as_bool().unwrap_or(false);
 
     match name {
-        "callers" | "callees" => {
-            if let Some(target) = value["target"].as_str() {
-                push_graph_node(graph, target, 0, "focus", &mut nodes, &mut seen);
-            }
-            let sites = value["sites"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            truncated |= sites.len() >= MAX_NODES;
-            for site in sites.iter().take(MAX_NODES.saturating_sub(nodes.len())) {
-                let Some(id) = site["id"].as_str() else {
-                    continue;
-                };
-                let depth = site["depth"].as_u64().unwrap_or(1) as usize;
-                let side = if name == "callers" {
-                    "inbound"
-                } else {
-                    "outbound"
-                };
-                push_value_node(site, depth, side, &mut nodes, &mut seen);
-                if let Some(target) = value["target"].as_str() {
-                    let (src, dst) = if name == "callers" {
-                        (id, target)
-                    } else {
-                        (target, id)
-                    };
-                    push_edge(src, dst, site, &mut edges);
-                }
-            }
-        }
         "impact" => {
             let targets = value["targets"]
                 .as_array()
@@ -113,7 +86,7 @@ fn payload(name: &str, args: &Value, graph: &Graph, value: &Value) -> Value {
                 }
             }
         }
-        "code_map" => {
+        "architecture" => {
             'groups: for group in value["groups"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
                 for entry in group["top"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
                     if nodes.len() >= MAX_NODES {
@@ -211,7 +184,7 @@ fn recipe(name: &str, args: &Value, value: &Value) -> Value {
     let relations = args["relations"].clone();
     json!({
         // 路径查询已并入符号关系；这里携带 ViewRecipe 对象，不再复活独立 v=path 入口。
-        "view": if name == "impact" { "architecture" } else { "butterfly" },
+        "view": if matches!(name, "impact" | "architecture") { "architecture" } else { "butterfly" },
         "exploreMode": if name == "trace_path" { "path" } else { "neighborhood" },
         "focus": focus,
         "from": if name == "trace_path" { value["from"].as_str() } else { None },
@@ -226,8 +199,8 @@ fn recipe(name: &str, args: &Value, value: &Value) -> Value {
         "typeOnly": false,
         "audit": false,
         "impact": name == "impact",
-        "hopsIn": if name == "callers" { depth } else { 1 },
-        "hopsOut": if name == "callees" { depth } else { 1 },
+        "hopsIn": 1,
+        "hopsOut": 1,
         "pathDepth": if name == "trace_path" { depth } else { 0 },
     })
 }
@@ -252,7 +225,7 @@ mod tests {
         });
         let value = json!({"target":"a","sites":(0..100).map(|index| json!({"id":format!("n{index}"),"label":"n","kind":"function","node_file":"n.rs","node_line":index,"depth":1})).collect::<Vec<_>>()});
         let result = attach_text(
-            "callers",
+            "impact",
             &json!({"depth":1}),
             &graph,
             &value,
@@ -296,9 +269,9 @@ mod tests {
             default_trace["pathDepth"], 4,
             "与 trace_path 工具默认深度一致"
         );
-        let callers = recipe("callers", &json!({}), &json!({"target": "a"}));
-        assert_eq!(callers["view"], "butterfly");
-        assert_eq!(callers["exploreMode"], "neighborhood");
-        assert_eq!(callers["pathDepth"], 0, "邻域配方不携带旧路径默认状态");
+        let impact = recipe("impact", &json!({}), &json!({"target": "a"}));
+        assert_eq!(impact["view"], "architecture");
+        assert_eq!(impact["impact"], true);
+        assert_eq!(impact["pathDepth"], 0, "影响面配方不携带旧路径默认状态");
     }
 }

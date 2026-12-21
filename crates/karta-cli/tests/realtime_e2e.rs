@@ -61,7 +61,10 @@ fn burst_edits_are_immediately_visible_and_match_oracle() {
     let old = mcp.call_tool_ok("find_symbol", symbol_query("alpha_0"));
     assert_not_visible(&old, "alpha_0");
 
-    let callers = mcp.call_tool_ok("callers", json!({ "symbol": "omega_20" }));
+    let callers = mcp.call_tool_ok(
+        "symbol_context",
+        json!({ "operation": "callers", "symbol": "omega_20" }),
+    );
     assert!(
         callers.mentions("src/other.rs"),
         "callers 必须看到末轮调用点: {}",
@@ -191,7 +194,10 @@ fn atomic_save_cross_directory_add_remove_is_immediately_visible() {
     let obsolete = mcp.call_tool_ok("find_symbol", symbol_query("obsolete_leaf"));
     assert_not_visible(&obsolete, "obsolete_leaf");
 
-    let callers = mcp.call_tool_ok("callers", json!({ "symbol": "atomic_new" }));
+    let callers = mcp.call_tool_ok(
+        "symbol_context",
+        json!({ "operation": "callers", "symbol": "atomic_new" }),
+    );
     assert!(
         callers.mentions("src/other.rs"),
         "rename 后的新调用点必须立即可见: {}",
@@ -203,10 +209,13 @@ fn atomic_save_cross_directory_add_remove_is_immediately_visible() {
         "跨目录 rename 后 impact 必须立即更新: {}",
         impact.payload
     );
-    let map = mcp.call_tool_ok("code_map", json!({ "budget": 1_000 }));
+    let map = mcp.call_tool_ok(
+        "architecture",
+        json!({ "operation": "map", "budget": 1_000 }),
+    );
     assert!(
         map.text.contains("src/deep/new.rs") || map.text.contains("atomic_new"),
-        "code_map 必须立即包含新目录/新符号: {}",
+        "architecture(map) 必须立即包含新目录/新符号: {}",
         map.text
     );
 
@@ -225,7 +234,10 @@ fn ambiguity_revokes_inferred_edges_and_restores_after_delete() {
     let mut mcp = workspace.start_mcp();
     mcp.wait_ready();
 
-    let unique = mcp.call_tool_ok("callers", json!({ "symbol": "shared" }));
+    let unique = mcp.call_tool_ok(
+        "symbol_context",
+        json!({ "operation": "callers", "symbol": "shared" }),
+    );
     assert!(
         unique.mentions("src/caller.rs"),
         "唯一候选时必须存在推断调用边: {}",
@@ -233,7 +245,10 @@ fn ambiguity_revokes_inferred_edges_and_restores_after_delete() {
     );
 
     workspace.write("src/b.rs", "pub fn shared() {}\n");
-    let ambiguous = mcp.call_tool("callers", json!({ "symbol": "shared" }));
+    let ambiguous = mcp.call_tool(
+        "symbol_context",
+        json!({ "operation": "callers", "symbol": "shared" }),
+    );
     assert!(
         !ambiguous.is_error,
         "AMBIGUOUS 是可恢复状态，不应升级成工具故障: {}",
@@ -251,7 +266,10 @@ fn ambiguity_revokes_inferred_edges_and_restores_after_delete() {
     );
 
     workspace.remove("src/b.rs");
-    let restored = mcp.call_tool_ok("callers", json!({ "symbol": "shared" }));
+    let restored = mcp.call_tool_ok(
+        "symbol_context",
+        json!({ "operation": "callers", "symbol": "shared" }),
+    );
     assert!(
         !restored.text.contains("AMBIGUOUS"),
         "删除同名符号后歧义必须立即解除: {}",
@@ -298,7 +316,10 @@ fn router() -> Router {
         "基线 HTTP 路由缺失: {}",
         contracts.payload
     );
-    let tables = mcp.call_tool_ok("query_tables", json!({ "table": "invoices" }));
+    let tables = mcp.call_tool_ok(
+        "query_contracts",
+        json!({ "kind": "tables", "table": "invoices" }),
+    );
     assert!(
         !tables.mentions("src/api.rs"),
         "基线 handler 不应已经读 invoices: {}",
@@ -328,7 +349,10 @@ fn router() -> Router {
         "旧 HTTP 路由不得残留: {}",
         contracts.payload
     );
-    let tables = mcp.call_tool_ok("query_tables", json!({ "table": "invoices" }));
+    let tables = mcp.call_tool_ok(
+        "query_contracts",
+        json!({ "kind": "tables", "table": "invoices" }),
+    );
     assert!(
         tables.mentions("src/api.rs") || tables.mentions("list_orders"),
         "SQL 读写归属必须立即切到 invoices: {}",

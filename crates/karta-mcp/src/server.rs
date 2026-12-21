@@ -31,7 +31,7 @@ pub struct McpServer {
 }
 
 impl McpServer {
-    /// 绑定图服务;默认暴露全量 20 个工具。
+    /// 绑定图服务;默认暴露最终 8 个工具。
     pub fn new(service: Arc<GraphService>) -> Self {
         Self {
             service,
@@ -41,7 +41,7 @@ impl McpServer {
 
     /// 绑定图服务并按档位收敛 `tools/list`。
     ///
-    /// 档位只影响首轮暴露的工具数组;`tools/call` 仍允许调度全部 20 个工具,
+    /// 档位只影响首轮暴露的工具数组;`tools/call` 调度同一套 8 个工具,
     /// 保护旧 Prompt 与内嵌微视图的内部调用。
     pub fn with_toolset(service: Arc<GraphService>, toolset: Toolset) -> Self {
         Self { service, toolset }
@@ -323,7 +323,11 @@ mod tests {
 
         // 未命中:NOT_FOUND 引导先 find_symbol 或改 grep。
         let server = server();
-        let (is_error, payload) = call_text(&server, "callers", json!({"symbol": "nope"}));
+        let (is_error, payload) = call_text(
+            &server,
+            "symbol_context",
+            json!({"symbol": "nope", "operation": "callers"}),
+        );
         assert_eq!(is_error, false, "未命中不应触发 isError: {payload}");
         assert_eq!(payload["status"], "not_found");
         assert_eq!(payload["code"], "NOT_FOUND");
@@ -334,8 +338,11 @@ mod tests {
         );
 
         // 重名:AMBIGUOUS 引导复制完整节点 ID。
-        let (is_error, payload) =
-            call_text(&ambiguous_server(), "callers", json!({"symbol": "run"}));
+        let (is_error, payload) = call_text(
+            &ambiguous_server(),
+            "symbol_context",
+            json!({"symbol": "run", "operation": "callers"}),
+        );
         assert_eq!(is_error, false, "重名不应触发 isError: {payload}");
         assert_eq!(payload["status"], "ambiguous");
         assert_eq!(payload["code"], "AMBIGUOUS");
@@ -375,13 +382,13 @@ mod tests {
         let listed = server
             .handle_value(&json!({"jsonrpc": "2.0", "id": 30, "method": "tools/list"}))
             .expect("tools/list 有响应");
-        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(10));
+        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(8));
 
-        // core 档位只收敛 tools/list,调用面仍是全部 20 个工具。
+        // Core/Full 暂时同集合；这里验证核心档真实分发合并操作。
         for (name, arguments) in [
-            ("graph_stats", json!({})),
             ("architecture", json!({"limit": 5})),
-            ("export_diagram", json!({"view": "architecture"})),
+            ("architecture", json!({"operation": "cycles"})),
+            ("query_contracts", json!({"kind": "events"})),
         ] {
             let (is_error, payload) = call_text(&server, name, arguments);
             assert_eq!(is_error, false, "{name} 在 core 档位应可调度: {payload}");

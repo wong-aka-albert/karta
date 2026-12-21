@@ -1,12 +1,12 @@
 //! MCP 工具契约入口与调度。
 //!
 //! 本文件只保留契约层,重实现与单元测试在子目录:
-//! - [`definitions`] —`tools/list` 返回的工具 schema(20 个);
+//! - [`definitions`] —`tools/list` 返回的工具 schema(最终 8 个);
 //! - [`call`] —按工具名分发(分发臂里的裸函数名是契约提取器的 `handled_by` 来源,
 //!   所以必须留在本文件且不能写成 `query::xxx(...)`);
 //! - [`QueryContext`] —一次调用的**同代**上下文(读屏障后克隆的唯一快照);
 //! - [`ToolError`] —工具级错误(以 `isError: true` 返回,不是协议错误);
-//! - 19 个一行委托的薄入口函数(`query::*` / `views::*`,覆盖全部 20 个工具名);
+//! - 8 个一行委托的薄入口函数(`query::*` / `views::*`,覆盖最终 8 个工具名);
 //! - 共享基础设施:`hints`(空结果口径)、`add_notes`、`graph`、`resolve`、
 //!   `json_text` / `ui_json_text`、参数读取(`required_str` / `optional_usize` /
 //!   `optional_text` / `strict_text_argument` / `argument_tokens` / `split_tokens`)、
@@ -14,19 +14,18 @@
 //!   [`STRICT_PATH_ARG_KEYS`] 拒绝逃逸路径,模糊符号/端点键 [`FUZZY_PATH_ARG_KEYS`]
 //!   只把路径样取值当提示,HTTP 路由等非路径形态直接跳过)。
 //!
-//! 同步语义:除 `refresh` 外,每个工具都在**工具名校验 + 参数校验**之后构造
+//! 同步语义:除 `status(operation=refresh)` 外,每个工具都在**工具名校验 + 参数校验**之后构造
 //! [`QuerySyncHint`](见 [`query_sync_hint`])并穿过 `GraphService::sync_before_query_with_telemetry`
 //! 读屏障;屏障返回本次请求级的 `(Arc<ServiceSnapshot>, SyncTelemetry)`,两者一起交给
 //! [`QueryContext`]。本次调用的图、清单/过期状态、未解析盲区与同步摘要因此永远同代同源:
 //! 后台中途发布新代、或另一条并发查询失败,都不会污染这条响应。
-//! `refresh` 自己就是同步入口(`refresh_with_telemetry`,纯静态图才回退磁盘重载)。
+//! `status(operation=refresh)` 自己就是同步入口(`refresh_with_telemetry`,纯静态图才回退磁盘重载)。
 //!
 //! 子模块分工:
-//! - `query` —查询/状态类 11 个工具(find_symbol、callers/callees、trace_path、impact、
-//!   symbol_context、code_map、graph_stats、import_cycles、status、refresh);
-//! - `views` —视图/治理/导出类 9 个工具(architecture、entry_flow、domain_model、
-//!   query_contracts、query_tables、query_domain_files、query_architecture_check、
-//!   query_events、export_diagram)与只读装配辅助;
+//! - `query` —5 个查询/状态工具(find_symbol、trace_path、impact、symbol_context、status)，
+//!   内部还承接 architecture(map) 与 status(refresh) 的 core 适配;
+//! - `views` —3 个视图/治理工具(architecture、entry_flow、query_contracts)，内部承接
+//!   map/cycles/domains/check/proposed 与 contracts/tables/events 操作;
 //! - `tests` —单元测试(仅 `cfg(test)`)。
 //!
 //! 工具面只暴露"任务级"查询(找符号、谁调用、影响面、仓库地图),不暴露整张图;
@@ -132,44 +131,6 @@ pub fn definitions() -> Value {
             }
         },
         {
-            "name": "callers",
-            "description": "列出一个符号的直接/间接调用者(反向 calls 边)。每项带 node_file:node_line 与 call_file:call_line。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "symbol": { "type": "string", "description": "符号名、节点 ID 或路径" },
-                    "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 30 },
-                    "format": {
-                        "type": "string",
-                        "enum": ["concise", "detailed"],
-                        "default": "concise",
-                        "description": "输出粒度：concise 为紧凑摘要（默认），detailed 额外附带节点 end_line、language 及文件内未解析引用（最多 10 条）"
-                    }
-                },
-                "required": ["symbol"]
-            }
-        },
-        {
-            "name": "callees",
-            "description": "列出一个符号调用了谁(正向 calls 边)。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "symbol": { "type": "string", "description": "符号名、节点 ID 或路径" },
-                    "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 30 },
-                    "format": {
-                        "type": "string",
-                        "enum": ["concise", "detailed"],
-                        "default": "concise",
-                        "description": "输出粒度：concise 为紧凑摘要（默认），detailed 额外附带节点 end_line、language 及文件内未解析引用（最多 10 条）"
-                    }
-                },
-                "required": ["symbol"]
-            }
-        },
-        {
             "name": "trace_path",
             "description": "追踪起点到终点的有向简单路径，最短路径优先；返回预算化路径子图，每条边保留 confidence 与 file:line。",
             "inputSchema": {
@@ -224,11 +185,13 @@ pub fn definitions() -> Value {
         },
         {
             "name": "symbol_context",
-            "description": "单次调用获取符号的定义位置、签名、作用域、双向多关系上下文(calls/references/has_field/implements/inherits)与本文件未解析盲区提示。",
+            "description": "单次调用获取符号定义、签名与双向多关系上下文；operation=callers/callees 时分别返回原反向/正向 calls 遍历的 {target,sites}，不再暴露两个独立工具。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "symbol": { "type": "string", "description": "符号名、节点 ID 或路径" },
+                    "operation": { "type": "string", "enum": ["context", "callers", "callees"], "default": "context" },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1, "description": "仅 operation=callers/callees：遍历深度" },
                     "hops_in": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 },
                     "hops_out": { "type": "integer", "minimum": 0, "maximum": 2, "default": 1 },
                     "relations": {
@@ -250,61 +213,42 @@ pub fn definitions() -> Value {
         },
         {
             "name": "architecture",
-            "description": "返回模块/crate 分层拓扑(topo_layer、跨组聚合边、循环反馈边与孤立组)；同时传入 src 与 dst 时下钻两模块之间的精确引用证据。",
+            "description": "整体架构与规则：topology 拓扑/模块证据，map 紧凑仓库地图，cycles 文件环，domains 业务域文件，check 四态校验，proposed 拟议依赖预检。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "expanded": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "可选:展开指定分组路径到内部文件"
-                    },
-                    "src": { "type": "string", "description": "可选:与 dst 成对传入，查看两模块/文件间的精确贡献引用" },
-                    "dst": { "type": "string", "description": "可选:目标模块/文件路径" },
-                    "hide_tests": { "type": "boolean", "default": true },
-                    "include_type_only": { "type": "boolean", "default": false, "description": "是否纳入纯类型依赖" },
-                    "tree_mode": { "type": "string", "enum": ["physical", "logical_domain"], "default": "physical", "description": "物理包树或逻辑业务域树" },
-                    "cycle_report": { "type": "boolean", "default": false, "description": "附带双层 SCC 归因与 MFAS 拆环报告" },
-                    "reduce": { "type": "boolean", "default": false, "description": "传递约简，折叠跨层冗余边" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
-                }
-            }
-        },
-        {
-            "name": "code_map",
-            "description": "紧凑的仓库地图:按 crate/顶层目录分组,列文件数、符号数与最相关符号(按度数)。任务开始时用来定位。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "budget": { "type": "integer", "minimum": 200, "maximum": 8000, "default": 1200,
-                                "description": "近似 token 预算;越大分组/符号越多" }
-                }
-            }
-        },
-        {
-            "name": "graph_stats",
-            "description": "图统计:节点/边/文件数,按种类、关系、置信度分组。",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "import_cycles",
-            "description": "检测文件级循环导入(强连通分量)。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "max": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20 }
+                    "operation": { "type": "string", "enum": ["topology", "map", "cycles", "domains", "check", "proposed"], "default": "topology" },
+                    "budget": { "type": "integer", "minimum": 200, "maximum": 8000, "default": 1200, "description": "仅 map：近似 token 预算" },
+                    "max": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "仅 cycles：最多返回多少个环" },
+                    "expanded": { "type": "array", "items": { "type": "string" }, "description": "仅 topology：展开指定分组路径" },
+                    "src": { "type": "string", "description": "仅 topology：与 dst 成对传入，查看精确贡献引用" },
+                    "dst": { "type": "string", "description": "仅 topology：目标模块/文件路径" },
+                    "include_type_only": { "type": "boolean", "default": false, "description": "仅 topology：是否纳入纯类型依赖" },
+                    "tree_mode": { "type": "string", "enum": ["physical", "logical_domain"], "default": "physical", "description": "仅 topology：物理包树或逻辑业务域树" },
+                    "cycle_report": { "type": "boolean", "default": false, "description": "仅 topology：附带 SCC 与 MFAS 报告" },
+                    "reduce": { "type": "boolean", "default": false, "description": "仅 topology：传递约简" },
+                    "domain": { "type": "string", "description": "仅 domains：业务域或 Dock ID" },
+                    "include_roles": { "type": "boolean", "default": true, "description": "仅 domains：包含四边界角色" },
+                    "include_shared": { "type": "boolean", "default": false, "description": "仅 domains：展开共享 Dock" },
+                    "from": { "type": "string", "description": "仅 proposed：起点模块 ID 或相对路径" },
+                    "to": { "type": "string", "description": "仅 proposed：终点模块 ID 或相对路径" },
+                    "relation": { "type": "string", "description": "仅 proposed：拟议关系规范短名" },
+                    "scope": { "type": "string", "description": "仅 check：模块 ID 或文件路径前缀" },
+                    "violations_only": { "type": "boolean", "default": false, "description": "仅 check：只返回违规边" },
+                    "hide_tests": { "type": "boolean", "default": true, "description": "topology/check：是否隐藏测试" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "topology/domains/check 的明细预算；缺省分别 50/40/60" }
                 }
             }
         },
         {
             "name": "status",
-            "description": "索引状态:ready/missing、文件/节点/边数、生成时间、警告。",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "refresh",
-            "description": "强制一次同步:有宿主同步器时做全量对账并发布新快照,纯静态图才从磁盘重载图与清单;返回与 status 同一份状态体并带 freshness,同步失败时旧图仍可查询但标 stale。",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "运行状态：status 索引状态，stats 详细图统计，refresh 强制同步后返回新状态；refresh 的 sync_mode/changed_files 只校验，不改变强制同步行为。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "enum": ["status", "stats", "refresh"], "default": "status" }
+                }
+            }
         },
         {
             "name": "entry_flow",
@@ -335,147 +279,54 @@ pub fn definitions() -> Value {
             }
         },
         {
-            "name": "domain_model",
-            "description": "返回预算化领域类型视图：字段组合 has_field、实现 implements、继承 inherits 与可选签名引用；支持顶层分组作用域和脚手架/孤立类型降噪，不返回整图。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scope": { "type": "string", "description": "可选:顶层分组路径，如 crates/karta-view" },
-                    "limit": { "type": "integer", "minimum": 10, "maximum": 150, "default": 50 },
-                    "hide_tests": { "type": "boolean", "default": true },
-                    "hide_isolated": { "type": "boolean", "default": true },
-                    "hide_scaffolding": { "type": "boolean", "default": true },
-                    "include_signature_refs": { "type": "boolean", "default": false, "description": "是否展示低优先级 references 签名边" }
-                }
-            }
-        },
-        {
             "name": "query_contracts",
-            "description": "查询接口契约与跨端通信：HTTP/RPC/MCP 端点及健康态(已联通/悬空调用/无站内调用)、调用方与处理方 file:line；端点与每侧参与方都有预算上限，不返回整图。",
+            "description": "跨边界事实：kind=contracts 查询 HTTP/RPC/MCP 端点，tables 查询表读写与外键，events 查询事件发布/订阅；保留健康态、参与方和 file:line 证据。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "kind": { "type": "string", "enum": ["contracts", "tables", "events"], "default": "contracts" },
                     "protocol": {
                         "oneOf": [
                             { "type": "string", "enum": ["http", "rpc", "mcp"] },
                             { "type": "array", "items": { "type": "string", "enum": ["http", "rpc", "mcp"] } }
                         ],
-                        "description": "可选:协议过滤；单值或数组，缺省表示全部"
+                        "description": "仅 contracts：协议过滤，单值或数组"
                     },
                     "health": {
                         "oneOf": [
-                            { "type": "string", "enum": ["connected", "dangling_client", "orphan_server"] },
-                            { "type": "array", "items": { "type": "string", "enum": ["connected", "dangling_client", "orphan_server"] } }
+                            { "type": "string", "enum": ["connected", "dangling_client", "orphan_server", "unconsumed", "orphan_consumer"] },
+                            { "type": "array", "items": { "type": "string", "enum": ["connected", "dangling_client", "orphan_server", "unconsumed", "orphan_consumer"] } }
                         ],
-                        "description": "可选:健康态过滤；单值或数组，缺省表示全部"
+                        "description": "contracts/events 各自的健康态过滤；由 kind 决定合法集合"
                     },
-                    "path_prefix": { "type": "string", "description": "可选:路径或端点名前缀，如 /api/" },
-                    "scope": { "type": "string", "description": "可选:调用方/处理方或端点定义所在文件与顶层分组前缀" },
-                    "limit": { "type": "integer", "minimum": 10, "maximum": 200, "default": 40 },
-                    "hide_tests": { "type": "boolean", "default": true }
-                }
-            }
-        },
-        {
-            "name": "query_tables",
-            "description": "查询数据表读写所有权与局部外键邻域：按顶层业务分组判定单域持有/多域共写/只读/隐式表(代码有读写但无 DDL)，每张表列出读/写方与外键的 file:line(readers/writers 的 file:line 是读/写发生处)；传 table 得到该表完整所有权 + 1 跳外键邻域。参与方与外键都有预算上限，不返回整图。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "table": { "type": "string", "description": "可选:单表查询(table:orders 或 orders)，附带 1 跳外键邻域" },
-                    "scope": { "type": "string", "description": "可选:表定义或读/写方所在文件与顶层分组前缀" },
-                    "shared_writes_only": { "type": "boolean", "default": false, "description": "可选:只看被 2 个及以上顶层分组共写的表" },
-                    "limit": { "type": "integer", "minimum": 10, "maximum": 200, "default": 40 },
-                    "hide_tests": { "type": "boolean", "default": true }
-                }
-            }
-        },
-        {
-            "name": "query_domain_files",
-            "description": "查询图 2 业务领域文件。传 domain 返回该域预算化文件列表、四边界角色、置信度、五信号 Provenance、封装泄露与推荐读入口；不传 domain 返回全域摘要、V-measure/DoS/DoF 和低置信统计。include_shared=true 时才展开 SharedKernel/SharedContract/Infra/Unassigned。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "domain": { "type": "string", "description": "可选:业务域 ID；include_shared=true 时也接受 dock ID" },
-                    "include_roles": { "type": "boolean", "default": true },
-                    "include_shared": { "type": "boolean", "default": false },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40 }
-                },
-                "required": []
-            }
-        },
-        {
-            "name": "query_architecture_check",
-            "description": "架构红线检查。默认 mode=reflexion：读取工作区 karta.arch.toml,按 allowlist/denylist 规则做四态校验(一致/违规/缺失/未归档),每条违规带原因与调用处;mode=proposed 是动笔前的拟议依赖预检:判定是否违背规则、是否会在模块级成环,并推荐最多 3 个合法中转模块。零配置想先发现业务域用 query_domain_files。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "mode": { "type": "string", "enum": ["reflexion", "proposed"], "default": "reflexion" },
-                    "from": { "type": "string", "description": "mode=proposed 必填：起点模块 ID 或工作区相对路径" },
-                    "to": { "type": "string", "description": "mode=proposed 必填：终点模块 ID 或工作区相对路径" },
-                    "relation": { "type": "string", "description": "mode=proposed 可选：拟议关系（imports/calls/calls_endpoint/writes_table 等规范短名）" },
-                    "scope": { "type": "string", "description": "可选:reflexion 的模块 ID 或文件路径前缀" },
-                    "violations_only": { "type": "boolean", "default": false, "description": "可选:reflexion 只返回违规边" },
-                    "hide_tests": { "type": "boolean", "default": true },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 60 }
-                }
-            }
-        },
-        {
-            "name": "query_events",
-            "description": "查询异步事件流：发布方 → 事件通道 → 消费方的三段投影，按通道给出健康态(connected/unconsumed/orphan_consumer)、协议家族(kafka/amqp/nats/redis/bus)与发布/消费计数，每条边带发布处/订阅处的 file:line。支持按协议家族、健康态、topic 前缀与文件/分组作用域过滤；参与方与通道都有预算上限，不返回整图。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "broker": { "type": "string", "description": "可选:kafka/amqp/nats/redis/bus，也接受逗号串或数组" },
-                    "health": { "type": "string", "description": "可选:connected/unconsumed/orphan_consumer，也接受逗号串或数组" },
-                    "topic_prefix": { "type": "string", "description": "可选:topic 前缀，如 order." },
-                    "scope": { "type": "string", "description": "可选:发布方/消费方或通道定义所在文件与顶层分组前缀" },
-                    "limit": { "type": "integer", "minimum": 10, "maximum": 200, "default": 100 },
-                    "hide_tests": { "type": "boolean", "default": true }
-                }
-            }
-        },
-        {
-            "name": "export_diagram",
-            "description": "把任一视图导出成工程图 DSL(Mermaid / D2 / LikeC4),供 agent 在写设计文档、PR 总结时直接粘贴。视图口径与工作台完全一致(复用同一份投影,不重新过滤/排序),出口预算 ≤300 节点/≤800 边,超限在首行注释标 TRUNCATED。只读纯文本,不写磁盘。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "view": {
-                        "type": "string",
-                        "enum": ["architecture", "flow", "domain", "butterfly", "path", "dsm", "treemap", "contracts", "data_model", "reflexion", "events"],
-                        "description": "要导出的视图(11 个之一)"
+                    "path_prefix": { "type": "string", "description": "仅 contracts：路径或端点名前缀" },
+                    "table": { "type": "string", "description": "仅 tables：单表名称或 ID，附带 1 跳外键邻域" },
+                    "shared_writes_only": { "type": "boolean", "default": false, "description": "仅 tables：只看多分组共写" },
+                    "broker": {
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } }
+                        ],
+                        "description": "仅 events：kafka/amqp/nats/redis/bus，单值、逗号串或数组"
                     },
-                    "format": { "type": "string", "enum": ["mermaid", "d2", "likec4"], "default": "mermaid" },
-                    "focus": { "type": "string", "description": "可选:执行流入口 / 蝴蝶流焦点 / 路径起点" },
-                    "to": { "type": "string", "description": "可选:路径终点(仅 path)" },
-                    "scope": { "type": "string", "description": "可选:领域模型/数据模型作用域前缀" },
-                    "mode": { "type": "string", "enum": ["ownership", "erd"], "description": "可选:数据模型模式" },
-                    "reduce": { "type": "boolean", "description": "可选:架构图折叠无关目录" },
-                    "expand": { "type": "string", "description": "可选:架构图展开的容器,逗号分隔" },
-                    "topic_prefix": { "type": "string", "description": "可选:事件 topic 前缀" },
-                    "depth": { "type": "integer", "minimum": 1, "maximum": 8 },
-                    "hops_in": { "type": "integer", "minimum": 1, "maximum": 3 },
-                    "hops_out": { "type": "integer", "minimum": 1, "maximum": 3 },
-                    "max_nodes": { "type": "integer", "minimum": 1, "maximum": 300, "default": 300 },
-                    "max_edges": { "type": "integer", "minimum": 1, "maximum": 800, "default": 800 },
-                    "title": { "type": "string", "description": "可选:图标题" }
-                },
-                "required": ["view"]
+                    "topic_prefix": { "type": "string", "description": "仅 events：topic 前缀" },
+                    "scope": { "type": "string", "description": "当前 kind 的定义或参与方文件/分组前缀" },
+                    "limit": { "type": "integer", "minimum": 10, "maximum": 200, "description": "contracts/tables 默认 40；events 默认 100" },
+                    "hide_tests": { "type": "boolean", "default": true }
+                }
             }
-        }
+        },
     ]);
     for tool in definitions.as_array_mut().into_iter().flatten() {
         let name = tool["name"].as_str().unwrap_or_default();
         let ui_tool = micro::UI_TOOLS.contains(&name);
-        // `refresh` 例外:它必然强制同步,注入的同步参数只校验取值/类型,描述必须如实说清。
-        let forced = name == "refresh";
+        // status 只有 operation=refresh 强制同步；描述必须保留这个条件，不能污染普通状态查询。
+        let conditional_refresh = name == "status";
         if let Some(object) = tool.as_object_mut() {
             if ui_tool {
                 object.insert("_meta".into(), micro::definition_meta());
             }
-            // 20 个工具都接受同一组可选同步提示:`sync_mode` 决定读屏障档位,
+            // 当前 8 个工具都接受同一组可选同步提示:`sync_mode` 决定读屏障档位,
             // `changed_files` 是调用方显式声明的写入集(供同步器精准核验)。
             // 加在这里而不是逐个 schema 手写,保证清单与 `check_arguments` 永不分叉。
             if let Some(properties) = object
@@ -483,10 +334,13 @@ pub fn definitions() -> Value {
                 .and_then(|schema| schema.get_mut("properties"))
                 .and_then(Value::as_object_mut)
             {
-                properties.insert("sync_mode".into(), sync_mode_schema(forced));
-                properties.insert("changed_files".into(), changed_files_schema(forced));
+                properties.insert("sync_mode".into(), sync_mode_schema(conditional_refresh));
+                properties.insert(
+                    "changed_files".into(),
+                    changed_files_schema(conditional_refresh),
+                );
             }
-            // 20 个工具都不写工作区源码:`refresh` 只同步内存索引(静态模式才重载图文件),
+            // 当前 8 个工具都不写工作区源码:`status(operation=refresh)` 只同步内存索引(静态模式才重载图文件),
             // 所以统一标只读 + 幂等 + 非破坏 + 不开外部世界。
             object.insert(
                 "annotations".into(),
@@ -504,11 +358,10 @@ pub fn definitions() -> Value {
 
 /// 所有工具共用的 `sync_mode` 参数 schema。
 ///
-/// `forced` = 这个工具的同步档位不生效(`refresh` 必然强制同步),描述必须如实说明,
-/// 不能把"决定读屏障档位"的语义贴到一个只做取值校验的参数上。
-fn sync_mode_schema(forced: bool) -> Value {
-    let description = if forced {
-        "可选:refresh 只校验取值,不改变行为——刷新必然强制一次全量对账。"
+/// `conditional_refresh` = 工具包含强制刷新操作，描述需区分普通查询与 `operation=refresh`。
+fn sync_mode_schema(conditional_refresh: bool) -> Value {
+    let description = if conditional_refresh {
+        "可选:status/stats 按此档位读前同步;operation=refresh 时只校验取值,不改变强制全量对账。"
     } else {
         "可选:读前同步档位。auto(默认)按脏集增量同步;strict 强制全量 stat 对账;snapshot 跳过同步直接读当前代快照(自担陈旧风险)。"
     };
@@ -521,9 +374,9 @@ fn sync_mode_schema(forced: bool) -> Value {
 }
 
 /// 所有工具共用的 `changed_files` 参数 schema。
-fn changed_files_schema(forced: bool) -> Value {
-    let description = if forced {
-        "可选:refresh 只校验类型(非数组/非字符串报 INVALID_ARGUMENT),不参与核验——刷新本身就是全量对账。"
+fn changed_files_schema(conditional_refresh: bool) -> Value {
+    let description = if conditional_refresh {
+        "可选:status/stats 用于精准核验;operation=refresh 时只校验类型,不参与核验——刷新本身就是全量对账。"
     } else {
         "可选:本次刚改过的工作区相对路径。同步器会优先核验这些文件,避免监听延迟造成的陈旧读;绝对路径、`..` 穿越与含 NUL 的路径会被拒绝。"
     };
@@ -538,56 +391,33 @@ fn changed_files_schema(forced: bool) -> Value {
 ///
 /// `call` 先用它做分发校验:未知工具必须在触发任何同步/全扫**之前**报错。
 /// 新增工具时两处一起改,`tool_names_match_tool_list_order` 测试会盯着不让它们分叉。
-pub const TOOL_NAMES: [&str; 20] = [
+pub const TOOL_NAMES: [&str; 8] = [
     "find_symbol",
-    "callers",
-    "callees",
     "trace_path",
     "impact",
     "symbol_context",
     "architecture",
-    "code_map",
-    "graph_stats",
-    "import_cycles",
     "status",
-    "refresh",
     "entry_flow",
-    "domain_model",
     "query_contracts",
-    "query_tables",
-    "query_domain_files",
-    "query_architecture_check",
-    "query_events",
-    "export_diagram",
 ];
 
-/// 首轮精简核心面暴露的 10 个高正交工具名。
-pub const CORE_TOOLS: [&str; 10] = [
-    "find_symbol",
-    "symbol_context",
-    "impact",
-    "trace_path",
-    "code_map",
-    "query_contracts",
-    "query_tables",
-    "query_domain_files",
-    "query_architecture_check",
-    "status",
-];
+/// 收敛后的核心面；Full 与 Core 暂时共用同一 8 工具集合以保留 CLI 档位兼容。
+pub const CORE_TOOLS: [&str; 8] = TOOL_NAMES;
 
 /// MCP `tools/list` 暴露的工具档位。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Toolset {
-    /// 首轮精简核心面(10 个高正交工具,控 Schema token 预算)。
+    /// 收敛后的 8 工具面；与 Full 同集合，保留现有 CLI 配置。
     Core,
-    /// 全量 20 个工具(默认库行为,兼容历史客户端)。
+    /// 当前全量 8 个工具(默认库行为)。
     #[default]
     Full,
 }
 
 /// 按档位返回 `tools/list` 的工具数组;顺序始终跟随 [`definitions`] 的声明顺序。
 ///
-/// 档位只收敛 `tools/list`,不限制 `tools/call`:旧 Prompt 与内嵌微视图仍可调度全部工具。
+/// 档位只收敛 `tools/list`,不限制 `tools/call`:当前工具共用调度；已退场旧名不保留。
 pub fn definitions_for(toolset: Toolset) -> Value {
     let all = definitions();
     match toolset {
@@ -726,8 +556,8 @@ impl<'a> QueryContext<'a> {
 
 /// 调度一次工具调用。
 ///
-/// 顺序:工具名校验 → 参数校验 → (除 `refresh` 外)构造零 I/O 同步提示并过读屏障 →
-/// 用返回的**同一份**快照与请求级遥测回答。`refresh` 自己就是同步入口,不走读前屏障。
+/// 顺序:工具名校验 → 参数校验 → (除 status(operation=refresh) 外)构造同步提示并过读屏障 →
+/// 用返回的**同一份**快照与请求级遥测回答。`status(operation=refresh)` 自己就是同步入口,不走读前屏障。
 ///
 /// 未知工具名必须在**任何**同步/全扫之前被拒绝:否则一次拼错名字的调用会先触发宿主
 /// `Strict` 全量对账,然后才报"未知工具"。
@@ -740,9 +570,9 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
     }
     // 再校验参数:非法调用同样不该触发任何同步/扫盘。
     check_arguments(name, args)?;
-    let refresh = name == "refresh";
-    let hint = if refresh {
-        // `refresh` 必然强制同步:这里只校验取值与类型(含 `changed_files`,不能静默成功),
+    let force_refresh = name == "status" && args["operation"].as_str() == Some("refresh");
+    let hint = if force_refresh {
+        // status(operation=refresh) 必然强制同步:这里只校验取值与类型(含 changed_files),
         // 不参与增量提示。
         parse_sync_mode(args)?;
         changed_files_argument(args)?;
@@ -752,7 +582,7 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
     };
     // 读屏障(有同步器时由宿主批量排空/增量同步并发布新快照)。
     // 返回值里的遥测只属于本次请求,不再写回全局快照。
-    let (snapshot, telemetry) = if refresh {
+    let (snapshot, telemetry) = if force_refresh {
         let snapshot = service.snapshot();
         let telemetry = SyncTelemetry::untouched(snapshot.generation);
         (snapshot, telemetry)
@@ -763,25 +593,13 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
     check_root(qctx.root().as_str(), args)?;
     match name {
         "find_symbol" => find_symbol(&qctx, args),
-        "callers" => walk_tool(&qctx, args, WalkDirection::Callers),
-        "callees" => walk_tool(&qctx, args, WalkDirection::Callees),
         "trace_path" => trace_path_tool(&qctx, args),
         "impact" => impact_tool(&qctx, args),
         "symbol_context" => symbol_context_tool(&qctx, args),
         "architecture" => architecture_tool(&qctx, args),
-        "code_map" => code_map_tool(&qctx, args),
-        "graph_stats" => graph_stats_tool(&qctx),
-        "import_cycles" => import_cycles_tool(&qctx, args),
-        "status" => status_tool(&qctx),
-        "refresh" => refresh_tool(service, args),
+        "status" => status_tool(service, &qctx, args),
         "entry_flow" => entry_flow_tool(&qctx, args),
-        "domain_model" => domain_model_tool(&qctx, args),
         "query_contracts" => query_contracts_tool(&qctx, args),
-        "query_tables" => query_tables_tool(&qctx, args),
-        "query_domain_files" => query_domain_files_tool(&qctx, args),
-        "query_architecture_check" => query_architecture_check_tool(&qctx, args),
-        "query_events" => query_events_tool(&qctx, args),
-        "export_diagram" => export_diagram_tool(&qctx, args),
         _ => Err(ToolError::invalid(format!("未知工具: {name}"))),
     }
 }
@@ -789,7 +607,7 @@ pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, T
 /// **严格路径键**:取值被声明成源码路径,逃逸形态直接 `INVALID_ARGUMENT`。
 ///
 /// 覆盖纯路径语义的参数:`impact.target`/`targets`、`architecture.src`/`dst`/`expanded`、
-/// `entry_flow.expanded`、`export_diagram.expand`,以及治理类工具的 `scope`
+/// `entry_flow.expanded` 以及治理类工具的 `scope`
 /// (`crates/karta-view` 这类顶层分组路径)。`file`/`path` 目前还没有工具暴露,保留在
 /// 这里是为了让将来新增的纯路径参数默认落在严格一侧。
 ///
@@ -806,8 +624,8 @@ const STRICT_PATH_ARG_KEYS: [&str; 9] = [
 /// **模糊符号/端点键**:取值可能是符号名、节点 ID、源码路径,**也可能是 HTTP 路由**。
 ///
 /// `find_symbol.query`、`callers`/`callees`/`symbol_context` 的 `symbol`、
-/// `entry_flow.entry`、`export_diagram.focus`、`trace_path.from`/`to` 与
-/// `query_architecture_check.from`/`to` 都接受"路径 / 节点 ID / 符号名 / 端点"。
+/// `entry_flow.entry`、`trace_path.from`/`to` 与
+/// `architecture(operation=proposed)` 的 `from`/`to` 都接受"路径 / 节点 ID / 符号名 / 端点"。
 ///
 /// Karta 的 HTTP 端点标签本身就以 `/` 开头(`/api/orders`),所以这些键**绝不能**当
 /// 路径校验闸门:非源码路径形态的取值(以 `/` 开头、绝对路径、盘符、`..` 穿越)只表示
@@ -907,7 +725,7 @@ fn normalize_symbol_argument(value: &str) -> Result<Option<String>, ToolError> {
 /// 非数组/非字符串(如 `changed_files: 123`)必须报 `INVALID_ARGUMENT`,不能静默成功;
 /// 含 NUL(`\0`)的路径同样必须报错:它既不可能落盘,也说明调用方给的是坏数据,
 /// 静默丢弃会让"写完即查"看起来成功、实际没有把写入记脏。
-/// `refresh` 也走这里做类型校验(它忽略取值,但绝不接受坏类型)。
+/// `status(operation=refresh)` 也走这里做类型校验(它忽略取值,但绝不接受坏类型)。
 fn changed_files_argument(args: &Value) -> Result<Vec<String>, ToolError> {
     let mut paths = Vec::new();
     for raw in string_list_argument(args, "changed_files")? {
@@ -1018,7 +836,7 @@ fn push_unique(paths: &mut Vec<String>, path: String) {
     }
 }
 
-/// 参数名必须是真的:`code_map` 传了 `path` 却只接受 `budget` 时,静默忽略会让
+/// 参数名必须是真的:`architecture(operation=map)` 传了 `path` 却只接受 `budget` 时,静默忽略会让
 /// 调用方(尤其 agent)以为过滤生效了,拿到的是全量结果还以为是对的。
 fn check_arguments(name: &str, args: &Value) -> Result<(), ToolError> {
     let Some(provided) = args.as_object() else {
@@ -1040,7 +858,7 @@ fn check_arguments(name: &str, args: &Value) -> Result<(), ToolError> {
         .filter(|key| !allowed.contains_key(*key))
         .collect();
     if unknown.is_empty() {
-        return Ok(());
+        return check_operation_arguments(name, args);
     }
     unknown.sort_unstable();
     let mut accepted: Vec<&str> = allowed.keys().map(String::as_str).collect();
@@ -1053,6 +871,149 @@ fn check_arguments(name: &str, args: &Value) -> Result<(), ToolError> {
         } else {
             accepted.join(", ")
         }
+    )))
+}
+
+/// Schema 是各操作的参数并集，但执行时不能静默接受另一个操作的参数。
+/// 这里再做一层与 operation/kind 对应的确定性白名单，且全部发生在同步屏障之前。
+fn check_operation_arguments(name: &str, args: &Value) -> Result<(), ToolError> {
+    let Some(provided) = args.as_object() else {
+        return Ok(());
+    };
+    let (selector, allowed): (String, &[&str]) = match name {
+        "symbol_context" => {
+            let operation =
+                strict_text_argument(args, "operation")?.unwrap_or_else(|| "context".into());
+            let allowed: &[&str] = match operation.as_str() {
+                "context" => &[
+                    "operation",
+                    "symbol",
+                    "hops_in",
+                    "hops_out",
+                    "relations",
+                    "hide_tests",
+                    "limit",
+                    "format",
+                ],
+                "callers" | "callees" => &["operation", "symbol", "depth", "limit", "format"],
+                _ => {
+                    return Err(ToolError::invalid(format!(
+                        "symbol_context.operation 不支持 {operation}"
+                    )));
+                }
+            };
+            (format!("operation={operation}"), allowed)
+        }
+        "architecture" => {
+            let operation =
+                strict_text_argument(args, "operation")?.unwrap_or_else(|| "topology".into());
+            let allowed: &[&str] = match operation.as_str() {
+                "topology" => &[
+                    "operation",
+                    "expanded",
+                    "src",
+                    "dst",
+                    "hide_tests",
+                    "include_type_only",
+                    "tree_mode",
+                    "cycle_report",
+                    "reduce",
+                    "limit",
+                ],
+                "map" => &["operation", "budget"],
+                "cycles" => &["operation", "max"],
+                "domains" => &[
+                    "operation",
+                    "domain",
+                    "include_roles",
+                    "include_shared",
+                    "limit",
+                ],
+                "check" => &[
+                    "operation",
+                    "scope",
+                    "violations_only",
+                    "hide_tests",
+                    "limit",
+                ],
+                "proposed" => {
+                    required_str(args, "from")?;
+                    required_str(args, "to")?;
+                    &["operation", "from", "to", "relation"]
+                }
+                _ => {
+                    return Err(ToolError::invalid(format!(
+                        "architecture.operation 不支持 {operation}"
+                    )));
+                }
+            };
+            (format!("operation={operation}"), allowed)
+        }
+        "query_contracts" => {
+            let kind = strict_text_argument(args, "kind")?.unwrap_or_else(|| "contracts".into());
+            let allowed: &[&str] = match kind.as_str() {
+                "contracts" => &[
+                    "kind",
+                    "protocol",
+                    "health",
+                    "path_prefix",
+                    "scope",
+                    "limit",
+                    "hide_tests",
+                ],
+                "tables" => &[
+                    "kind",
+                    "table",
+                    "scope",
+                    "shared_writes_only",
+                    "limit",
+                    "hide_tests",
+                ],
+                "events" => &[
+                    "kind",
+                    "broker",
+                    "health",
+                    "topic_prefix",
+                    "scope",
+                    "limit",
+                    "hide_tests",
+                ],
+                _ => {
+                    return Err(ToolError::invalid(format!(
+                        "query_contracts.kind 不支持 {kind}"
+                    )));
+                }
+            };
+            (format!("kind={kind}"), allowed)
+        }
+        "status" => {
+            let operation =
+                strict_text_argument(args, "operation")?.unwrap_or_else(|| "status".into());
+            if !matches!(operation.as_str(), "status" | "stats" | "refresh") {
+                return Err(ToolError::invalid(format!(
+                    "status.operation 不支持 {operation}"
+                )));
+            }
+            (format!("operation={operation}"), &["operation"])
+        }
+        _ => return Ok(()),
+    };
+    let mut invalid = provided
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !matches!(*key, "sync_mode" | "changed_files") && !allowed.contains(key))
+        .collect::<Vec<_>>();
+    invalid.sort_unstable();
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    let mut accepted = allowed.to_vec();
+    accepted.extend(["sync_mode", "changed_files"]);
+    accepted.sort_unstable();
+    Err(ToolError::invalid(format!(
+        "{name}({selector}) 不接受参数 {}；该操作接受: {}",
+        invalid.join(", "),
+        accepted.join(", ")
     )))
 }
 
@@ -1166,7 +1127,7 @@ pub(super) fn attach_envelope(
 /// 视图/治理类工具的统一出口:先挂信封再序列化成单行 JSON。
 ///
 /// 视图工具的返回体本来就是整块 `json!({...})`,统一走这里可以保证
-/// 9 个视图工具都带同一份 `freshness`,不会漏掉某条早退分支。
+/// 7 个视图/治理工具都带同一份 `freshness`,不会漏掉某条早退分支。
 pub(super) fn json_enveloped(qctx: &QueryContext<'_>, mut payload: Value) -> Value {
     attach_envelope(
         qctx,
@@ -1241,7 +1202,7 @@ fn append_notes(result: &mut Value, extra: &[String]) {
 }
 
 // ---------------------------------------------------------------------------
-// 契约入口:19 个薄委托函数(覆盖 20 个工具名,`callers`/`callees` 共用一个入口)。
+// 契约入口:8 个薄委托函数(与最终 8 个工具名一一对应)。
 //
 // 契约提取器(`karta-artifacts::mcp`)按「同一文件的 `inputSchema` + 工具名注册表 +
 // 分发臂」的交集识别工具端点,并把 `handled_by` 指到分发臂右侧的裸函数名;
@@ -1253,15 +1214,6 @@ fn append_notes(result: &mut Value, extra: &[String]) {
 /// `find_symbol` 契约入口。
 fn find_symbol(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     query::find_symbol(qctx, args)
-}
-
-/// `callers` / `callees` 共用的契约入口。
-fn walk_tool(
-    qctx: &QueryContext<'_>,
-    args: &Value,
-    direction: WalkDirection,
-) -> Result<Value, ToolError> {
-    query::walk(qctx, args, direction)
 }
 
 /// `trace_path` 契约入口。
@@ -1279,32 +1231,18 @@ fn symbol_context_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, T
     query::symbol_context(qctx, args)
 }
 
-/// `code_map` 契约入口。
-fn code_map_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    query::code_map(qctx, args)
-}
-
-/// `graph_stats` 契约入口。
-fn graph_stats_tool(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
-    query::graph_stats(qctx)
-}
-
-/// `import_cycles` 契约入口。
-fn import_cycles_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    query::import_cycles(qctx, args)
-}
-
-/// `status` 契约入口。
-fn status_tool(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
-    query::status(qctx)
-}
-
-/// `refresh` 契约入口。
-///
-/// 唯一不走读前屏障的工具:它本身就是同步入口,所以拿服务本身而**不是**屏障后的快照
-/// ——强制同步之后要读到的就是新发布的那一代。
-fn refresh_tool(service: &GraphService, args: &Value) -> Result<Value, ToolError> {
-    query::refresh(service, args)
+/// `status` 契约入口（状态 / 图统计 / 强制刷新）。
+fn status_tool(
+    service: &GraphService,
+    qctx: &QueryContext<'_>,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    if args["operation"].as_str() == Some("refresh") {
+        // 强制同步之后必须读取新发布的一代，而不是调用前的普通查询上下文。
+        query::refresh_status(service, args)
+    } else {
+        query::status(qctx, args)
+    }
 }
 
 /// `architecture` 契约入口。
@@ -1317,42 +1255,9 @@ fn entry_flow_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolE
     views::entry_flow(qctx, args)
 }
 
-/// `domain_model` 契约入口。
-fn domain_model_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    views::domain_model(qctx, args)
-}
-
 /// `query_contracts` 契约入口。
 fn query_contracts_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     views::query_contracts(qctx, args)
-}
-
-/// `query_tables` 契约入口。
-fn query_tables_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    views::query_tables(qctx, args)
-}
-
-/// `query_domain_files` 契约入口。
-fn query_domain_files_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    views::query_domain_files(qctx, args)
-}
-
-/// `query_architecture_check` 契约入口。
-fn query_architecture_check_tool(
-    qctx: &QueryContext<'_>,
-    args: &Value,
-) -> Result<Value, ToolError> {
-    views::query_architecture_check(qctx, args)
-}
-
-/// `query_events` 契约入口。
-fn query_events_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    views::query_events(qctx, args)
-}
-
-/// `export_diagram` 契约入口。
-fn export_diagram_tool(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    views::export_diagram(qctx, args)
 }
 
 /// 空结果时附带的口径提示:索引过期 / 相关语言未被抽取。

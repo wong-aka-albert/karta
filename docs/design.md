@@ -8,7 +8,7 @@
 > 业务视图 Phase 2A/2B 也已完成:接口契约图(`Contracts`)、数据模型与表读写所有权图(`DataModel`)、
 > 非 AST 制品提取 crate `karta-artifacts`(HTTP/MCP 契约、`.proto`、白名单 OpenAPI、SQL DDL/ORM)。
 > 图 2 业务领域与治理闭环已落地：ArchSpec v2、五信号领域引擎、四角色边界图、双视角 Treemap、
-> Alluvial、Git 共变、MDL/保真 Diff/If-Match 回写、MCP `query_domain_files` 与 L0–L6 离线消融门禁。
+> Alluvial、Git 共变、MDL/保真 Diff/If-Match 回写、MCP `architecture(operation=domains)` 与 L0–L6 离线消融门禁。
 > 图 3 业务流程全生命周期已落地：五栈七槽位请求管道、五类副作用与 SCC 摘要、六语言按需 CFG、
 > 懒 ICFG/事务路径重放、Outcome Matrix、Native/MCP/WASM 快照协议与四形态前端共用 `BusinessFlowView`。
 > 剩余 P2:多 root 路由、Streamable HTTP、配置分层。
@@ -191,7 +191,7 @@ flowchart TB
   n6 -->|×74| n12
   n7 -->|×61| n14
   n7 -->|×93| n12
-  n8 -->|×46| n13
+  n8 -->|×41| n13
   n9 -->|×72| n14
   n9 -->|×97| n12
   n10 -->|×70| n14
@@ -603,7 +603,7 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 - `EXTRACTED`：AST 里直接能看到的事实（定义、`contains`、同文件调用、显式
   `impl Trait for Type`）；
 - `INFERRED`：跨文件名字解析、`use` 推导、trait 方法推断；
-- 查询结果默认不区分展示，但 `graph_stats` 给出分布；调用方可以只信
+- 查询结果默认不区分展示，但 `status(operation=stats)` 给出分布；调用方可以只信
   `EXTRACTED`（P2 加过滤参数）。
 
 ### 7.3 歧义策略
@@ -933,7 +933,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 
 同分按 `kind` 优先级、文件、行、label、ID 排序；默认 20 条，上限 100。
 
-### 9.2 `callers` / `callees`
+### 9.2 `symbol_context` 的 callers / callees 操作
 
 - 只走 `calls` 边；
 - BFS，默认深度 1，上限 4；默认 30 条，上限 200；
@@ -966,14 +966,14 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   反查到前端调用处；改表结构 → 反查到所有读/写方与子表（`foreign_key` 方向是子→父，
   所以「改父表」会命中引用它的子表）。
 
-### 9.5 `code_map`
+### 9.5 `architecture(operation=map)`
 
 - 分组键：`crates/<name>`、`src`、其他顶层目录、根文件 → `.`；
 - 每组统计文件数、符号数；列度数最高的 1–3 个符号；
 - `budget` 近似 token：200–8000；分组上限 4–40；
 - 输出是紧凑文本，不是 JSON；末尾提示用 `find_symbol` 精确定位。
 
-### 9.6 `import_cycles`
+### 9.6 `architecture(operation=cycles)`
 
 - 只取文件节点之间的 `imports` 边；
 - 用迭代式 Kosaraju 求强连通分量，避免递归爆栈；
@@ -1041,7 +1041,7 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 - DomainModel 只取 Struct/Enum/Trait/TypeAlias，容器按顶层分组或文件组织，类型卡片带方法采样和角色
   启发式（不写回图）。字段聚合与签名引用严格分离；完全没有 `has_field` 的旧图才启用带标记的
   `references` 降级。全仓中心度 TopN 先给各组代表名额，作用域模式先保核心再保直接外部邻居；
-- 蝴蝶流无焦点只给 `code_map` Top 10 推荐；有焦点时输出三栏富节点与侧别无损的
+- 蝴蝶流无焦点只给 `architecture(operation=map)` Top 10 推荐；有焦点时输出三栏富节点与侧别无损的
   `ButterflyEdge`（原证据字段 + `src_side/dst_side`）。`limit/max_visited` 保持两侧总预算，
   双侧各有独立配额，候选按 `EXTRACTED`、全图度数和稳定证据排序，高扇入不再饿死下游；
   前端与三种 DSL 导出都用 `(side,id)` 定位卡片。Type/Trait 镜头包含 `TypeAlias`，非类型焦点显示明确空态；
@@ -1249,30 +1249,22 @@ client → tools/call {name, arguments}
 
 ### 10.3 工具面
 
+两批收敛已完成，从 20 到 8；完整映射见 [MCP 工具收敛](mcp-tool-consolidation.md)。
+
 | 工具 | 关键参数 | 输出 |
 |---|---|---|
 | `find_symbol` | `query`、`kind?`、`limit?` | JSON `{hits}` |
-| `callers` | `symbol`、`depth?`、`limit?` | JSON `{target,sites}` |
-| `callees` | 同上 | JSON `{target,sites}` |
 | `trace_path` | `from`、`to`、`depth?`、`limit?`、`relations?` | JSON 路径子图 `{paths,nodes,edges,truncated}` |
 | `impact` | `target`、`depth?`、`relations?`、`limit?` | JSON `{target,files,sites,truncated}` |
-| `symbol_context` | `symbol`、`hops_in/out?`、`relations?` | JSON 双向符号邻域 |
-| `architecture` | `expanded?`、`src/dst?`、`reduce?` | JSON 分组拓扑或模块间证据 |
+| `symbol_context` | `symbol`、`operation=context|callers|callees`、`hops_in/out?`、`depth?`、`relations?` | 双向邻域或单向 `{target,sites}` |
+| `architecture` | `operation=topology|map|cycles|domains|check|proposed` 及对应预算/过滤参数 | 拓扑证据、文本地图、文件环、业务域文件、四态校验或拟议依赖预检 |
+| `status` | `operation=status|stats|refresh` | 索引状态、详细 `GraphStats` 或强制同步后的新状态 |
 | `entry_flow` | `entry?`、`mode=decision_tree|outcome_matrix|side_effects|full_json`、`include_callers?`、`expanded?` | 默认缩进决策树 + 紧凑 Outcome Matrix；候选/降级提示或统一 `BusinessFlowView` |
-| `domain_model` | `scope?`、`limit?`、降噪、签名引用 | JSON `{nodes,edges,total_type_count,fallback,hints}` |
-| `query_contracts` | `protocol?`、`health?`、`path_prefix?`、`scope?`、`limit?` | JSON `{summary,endpoints,truncated,hints}`（端点带 `callers`/`handlers` 的 `file:line`） |
-| `query_tables` | `table?`、`scope?`、`shared_writes_only?`、`limit?` | JSON `{summary,tables,truncated,hints}`（表带 `readers`/`writers`/`foreign_keys` 的 `file:line`） |
-| `code_map` | `budget?` | 文本 |
-| `graph_stats` | — | JSON |
-| `import_cycles` | `max?` | JSON `{cycles}` |
-| `status` | — | JSON |
-| `refresh` | — | JSON |
+| `query_contracts` | `kind=contracts|tables|events` 及对应协议/健康/归属过滤 | 端点、表读写/外键或事件发布/订阅的预算化证据 |
 
-`tools/list` 按档位暴露（`karta mcp --toolset core|full`，CLI 默认 `core`）：
-`core` 是上表里的 10 个高正交工具（`find_symbol`、`symbol_context`、`impact`、`trace_path`、
-`code_map`、`query_contracts`、`query_tables`、`query_domain_files`、`query_architecture_check`、
-`status`），`full` 是进 `tools/call` 的全量 20 个。档位只压缩首轮 Schema 上下文，不限制调度，旧 Prompt 与内嵌
-微视图的内部调用照常工作；每个工具都带只读 `annotations`。
+`karta mcp --toolset core|full` 当前两档均暴露同一套 8 个工具，保留已有配置；
+已退场旧名称不作为别名保留，每个工具都带只读 `annotations`。`operation`/`kind`
+有独立的二级参数白名单，不能把其他操作的过滤参数静默忽略。
 
 `karta verify`（边精度审计）与夹具差分测试属于**维护手段**，不进 agent 工具面：
 模型需要的是"回答问题"，不是"检查索引自己"。
@@ -1482,7 +1474,7 @@ client → tools/call {name, arguments}
 - `initialize` 同时声明 `resources` 与 `extensions["io.modelcontextprotocol/ui"]`；
   `resources/list` 返回 `ui://karta/micro-view`，`resources/read` 返回
   `text/html;profile=mcp-app` 的内嵌单文件 HTML，未知 URI 是 `-32602`；
-- `code_map`、`callers`、`callees`、`impact`、`trace_path` 的定义含
+- `architecture`（`operation=map` 结果）、`impact`、`trace_path` 的定义含
   `_meta.ui.resourceUri`。结果新增 `structuredContent`，硬上限 20 节点/40 边，附 ViewRecipe；
   原 `content[0].text` 的纯文本/JSON 序列化路径完全不变；
 - `web/mcp.html` 与 `microView.ts` 独立构建为 `karta-mcp/src/micro_view.html`。
@@ -1542,7 +1534,7 @@ max_file_bytes = 1048576
 | 查询深度 | 1/2 | 4 |
 | 查询条数 | 20–50 | 200–500 |
 | MCP 单行 | — | 8 MiB |
-| code_map 预算 | 1200 | 8000 |
+| architecture(map) 预算 | 1200 | 8000 |
 | BusinessFlow 深度 / 节点 / Outcome 路径 / 批量快照入口 | 6 / 180 / 512 / 64 | 8 / 400 / 512 / 512（CLI 快照硬上限） |
 | DomainModel 类型（MCP 默认 50） | 80 | 200（MCP 150） |
 | Contracts 端点（MCP 默认 40） | 100 | 200 |
@@ -1561,7 +1553,7 @@ max_file_bytes = 1048576
 | 冷索引（约 20 万行 Rust） | < 3 s |
 | 增量（改 1 个文件） | < 200 ms |
 | `find_symbol` p95 | < 20 ms |
-| `callers`/`impact` p95 | < 50 ms |
+| `symbol_context(operation=callers)` / `impact` p95 | < 50 ms |
 | 常驻内存（20 万行） | < 150 MB |
 
 测量方法：
@@ -1602,8 +1594,8 @@ max_file_bytes = 1048576
   `.proto`、白名单 OpenAPI、SQL DDL/DML、Diesel/Prisma/SQLAlchemy 与嵌入式 SQL 的三段门禁；
   `karta-cli/tests/artifacts_data_e2e.rs` 用多语言 SQL/ORM 夹具跑「索引 → 表定义/外键/读写边 → verify」，
   `karta-cli/tests/artifacts_self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api.rs`
-  断言 27 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
-  断言 20 个 MCP 工具端点；跨 crate 联调（含 Go 根包、C/C++ 编译数据库）统一位于组装层
+  断言 26 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
+  断言最终收敛后的 8 个 MCP 工具端点；跨 crate 联调（含 Go 根包、C/C++ 编译数据库）统一位于组装层
   `karta-cli/tests/`，语言与制品 crate 的 dev 依赖不再反向耦合；
 - **端到端平台**：`karta-{rust,js,python,go,java,cpp}/tests/cross_file.rs`
   在真实目录树上跑 index + link，含"增量结果 = 全量结果"；`karta-cli/tests/multi_lang_e2e.rs`
@@ -1690,20 +1682,20 @@ max_file_bytes = 1048576
 |---|---|---|
 | 定义在哪、签名是什么 | `find_symbol` / `query` | ✅ |
 | 一个文件里有什么 | `query <path>` | ✅ |
-| 谁调用它 / 它调用谁 | `callers` / `callees` | ✅ |
+| 谁调用它 / 它调用谁 | `symbol_context(operation=callers|callees)` | ✅ |
 | 改这里会波及什么 | `impact` | ✅ |
 | 这次改了这几个文件，还要看哪些 | `impact <file>...` / `targets: [...]` | ✅ |
-| 仓库长什么样 | `code_map` / `graph_stats` | ✅ |
-| 有没有循环依赖 | `import_cycles` | ✅ |
+| 仓库长什么样 | `architecture(operation=map)` / `status(operation=stats)` | ✅ |
+| 有没有循环依赖 | `architecture(operation=cycles)` | ✅ |
 | 图还能不能信（是否过期） | `status.stale` + 空结果 `note` | ✅ |
 | 哪些语言没被抽取 | `status.coverage` | ✅ |
 | 索引要不要重建、能不能自动更新 | `--auto-index` / `--watch` | ✅ |
 | 这个前端调用打到哪个后端处理器 | `query_contracts` / 接口契约视图 | ✅ |
 | 哪些接口没人调用、哪些调用没有对应路由 | `query_contracts`（`health` 过滤） | ✅ |
 | 改这个接口会波及哪些客户端/处理器 | `impact <endpoint:...>` / Blast Radius | ✅ |
-| 这张表被哪些模块读写、有没有多域共写 | `query_tables` / 数据模型视图 | ✅ |
-| 表结构怎么连（外键邻域） | `query_tables {table}` / 数据模型 ERD 模式 | ✅ |
-| 代码里读了没有 DDL 的表（隐式表） | `query_tables`（`implicit_count` + 徽章） | ✅ |
+| 这张表被哪些模块读写、有没有多域共写 | `query_contracts(kind=tables)` / 数据模型视图 | ✅ |
+| 表结构怎么连（外键邻域） | `query_contracts(kind=tables, table=...)` / 数据模型 ERD 模式 | ✅ |
+| 代码里读了没有 DDL 的表（隐式表） | `query_contracts(kind=tables)`（`implicit_count` + 徽章） | ✅ |
 
 仍未做（都是 P2 基础设施，不是查询能力）：多 root 路由、Streamable HTTP、配置分层、
 发布工程（CI/跨平台验证/版本标签）。

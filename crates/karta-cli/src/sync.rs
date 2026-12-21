@@ -5067,7 +5067,11 @@ mod tests {
             .as_u64()
             .expect("freshness.generation");
 
-        let called = tool_payload(&server, "callers", json!({ "symbol": "omega_20" }));
+        let called = tool_payload(
+            &server,
+            "symbol_context",
+            json!({ "symbol": "omega_20", "operation": "callers" }),
+        );
         assert!(
             mentions(&called, "src/other.rs"),
             "callers 必须看到末次写入的调用点: {called}"

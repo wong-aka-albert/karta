@@ -1,16 +1,14 @@
-//! 视图、治理与导出类 MCP 工具实现(9 个)。
+//! 视图与治理类 MCP 工具实现(7 个)。
 //!
 //! 本文件包含(按工具名):
 //! - [`architecture`] —模块/分层拓扑与两模块间精确引用证据;
 //! - [`entry_flow`] —业务入口请求生命周期(四形态:决策树/终态矩阵/副作用切片/完整 JSON),
 //!   低 Token 格式化辅助为 [`FlowMode`]、[`outcome_matrix`]、[`side_effect_rows`];
-//! - [`domain_model`] —预算化领域类型视图;
 //! - [`query_contracts`] —接口契约与两端联通/漂移;
 //! - [`query_tables`] —数据表读写所有权与外键;
 //! - [`query_domain_files`] —共享领域事实源的文件清单与角色摘要;
 //! - [`query_architecture_check`] —规则反射违规与拟议依赖预检;
 //! - [`query_events`] —事件主题发布/订阅健康度;
-//! - [`export_diagram`] —Mermaid/D2/LikeC4 导出。
 //!
 //! 私有装配辅助(都只读图内字段):
 //! - 契约: `MAX_CONTRACT_PARTIES_PER_SIDE`、`push_contract_party`、`contract_protocols`、
@@ -26,21 +24,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
-use karta_index::GraphFile;
+use karta_analysis::{
+    flow::{FlowLaneGranularity, FlowOptions},
+    import_cycles as core_import_cycles,
+};
 use karta_model::Relation;
 use karta_model::filter::FilterOptions;
 use karta_view::{
     ArchOptions, BusinessFlowView, ContractHealth, ContractOptions, ContractPartyNode,
     ContractProtocol, ContractSide, ContributingOptions, DataModelEdge, DataModelOptions,
-    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, DomainOptions,
-    EventBroker, EventChannelHealth, EventSide, EventsOptions, ExportFormat, ExportRequest,
-    ExportView, ExportViewOptions, HierarchyTreeMode, ProposedCheckRequest, ProposedVerdict,
-    ReflexionOptions, ReflexionState, architecture_view_with_spec, business_flow_view,
-    check_proposed_dependency, compute_domains_with_spec, contracts_view,
-    contributing_view_with_spec, data_model_view, decision_tree_text, domain_model_view,
-    events_view, export_view, find_arch_spec, is_business_entry_kind, load_arch_spec,
-    reflexion_view,
+    DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, EventBroker,
+    EventChannelHealth, EventSide, EventsOptions, HierarchyTreeMode, ProposedCheckRequest,
+    ProposedVerdict, ReflexionOptions, ReflexionState, architecture_view_with_spec,
+    business_flow_view, check_proposed_dependency, compute_domains_with_spec, contracts_view,
+    contributing_view_with_spec, data_model_view, decision_tree_text, events_view, find_arch_spec,
+    is_business_entry_kind, load_arch_spec, reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -50,6 +48,39 @@ use super::{
 };
 
 pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    match strict_text_argument(args, "operation")?.as_deref() {
+        None | Some("topology") => {}
+        Some("map") => return super::query::architecture_map(qctx, args),
+        Some("cycles") => {
+            let max = optional_usize(args, "max", 20);
+            let graph = graph(qctx)?;
+            return Ok(json_enveloped(
+                qctx,
+                json!({"operation": "cycles", "cycles": core_import_cycles(&graph, max)}),
+            ));
+        }
+        Some("domains") => return query_domain_files(qctx, args),
+        Some(operation @ ("check" | "proposed")) => {
+            let mut delegated = args.clone();
+            if let Some(object) = delegated.as_object_mut() {
+                object.remove("operation");
+                object.insert(
+                    "mode".into(),
+                    json!(if operation == "check" {
+                        "reflexion"
+                    } else {
+                        "proposed"
+                    }),
+                );
+            }
+            return query_architecture_check(qctx, &delegated);
+        }
+        Some(other) => {
+            return Err(ToolError::invalid(format!(
+                "architecture.operation 不支持 {other}"
+            )));
+        }
+    }
     let src = args
         .get("src")
         .and_then(Value::as_str)
@@ -506,129 +537,20 @@ pub(super) fn entry_flow(qctx: &QueryContext<'_>, args: &Value) -> Result<Value,
     Ok(json_enveloped(qctx, payload))
 }
 
-pub(super) fn domain_model(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    let hide_tests = args
-        .get("hide_tests")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let scope = args
-        .get("scope")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let options = DomainOptions {
-        filters: FilterOptions {
-            hide_tests,
-            // references 同时服务显式签名边和旧索引 fallback；核心决定是否投影。
-            relations: vec![
-                Relation::HasField,
-                Relation::Implements,
-                Relation::Inherits,
-                Relation::References,
-            ],
-            ..Default::default()
-        },
-        scope,
-        limit: optional_usize(args, "limit", 50).clamp(10, 150),
-        hide_isolated: args
-            .get("hide_isolated")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        hide_scaffolding: args
-            .get("hide_scaffolding")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        include_signature_refs: args
-            .get("include_signature_refs")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        // MCP 输出面保持既有口径：第三方目录降噪只作用于工作台首屏。
-        hide_third_party: false,
-        domain_id: None,
-        files: Vec::new(),
-    };
-    let graph = graph(qctx)?;
-    let view = domain_model_view(&graph, &options);
-    let nodes: Vec<Value> = view
-        .nodes
-        .iter()
-        .map(|node| {
-            json!({
-                "id": node.id,
-                "label": node.label,
-                "kind": node.kind,
-                "role": node.role,
-                "file": node.file,
-                "line": node.line,
-                "end_line": node.end_line,
-                "group": node.group,
-                "method_count": node.method_count,
-                "methods": node.sample_methods,
-                "field_out_count": node.field_out_count,
-                "impl_count": node.impl_count,
-                "in_degree": node.in_degree,
-                "out_degree": node.out_degree,
-                "is_external_to_scope": node.is_external_to_scope,
-            })
-        })
-        .collect();
-    let edges: Vec<Value> = view
-        .edges
-        .iter()
-        .map(|edge| {
-            let sample = edge.sample_locations.first();
-            let source = graph.node(&edge.src);
-            let sample_file = sample
-                .and_then(|site| site.file.as_deref())
-                .or_else(|| source.map(|node| node.file.as_str()));
-            let sample_line = sample
-                .map(|site| site.line)
-                .filter(|line| *line > 0)
-                .or_else(|| source.map(|node| node.line))
-                .unwrap_or(0);
-            json!({
-                "src": edge.src,
-                "dst": edge.dst,
-                "kind": edge.kind,
-                "count": edge.count,
-                "confidence": edge.confidence,
-                "sample_file": sample_file,
-                "sample_line": sample_line,
-            })
-        })
-        .collect();
-    let mut hints = stale_hints(qctx);
-    if view.fallback_from_references {
-        hints.push(
-            "索引没有 has_field；本次以 references 降级。请重新 index 后再解释字段组合。".into(),
-        );
-    }
-    if view.truncated {
-        hints.push("结果已到 limit；请用 scope 缩小范围或提高 limit。".into());
-    }
-    if view.nodes.is_empty() && view.scope.is_some() {
-        hints.push("scope 未命中任何类型；请使用顶层分组路径，如 crates/karta-view。".into());
-    }
-    Ok(json_enveloped(
-        qctx,
-        json!({
-            "scope": view.scope,
-            "total_type_count": view.total_type_count,
-            "truncated": view.truncated,
-            "fallback": view.fallback_from_references,
-            "nodes": nodes,
-            "edges": edges,
-            "isolated_count": view.isolated_types.len(),
-            "hints": hints,
-        }),
-    ))
-}
-
 /// 单个端点每侧最多返回的参与方数量(紧凑输出预算)。
 pub(super) const MAX_CONTRACT_PARTIES_PER_SIDE: usize = 12;
 
 pub(super) fn query_contracts(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    match strict_text_argument(args, "kind")?.as_deref() {
+        None | Some("contracts") => {}
+        Some("tables") => return query_tables(qctx, args),
+        Some("events") => return query_events(qctx, args),
+        Some(other) => {
+            return Err(ToolError::invalid(format!(
+                "query_contracts.kind 只接受 contracts/tables/events；收到 {other}"
+            )));
+        }
+    }
     let options = ContractOptions {
         filters: FilterOptions {
             hide_tests: args
@@ -726,6 +648,7 @@ pub(super) fn query_contracts(qctx: &QueryContext<'_>, args: &Value) -> Result<V
     Ok(json_enveloped(
         qctx,
         json!({
+            "kind": "contracts",
             "summary": view.summary,
             "endpoints": endpoints,
             "truncated": view.truncated || trimmed,
@@ -864,6 +787,7 @@ pub(super) fn query_tables(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
     Ok(json_enveloped(
         qctx,
         json!({
+            "kind": "tables",
             "summary": {
                 "total_tables": ownership.summary.total_tables,
                 "shared_write_count": ownership.summary.shared_write_count,
@@ -1222,7 +1146,7 @@ pub(super) fn query_architecture_check(
                     "config_path": "karta.arch.toml",
                     "request": { "from": from, "to": to },
                     "hints": [format!(
-                        "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 query_domain_files 查看五信号领域发现"
+                        "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 architecture(operation=domains) 查看五信号领域发现"
                     )],
                 }),
             ));
@@ -1241,8 +1165,7 @@ pub(super) fn query_architecture_check(
             ProposedVerdict::DeniedByForbid | ProposedVerdict::DeniedByAllowlist => {
                 if result.suggested_bridges.is_empty() {
                     notes.push(
-                        "这条依赖没有合法中转模块:要么改规则(karta.arch.toml),要么改设计。"
-                            .into(),
+                        "这条依赖没有合法中转模块:要么改规则(karta.arch.toml),要么改设计。".into(),
                     );
                 } else {
                     notes.push(format!(
@@ -1251,9 +1174,9 @@ pub(super) fn query_architecture_check(
                     ));
                 }
             }
-            ProposedVerdict::UnmappedEndpoint => {
-                notes.push("端点没命中模块:先 `query_architecture_check`(mode=reflexion) 看 modules 与 unmapped。".into())
-            }
+            ProposedVerdict::UnmappedEndpoint => notes.push(
+                "端点没命中模块:先 architecture(operation=check) 看 modules 与 unmapped。".into(),
+            ),
         }
         let payload = serde_json::to_value(&result).map_err(ToolError::internal)?;
         let mut payload = payload;
@@ -1278,7 +1201,7 @@ pub(super) fn query_architecture_check(
                 "absent": [],
                 "unmapped": [],
                 "hints": [format!(
-                    "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 query_domain_files 查看五信号领域发现"
+                    "工作区 {root} 没有 karta.arch.toml;先运行 `karta arch init` 生成草案,或用 architecture(operation=domains) 查看五信号领域发现"
                 )],
             }),
         ));
@@ -1366,80 +1289,6 @@ pub(super) fn query_architecture_check(
             "unmapped": unmapped,
             "truncated": view.truncated,
             "hints": notes,
-        }),
-    ))
-}
-
-/// `export_diagram`:把 11 个视图里的任意一个导成 Mermaid / D2 / LikeC4 文本。
-///
-/// 语义全部来自核心投影与导出器 [`export_view`];工具只做参数适配与预算透传,
-/// 返回的 `dsl` 注释头按目标格式使用各自的注释符(Mermaid `%%`、D2 `#`、LikeC4 `//`)。
-pub(super) fn export_diagram(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    let raw_view = args
-        .get("view")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid("export_diagram 需要 view 参数"))?;
-    let view = ExportView::from_token(raw_view).ok_or_else(|| {
-        ToolError::invalid(format!(
-            "未知视图 {raw_view};支持 architecture/flow/domain/butterfly/path/dsm/treemap/contracts/data_model/reflexion/events"
-        ))
-    })?;
-    let raw_format = args
-        .get("format")
-        .and_then(Value::as_str)
-        .unwrap_or("mermaid");
-    let format = ExportFormat::from_token(raw_format).ok_or_else(|| {
-        ToolError::invalid(format!("未知格式 {raw_format};支持 mermaid/d2/likec4"))
-    })?;
-    let options = ExportViewOptions {
-        focus: strict_text_argument(args, "focus")?,
-        to: strict_text_argument(args, "to")?,
-        scope: strict_text_argument(args, "scope")?,
-        mode: strict_text_argument(args, "mode")?,
-        reduce: args.get("reduce").and_then(Value::as_bool).unwrap_or(false),
-        expand: strict_text_argument(args, "expand")?
-            .map(|raw| {
-                raw.split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        topic_prefix: strict_text_argument(args, "topic_prefix")?,
-        depth: optional_usize(args, "depth", 4).clamp(1, 8),
-        hops_in: optional_usize(args, "hops_in", 2).clamp(1, 3),
-        hops_out: optional_usize(args, "hops_out", 2).clamp(1, 3),
-    };
-    let request = ExportRequest {
-        format,
-        title: strict_text_argument(args, "title")?,
-        max_nodes: optional_usize(args, "max_nodes", 300).clamp(1, 300),
-        max_edges: optional_usize(args, "max_edges", 800).clamp(1, 800),
-    };
-    let graph = graph(qctx)?;
-    let root = qctx.root();
-    let graph_file = GraphFile::from_parts(&graph, &root, Vec::new());
-    let spec = if view == ExportView::Reflexion {
-        let path = find_arch_spec(Path::new(&root)).ok_or_else(|| {
-            ToolError::invalid("逻辑反射导出需要 karta.arch.toml;先运行 `karta arch init`")
-        })?;
-        Some(load_arch_spec(&path).map_err(|error| ToolError::invalid(error.to_string()))?)
-    } else {
-        None
-    };
-    let document = export_view(&graph, &graph_file, view, &request, &options, spec.as_ref())
-        .map_err(ToolError::invalid)?;
-    Ok(json_enveloped(
-        qctx,
-        json!({
-            "format": document.format.as_str(),
-            "view": document.view.as_str(),
-            "dsl": document.content,
-            "truncated": document.truncated,
-            "node_count": document.node_count,
-            "edge_count": document.edge_count,
-            "hints": document.hints,
         }),
     ))
 }
@@ -1536,6 +1385,7 @@ pub(super) fn query_events(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
     Ok(json_enveloped(
         qctx,
         json!({
+            "kind": "events",
             "summary": view.summary,
             "channels": channels,
             "publishers": party(EventSide::Publisher),

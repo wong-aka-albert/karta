@@ -9,6 +9,21 @@ use karta_analysis::{BusinessCfg, CfgBuilder, CfgExtractor, CfgOutline, FnCfgTar
 use karta_index::{ExtractorRegistry, GraphFile, IndexOptions, SourceFile, build_index};
 use karta_model::{Confidence, Edge, Language, Node, Relation};
 
+const RETIRED_TOOLS: [&str; 12] = [
+    "callers",
+    "callees",
+    "graph_stats",
+    "import_cycles",
+    "domain_model",
+    "export_diagram",
+    "code_map",
+    "refresh",
+    "query_tables",
+    "query_domain_files",
+    "query_architecture_check",
+    "query_events",
+];
+
 /// 用服务当前快照构造一次调用的同代上下文(直接调工具实现/助手时用)。
 fn qctx(service: &GraphService) -> QueryContext<'_> {
     let snapshot = service.snapshot();
@@ -227,6 +242,64 @@ fn text(result: &Value) -> String {
         .to_string()
 }
 
+fn callers_tool(service: &GraphService, mut args: Value) -> Result<Value, ToolError> {
+    args["operation"] = json!("callers");
+    call(service, "symbol_context", &args)
+}
+
+fn callees_tool(service: &GraphService, mut args: Value) -> Result<Value, ToolError> {
+    args["operation"] = json!("callees");
+    call(service, "symbol_context", &args)
+}
+
+fn architecture_operation(
+    service: &GraphService,
+    operation: &str,
+    mut args: Value,
+) -> Result<Value, ToolError> {
+    args["operation"] = json!(operation);
+    call(service, "architecture", &args)
+}
+
+fn map_call(service: &GraphService, args: Value) -> Result<Value, ToolError> {
+    architecture_operation(service, "map", args)
+}
+
+fn domains_call(service: &GraphService, args: Value) -> Result<Value, ToolError> {
+    architecture_operation(service, "domains", args)
+}
+
+fn check_call(service: &GraphService, mut args: Value) -> Result<Value, ToolError> {
+    let mode = args["mode"].as_str().unwrap_or("reflexion").to_string();
+    if let Some(object) = args.as_object_mut() {
+        object.remove("mode");
+    }
+    let operation = match mode.as_str() {
+        "reflexion" => "check",
+        "proposed" => "proposed",
+        other => other,
+    };
+    architecture_operation(service, operation, args)
+}
+
+fn contracts_kind(service: &GraphService, kind: &str, mut args: Value) -> Result<Value, ToolError> {
+    args["kind"] = json!(kind);
+    call(service, "query_contracts", &args)
+}
+
+fn tables_call(service: &GraphService, args: Value) -> Result<Value, ToolError> {
+    contracts_kind(service, "tables", args)
+}
+
+fn events_call(service: &GraphService, args: Value) -> Result<Value, ToolError> {
+    contracts_kind(service, "events", args)
+}
+
+fn refresh_call(service: &GraphService, mut args: Value) -> Result<Value, ToolError> {
+    args["operation"] = json!("refresh");
+    call(service, "status", &args)
+}
+
 #[test]
 fn lists_expected_tools() {
     let tools = definitions();
@@ -237,31 +310,93 @@ fn lists_expected_tools() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert!(names.contains(&"find_symbol"));
-    assert!(names.contains(&"callers"));
     assert!(names.contains(&"trace_path"));
     assert!(names.contains(&"impact"));
     assert!(names.contains(&"symbol_context"));
     assert!(names.contains(&"architecture"));
     assert!(names.contains(&"entry_flow"));
-    assert!(names.contains(&"domain_model"));
     assert!(names.contains(&"query_contracts"));
-    assert!(names.contains(&"query_tables"));
-    assert!(names.contains(&"query_domain_files"));
-    assert!(names.contains(&"query_architecture_check"));
-    assert!(names.contains(&"query_events"));
-    assert!(names.contains(&"export_diagram"));
-    assert_eq!(names.len(), 20);
+    assert!(names.contains(&"status"));
+    for retired in RETIRED_TOOLS {
+        assert!(!names.contains(&retired), "旧工具必须退场: {retired}");
+    }
+    assert_eq!(names.len(), 8);
 }
 
 #[test]
-fn query_domain_files_lists_budgeted_files_roles_and_shared_docks() {
+fn retired_tools_are_not_callable_and_merged_operations_are_live() {
+    for retired in RETIRED_TOOLS {
+        let error = call(&service(), retired, &json!({})).expect_err("旧工具名不得暗留别名");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{retired}: {error}");
+        assert!(error.message.contains("未知工具"), "{retired}: {error}");
+    }
+
+    let cycles = call(&service(), "architecture", &json!({"operation": "cycles"})).unwrap();
+    let cycles = json_of(&cycles);
+    assert_eq!(cycles["operation"], "cycles");
+    assert!(cycles["cycles"].is_array());
+    let map = map_call(&service(), json!({"budget": 200})).unwrap();
+    assert!(text(&map).contains("Code map"));
+    assert_eq!(map["structuredContent"]["kind"], "architecture");
+    assert_eq!(map["structuredContent"]["recipe"]["view"], "architecture");
+    let stats = call(&service(), "status", &json!({"operation": "stats"})).unwrap();
+    let stats = json_of(&stats);
+    assert!(
+        stats.get("by_relation").is_some(),
+        "stats 应保留 core 图统计: {stats}"
+    );
+
+    for (name, args) in [
+        (
+            "symbol_context",
+            json!({"symbol": "run", "operation": "bogus"}),
+        ),
+        ("architecture", json!({"operation": "bogus"})),
+        ("query_contracts", json!({"kind": "bogus"})),
+        ("status", json!({"operation": "bogus"})),
+    ] {
+        let error = call(&service(), name, &args).expect_err("未知 operation 必须拒绝");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{name}: {error}");
+    }
+}
+
+#[test]
+fn merged_operations_reject_inapplicable_but_globally_known_parameters() {
+    for (name, args) in [
+        (
+            "symbol_context",
+            json!({"symbol": "run", "operation": "callers", "relations": ["calls"]}),
+        ),
+        (
+            "architecture",
+            json!({"operation": "map", "src": "crates/a"}),
+        ),
+        (
+            "architecture",
+            json!({"operation": "cycles", "expanded": ["src"]}),
+        ),
+        (
+            "query_contracts",
+            json!({"kind": "tables", "protocol": "http"}),
+        ),
+        (
+            "query_contracts",
+            json!({"kind": "events", "table": "orders"}),
+        ),
+        (
+            "architecture",
+            json!({"operation": "proposed", "from": "web"}),
+        ),
+    ] {
+        let error = call(&service(), name, &args).expect_err("操作专属参数不能被静默忽略");
+        assert_eq!(error.code, "INVALID_ARGUMENT", "{name}: {args}: {error}");
+    }
+}
+
+#[test]
+fn architecture_domains_lists_budgeted_files_roles_and_shared_docks() {
     let service = service();
-    let summary = call(
-        &service,
-        "query_domain_files",
-        &json!({"include_shared":true}),
-    )
-    .unwrap();
+    let summary = domains_call(&service, json!({"include_shared":true})).unwrap();
     let summary: Value = serde_json::from_str(&text(&summary)).unwrap();
     assert_eq!(summary["shared"].as_array().map(Vec::len), Some(4));
     let id = summary["domains"][0]["id"]
@@ -276,10 +411,9 @@ fn query_domain_files_lists_budgeted_files_roles_and_shared_docks() {
         })
         .expect("自动领域或 Dock ID")
         .to_string();
-    let files = call(
+    let files = domains_call(
         &service,
-        "query_domain_files",
-        &json!({"domain":id,"include_roles":false,"include_shared":true,"limit":1}),
+        json!({"domain":id,"include_roles":false,"include_shared":true,"limit":1}),
     )
     .unwrap();
     let files: Value = serde_json::from_str(&text(&files)).unwrap();
@@ -301,9 +435,9 @@ fn mcp_app_tools_declare_resource_and_bounded_structured_results() {
             "unexpected UI metadata on {name}"
         );
     }
-    let result = call(&service(), "callers", &json!({"symbol":"run"})).unwrap();
+    let result = call(&service(), "impact", &json!({"target":"run"})).unwrap();
     assert!(text(&result).contains("\"sites\""));
-    assert_eq!(result["structuredContent"]["kind"], "callers");
+    assert_eq!(result["structuredContent"]["kind"], "impact");
     assert!(
         result["structuredContent"]["nodes"]
             .as_array()
@@ -625,30 +759,6 @@ fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
             .is_some_and(|tree| tree.contains("handle"))
     );
     assert!(compact.get("icfg_nodes").is_none());
-}
-
-#[test]
-fn domain_model_is_bounded_and_marks_legacy_reference_fallback() {
-    let service = business_service(Relation::HasField);
-    let result = call(&service, "domain_model", &json!({"scope":"src","limit":10})).unwrap();
-    assert!(!text(&result).contains('\n'));
-    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(parsed["scope"], "src");
-    assert_eq!(parsed["fallback"], false);
-    assert_eq!(parsed["nodes"].as_array().unwrap().len(), 2);
-    assert_eq!(parsed["edges"][0]["kind"], "has_field");
-    assert_eq!(parsed["edges"][0]["sample_file"], "src/model.rs");
-    assert_eq!(parsed["edges"][0]["sample_line"], 12);
-
-    let legacy = business_service(Relation::References);
-    let result = call(&legacy, "domain_model", &json!({"limit":10})).unwrap();
-    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(parsed["fallback"], true);
-    assert_eq!(parsed["edges"][0]["kind"], "references");
-    assert!(parsed["hints"].as_array().unwrap().iter().any(|hint| {
-        hint.as_str()
-            .is_some_and(|text| text.contains("重新 index"))
-    }));
 }
 
 #[test]
@@ -1045,9 +1155,9 @@ fn tables_service() -> GraphService {
 }
 
 #[test]
-fn query_tables_reports_ownership_participants_and_is_single_line() {
+fn contracts_tables_reports_ownership_participants_and_is_single_line() {
     let service = tables_service();
-    let result = call(&service, "query_tables", &json!({})).unwrap();
+    let result = tables_call(&service, json!({})).unwrap();
     assert_eq!(result["isError"], false);
     // 与 query_contracts 一致:不声明 structuredContent / _meta。
     assert!(result.get("structuredContent").is_none());
@@ -1130,14 +1240,9 @@ fn query_tables_reports_ownership_participants_and_is_single_line() {
 }
 
 #[test]
-fn query_tables_single_table_adds_one_hop_foreign_keys() {
+fn contracts_tables_single_table_adds_one_hop_foreign_keys() {
     let service = tables_service();
-    let result = call(
-        &service,
-        "query_tables",
-        &json!({ "table": "table:orders" }),
-    )
-    .unwrap();
+    let result = tables_call(&service, json!({ "table": "table:orders" })).unwrap();
     let raw = text(&result);
     assert!(!raw.contains('\n'));
     let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -1164,11 +1269,11 @@ fn query_tables_single_table_adds_one_hop_foreign_keys() {
     assert_eq!(keys[1]["via_line"], 7);
 
     // 焦点表归一化:裸表名 / 大小写等价。
-    let bare = call(&service, "query_tables", &json!({ "table": "Orders" })).unwrap();
+    let bare = tables_call(&service, json!({ "table": "Orders" })).unwrap();
     assert_eq!(text(&bare), raw);
 
     // 焦点不存在:空表 + 明确 hints,不换成随便一张表。
-    let missing = call(&service, "query_tables", &json!({ "table": "ghosts" })).unwrap();
+    let missing = tables_call(&service, json!({ "table": "ghosts" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&missing)).unwrap();
     assert_eq!(parsed["summary"]["total_tables"], 0);
     assert_eq!(parsed["tables"].as_array().map(Vec::len), Some(0));
@@ -1186,10 +1291,10 @@ fn query_tables_single_table_adds_one_hop_foreign_keys() {
 }
 
 #[test]
-fn query_tables_filters_by_scope_shared_writes_and_limit() {
+fn contracts_tables_filters_by_scope_shared_writes_and_limit() {
     let service = tables_service();
     let parsed = |args: Value| -> Value {
-        let result = call(&service, "query_tables", &args).unwrap();
+        let result = tables_call(&service, args).unwrap();
         serde_json::from_str(&text(&result)).unwrap()
     };
 
@@ -1223,7 +1328,7 @@ fn query_tables_filters_by_scope_shared_writes_and_limit() {
 }
 
 #[test]
-fn query_tables_caps_parties_per_table() {
+fn contracts_tables_caps_parties_per_table() {
     let mut graph = (*tables_service().graph().unwrap()).clone();
     for index in 0..(MAX_TABLE_PARTIES + 3) {
         let id = format!("crates/orders/src/repo.rs::write{index:02}");
@@ -1249,7 +1354,7 @@ fn query_tables_caps_parties_per_table() {
         });
     }
     let service = GraphService::from_graph(graph, "/repo");
-    let result = call(&service, "query_tables", &json!({ "table": "orders" })).unwrap();
+    let result = tables_call(&service, json!({ "table": "orders" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     let writers = parsed["tables"][0]["writers"].as_array().unwrap();
     assert_eq!(writers.len(), MAX_TABLE_PARTIES);
@@ -1264,7 +1369,7 @@ fn query_tables_caps_parties_per_table() {
 }
 
 #[test]
-fn query_tables_rejects_invalid_arguments() {
+fn contracts_tables_rejects_invalid_arguments() {
     let service = tables_service();
     for args in [
         json!({ "table": 3 }),
@@ -1272,19 +1377,19 @@ fn query_tables_rejects_invalid_arguments() {
         json!({ "table": { "id": "orders" } }),
         json!({ "unknown": true }),
     ] {
-        let error = call(&service, "query_tables", &args).unwrap_err();
+        let error = tables_call(&service, args.clone()).unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT", "{args}: {error}");
     }
     // limit 类型不对与其它工具一致:落回默认预算而不是报错。
-    let result = call(&service, "query_tables", &json!({ "limit": "many" })).unwrap();
+    let result = tables_call(&service, json!({ "limit": "many" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["summary"]["total_tables"], 5);
 }
 
 #[test]
-fn query_tables_empty_graph_explains_supported_sources() {
+fn contracts_tables_empty_graph_explains_supported_sources() {
     let service = GraphService::from_graph(Graph::new(), "/repo");
-    let result = call(&service, "query_tables", &json!({})).unwrap();
+    let result = tables_call(&service, json!({})).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["summary"]["total_tables"], 0);
     assert_eq!(parsed["summary"]["shared_write_count"], 0);
@@ -1407,8 +1512,8 @@ fn events_service() -> GraphService {
 }
 
 #[test]
-fn query_events_reports_three_columns_and_health() {
-    let result = call(&events_service(), "query_events", &json!({})).unwrap();
+fn contracts_events_reports_three_columns_and_health() {
+    let result = events_call(&events_service(), json!({})).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["summary"]["total_channels"], 3);
     assert_eq!(parsed["summary"]["connected_count"], 1);
@@ -1431,32 +1536,21 @@ fn query_events_reports_three_columns_and_health() {
 }
 
 #[test]
-fn query_events_filters_and_validation() {
-    let connected = call(
-        &events_service(),
-        "query_events",
-        &json!({ "health": "connected" }),
-    )
-    .unwrap();
+fn contracts_events_filters_and_validation() {
+    let connected = events_call(&events_service(), json!({ "health": "connected" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&connected)).unwrap();
     assert_eq!(parsed["summary"]["total_channels"], 1);
     assert_eq!(parsed["channels"][0]["id"], "event:kafka:order.created");
 
-    let kafka = call(
+    let kafka = events_call(
         &events_service(),
-        "query_events",
-        &json!({ "broker": ["kafka"], "topic_prefix": "order." }),
+        json!({ "broker": ["kafka"], "topic_prefix": "order." }),
     )
     .unwrap();
     let parsed: Value = serde_json::from_str(&text(&kafka)).unwrap();
     assert_eq!(parsed["summary"]["total_channels"], 2);
 
-    let scoped = call(
-        &events_service(),
-        "query_events",
-        &json!({ "scope": "src/legacy.rs" }),
-    )
-    .unwrap();
+    let scoped = events_call(&events_service(), json!({ "scope": "src/legacy.rs" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&scoped)).unwrap();
     assert_eq!(parsed["summary"]["total_channels"], 1);
 
@@ -1465,63 +1559,9 @@ fn query_events_filters_and_validation() {
         json!({ "health": "broken" }),
         json!({ "broker": 3 }),
     ] {
-        let error = call(&events_service(), "query_events", &args).unwrap_err();
+        let error = events_call(&events_service(), args.clone()).unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT", "{args}");
     }
-}
-
-#[test]
-fn export_diagram_returns_reusable_dsl_and_rejects_bad_input() {
-    let result = call(
-        &events_service(),
-        "export_diagram",
-        &json!({ "view": "events", "format": "mermaid" }),
-    )
-    .unwrap();
-    let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
-    assert_eq!(parsed["format"], "mermaid");
-    assert_eq!(parsed["view"], "events");
-    assert_eq!(parsed["truncated"], false);
-    let dsl = parsed["dsl"].as_str().unwrap_or_default();
-    // Mermaid 的注释是 `%%`;用 `//` 会让外部渲染器首行就报错。
-    assert!(dsl.starts_with("%% karta export"), "{dsl}");
-    assert!(dsl.contains("flowchart LR"), "{dsl}");
-    assert!(dsl.contains("发布"), "{dsl}");
-
-    // 预算截断要在文本与结构化字段里同时体现。
-    let truncated = call(
-        &events_service(),
-        "export_diagram",
-        &json!({ "view": "events", "format": "d2", "max_nodes": 1 }),
-    )
-    .unwrap();
-    let parsed: Value = serde_json::from_str(&text(&truncated)).unwrap();
-    assert_eq!(parsed["truncated"], true);
-    assert_eq!(parsed["node_count"], 1);
-    assert!(
-        parsed["dsl"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("TRUNCATED")
-    );
-
-    for args in [
-        json!({}),
-        json!({ "view": "nope" }),
-        json!({ "view": "events", "format": "svg" }),
-    ] {
-        let error = call(&events_service(), "export_diagram", &args).unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT", "{args}");
-    }
-
-    // 反射导出必须读到规则文件:没有配置就明确报错,不返回空图。
-    let error = call(
-        &events_service(),
-        "export_diagram",
-        &json!({ "view": "reflexion" }),
-    )
-    .unwrap_err();
-    assert!(error.message.contains("arch.toml"), "{error:?}");
 }
 
 #[test]
@@ -1534,7 +1574,7 @@ fn find_symbol_returns_json_hits() {
 
 #[test]
 fn callers_reports_call_site() {
-    let result = call(&service(), "callers", &json!({ "symbol": "run" })).unwrap();
+    let result = callers_tool(&service(), json!({ "symbol": "run" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["sites"][0]["label"], "main");
     assert_eq!(parsed["sites"][0]["call_line"], 2);
@@ -1591,7 +1631,7 @@ fn trace_path_preserves_ambiguous_candidates() {
 
 #[test]
 fn ambiguous_symbol_returns_tool_error() {
-    let error = call(&service(), "callers", &json!({ "symbol": "r" })).unwrap_err();
+    let error = callers_tool(&service(), json!({ "symbol": "r" })).unwrap_err();
     assert_eq!(error.code, "AMBIGUOUS");
 }
 
@@ -1615,23 +1655,19 @@ fn status_is_json() {
 }
 
 #[test]
-fn query_architecture_check_defaults_to_reflexion_and_rejects_cluster_mode() {
+fn architecture_check_defaults_to_reflexion_and_rejects_cluster_mode() {
     // 默认 mode 已收敛到轻量规则反射；不再提供旧聚类入口。
-    let result = call(&service(), "query_architecture_check", &json!({})).expect("反射应成功");
+    let result = check_call(&service(), json!({})).expect("反射应成功");
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["mode"], "reflexion", "{parsed}");
 
-    let error = call(
-        &service(),
-        "query_architecture_check",
-        &json!({ "mode": "cluster", "limit": 10 }),
-    )
-    .expect_err("cluster 模式应已删除");
+    let error = check_call(&service(), json!({ "mode": "cluster", "limit": 10 }))
+        .expect_err("cluster 模式应已删除");
     assert_eq!(error.code, "INVALID_ARGUMENT", "{error:?}");
 }
 
 #[test]
-fn query_architecture_check_reads_workspace_spec() {
+fn architecture_check_reads_workspace_spec() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("karta.arch.toml"),
@@ -1647,12 +1683,7 @@ include_globs = ["src/**"]
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
     let service = GraphService::from_graph(graph, root);
-    let result = call(
-        &service,
-        "query_architecture_check",
-        &json!({ "mode": "reflexion" }),
-    )
-    .expect("反射应成功");
+    let result = check_call(&service, json!({ "mode": "reflexion" })).expect("反射应成功");
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["configured"], true);
     assert_eq!(parsed["summary"]["mapped_files"], 1);
@@ -1671,12 +1702,7 @@ include_globs = ["src/**"]
         Graph::new(),
         karta_index::display_path(&std::fs::canonicalize(empty.path()).unwrap()),
     );
-    let result = call(
-        &bare,
-        "query_architecture_check",
-        &json!({ "mode": "reflexion" }),
-    )
-    .expect("缺配置不是错误");
+    let result = check_call(&bare, json!({ "mode": "reflexion" })).expect("缺配置不是错误");
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     assert_eq!(parsed["configured"], false);
     assert!(
@@ -1857,7 +1883,7 @@ fn not_found_with_file_prefix_suggests_file_symbols() {
 }
 
 #[test]
-fn core_toolset_exposes_10_tools_within_budget() {
+fn core_toolset_exposes_8_tools_within_budget() {
     let tools = definitions_for(Toolset::Core);
     let names: Vec<&str> = tools
         .as_array()
@@ -1872,7 +1898,7 @@ fn core_toolset_exposes_10_tools_within_budget() {
     sorted.sort_unstable();
     let mut expected = CORE_TOOLS.to_vec();
     expected.sort_unstable();
-    assert_eq!(sorted, expected, "core 档位只暴露 10 个高正交工具");
+    assert_eq!(sorted, expected, "core 档位暴露最终 8 个任务工具");
     let full = definitions();
     let declared: Vec<&str> = full
         .as_array()
@@ -1910,10 +1936,10 @@ fn core_toolset_exposes_10_tools_within_budget() {
 }
 
 #[test]
-fn full_toolset_exposes_20_tools_with_annotations() {
+fn full_toolset_exposes_8_tools_with_annotations() {
     let tools = definitions_for(Toolset::Full);
     let all = tools.as_array().expect("工具数组");
-    assert_eq!(all.len(), 20, "full 档位保留全部工具");
+    assert_eq!(all.len(), 8, "full 档位保留当前全部工具");
     for tool in all {
         assert_eq!(
             tool["annotations"]["readOnlyHint"], true,
@@ -2000,7 +2026,7 @@ fn envelope_reports_freshness_and_stale_counts() {
     .unwrap();
     service.refresh_stale();
     // 空 registry 只产文件节点:这里以文件为目标,验证信封与查询结果无关。
-    let callers = call(&service, "callers", &json!({ "symbol": "app.py" })).unwrap();
+    let callers = callers_tool(&service, json!({ "symbol": "app.py" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&callers)).unwrap();
     assert_eq!(parsed["freshness"]["state"], "stale", "{parsed}");
     assert!(
@@ -2018,12 +2044,7 @@ fn envelope_reports_freshness_and_stale_counts() {
 #[test]
 fn zero_callers_emits_blindspot_warning() {
     // `runner` 没有任何调用方:静态零调用方不能被读成"可以安全删除"。
-    let callers = call(
-        &service(),
-        "callers",
-        &json!({ "symbol": "src/lib.rs::runner" }),
-    )
-    .unwrap();
+    let callers = callers_tool(&service(), json!({ "symbol": "src/lib.rs::runner" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&callers)).unwrap();
     assert_eq!(callers["isError"], false);
     assert_eq!(parsed["sites"].as_array().map(Vec::len), Some(0));
@@ -2043,7 +2064,7 @@ fn zero_callers_emits_blindspot_warning() {
     let parsed: Value = serde_json::from_str(&text(&context)).unwrap();
     assert!(parsed["blindspot_warning"].is_string(), "{parsed}");
     // 有调用方的符号不应被误挂盲区警示。
-    let run = call(&service(), "callers", &json!({ "symbol": "run" })).unwrap();
+    let run = callers_tool(&service(), json!({ "symbol": "run" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&run)).unwrap();
     assert!(parsed.get("blindspot_warning").is_none(), "{parsed}");
 }
@@ -2076,22 +2097,13 @@ fn detailed_format_includes_end_line_and_unresolved_refs() {
     assert_eq!(parsed["unresolved_refs"][0]["line"], 9);
 
     // walk 系列同样支持 detailed,并且只认这两个取值。
-    let walk = call(
-        &service,
-        "callers",
-        &json!({ "symbol": "run", "format": "detailed" }),
-    )
-    .unwrap();
+    let walk = callers_tool(&service, json!({ "symbol": "run", "format": "detailed" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&walk)).unwrap();
     assert_eq!(parsed["sites"][0]["end_line"], 2, "{parsed}");
     assert!(parsed["unresolved_refs"].is_array(), "{parsed}");
 
-    let error = call(
-        &service,
-        "callers",
-        &json!({ "symbol": "run", "format": "xml" }),
-    )
-    .expect_err("未知粒度要报参数错误");
+    let error = callers_tool(&service, json!({ "symbol": "run", "format": "xml" }))
+        .expect_err("未知粒度要报参数错误");
     assert_eq!(error.code, "INVALID_ARGUMENT");
     assert!(error.message.contains("concise"), "{}", error.message);
 }
@@ -2159,7 +2171,7 @@ fn callers_prioritizes_production_over_tests() {
         });
     }
     let service = GraphService::from_graph(graph, "/repo");
-    let result = call(&service, "callers", &json!({ "symbol": "src/lib.rs::run" })).unwrap();
+    let result = callers_tool(&service, json!({ "symbol": "src/lib.rs::run" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&result)).unwrap();
     let labels: Vec<&str> = parsed["sites"]
         .as_array()
@@ -2192,7 +2204,7 @@ fn callers_prioritizes_production_over_tests() {
 }
 
 #[test]
-fn query_architecture_check_proposed_reports_verdict_and_bridges() {
+fn architecture_proposed_reports_verdict_and_bridges() {
     let directory = tempfile::tempdir().unwrap();
     // web 只能经 bridge 访问 core;web → core 被 forbid 明确禁止。
     std::fs::write(
@@ -2251,10 +2263,9 @@ reason = "前端不得直接调用核心"
     let service = GraphService::from_graph(graph, root);
 
     // 1) 合法:web → bridge。
-    let allowed = call(
+    let allowed = check_call(
         &service,
-        "query_architecture_check",
-        &json!({ "mode": "proposed", "from": "web", "to": "bridge" }),
+        json!({ "mode": "proposed", "from": "web", "to": "bridge" }),
     )
     .unwrap();
     let parsed: Value = serde_json::from_str(&text(&allowed)).unwrap();
@@ -2266,10 +2277,9 @@ reason = "前端不得直接调用核心"
     assert!(parsed["freshness"].is_object(), "视图工具也要带信封");
 
     // 2) 被 forbid 拒绝 + 推荐合法中转 bridge。
-    let denied = call(
+    let denied = check_call(
         &service,
-        "query_architecture_check",
-        &json!({ "mode": "proposed", "from": "web", "to": "core", "relation": "calls" }),
+        json!({ "mode": "proposed", "from": "web", "to": "core", "relation": "calls" }),
     )
     .unwrap();
     let parsed: Value = serde_json::from_str(&text(&denied)).unwrap();
@@ -2280,10 +2290,9 @@ reason = "前端不得直接调用核心"
     assert_eq!(parsed["creates_module_cycle"], true, "{parsed}");
 
     // 3) 文件路径入参同样可用;未命中模块时给出引导而不是 isError。
-    let by_file = call(
+    let by_file = check_call(
         &service,
-        "query_architecture_check",
-        &json!({ "mode": "proposed", "from": "web/src/app.ts", "to": "nonexistent/x.rs" }),
+        json!({ "mode": "proposed", "from": "web/src/app.ts", "to": "nonexistent/x.rs" }),
     )
     .unwrap();
     let parsed: Value = serde_json::from_str(&text(&by_file)).unwrap();
@@ -2291,20 +2300,18 @@ reason = "前端不得直接调用核心"
     assert_eq!(by_file["isError"], false);
 
     // 4) 未知关系名直接报参数错误。
-    let bad = call(
+    let bad = check_call(
         &service,
-        "query_architecture_check",
-        &json!({ "mode": "proposed", "from": "web", "to": "bridge", "relation": "teleports" }),
+        json!({ "mode": "proposed", "from": "web", "to": "bridge", "relation": "teleports" }),
     )
     .expect_err("未知关系应报错");
     assert_eq!(bad.code, "INVALID_ARGUMENT");
 
     // 5) 未配置规则文件:isError=false + configured=false 引导。
     let bare = GraphService::from_graph(Graph::new(), "/repo-without-spec");
-    let unconfigured = call(
+    let unconfigured = check_call(
         &bare,
-        "query_architecture_check",
-        &json!({ "mode": "proposed", "from": "web", "to": "core" }),
+        json!({ "mode": "proposed", "from": "web", "to": "core" }),
     )
     .unwrap();
     assert_eq!(unconfigured["isError"], false);
@@ -2366,7 +2373,7 @@ fn envelope_does_not_broadcast_uncovered_language_on_non_empty_results() {
     );
 
     // 真的空结果才提示覆盖率缺口。
-    let empty = call(&service, "callers", &json!({ "symbol": "app.py" })).unwrap();
+    let empty = callers_tool(&service, json!({ "symbol": "app.py" })).unwrap();
     let parsed: Value = serde_json::from_str(&text(&empty)).unwrap();
     assert!(
         notes_of(&parsed).iter().any(|note| note.contains("空结果")),
@@ -2443,8 +2450,8 @@ fn symbol_arguments_enter_target_paths_only_when_they_look_like_paths() {
     // `find_symbol.query` 也可以直接写文件路径。
     let _ = call(&service, "find_symbol", &json!({ "query": "src/lib.rs" }));
     // 带 `::` 的节点 ID:只留文件部分。
-    let _ = call(&service, "callers", &json!({ "symbol": "src/lib.rs::run" }));
-    let _ = call(&service, "callees", &json!({ "symbol": "src/main.ts" }));
+    let _ = callers_tool(&service, json!({ "symbol": "src/lib.rs::run" }));
+    let _ = callees_tool(&service, json!({ "symbol": "src/main.ts" }));
     let _ = call(&service, "symbol_context", &json!({ "symbol": "run" }));
     // `entry_flow.entry` 接受"任意函数/方法、端点、路径":路径样才收。
     let _ = call(
@@ -2515,9 +2522,9 @@ fn sync_modes_reach_the_synchronizer_except_snapshot() {
 }
 
 #[test]
-fn refresh_forces_the_synchronizer_and_never_falls_back_to_disk_reload() {
+fn status_refresh_forces_the_synchronizer_and_never_falls_back_to_disk_reload() {
     let (service, fake) = synchronized_service();
-    let result = call(&service, "refresh", &json!({})).unwrap();
+    let result = refresh_call(&service, json!({})).unwrap();
     let parsed = json_of(&result);
     assert_eq!(fake.forces(), 1, "有同步器时必须 force_refresh");
     assert_eq!(fake.hint_count(), 0, "refresh 不走读前屏障");
@@ -2527,7 +2534,7 @@ fn refresh_forces_the_synchronizer_and_never_falls_back_to_disk_reload() {
     assert_eq!(parsed["freshness"]["fallback_full_rescan"], true);
     assert_eq!(parsed["freshness"]["state"], "ready");
     // `sync_mode` 在 refresh 上只校验取值,不改变行为。
-    let error = call(&service, "refresh", &json!({ "sync_mode": "nope" }))
+    let error = refresh_call(&service, json!({ "sync_mode": "nope" }))
         .expect_err("refresh 也要校验 sync_mode 取值");
     assert_eq!(error.code, "INVALID_ARGUMENT");
 }
@@ -2599,7 +2606,7 @@ fn snapshot_mode_reads_the_current_generation_without_syncing() {
 
 #[test]
 fn freshness_carries_generation_sync_and_mode_fields() {
-    let result = call(&service(), "graph_stats", &json!({})).unwrap();
+    let result = call(&service(), "status", &json!({"operation": "stats"})).unwrap();
     let freshness = &json_of(&result)["freshness"];
     for key in [
         "state",
@@ -2879,7 +2886,7 @@ fn file_scheme_node_ids_enter_hints_as_relative_paths() {
         &json!({ "targets": ["file:src/lib.rs"] }),
     )
     .expect("impact 可用");
-    call(&service, "callers", &json!({ "symbol": "file:src/lib.rs" })).expect("callers 可用");
+    callers_tool(&service, json!({ "symbol": "file:src/lib.rs" })).expect("callers 可用");
 
     let hints = fake.hints();
     assert_eq!(hints.len(), 2);
@@ -2891,9 +2898,9 @@ fn file_scheme_node_ids_enter_hints_as_relative_paths() {
     assert_eq!(hints[1].target_paths, vec!["src/lib.rs".to_string()]);
 }
 
-/// M7 回归:视图/导出类工具的路径样参数也要参与 L0 核验(只收路径样取值)。
+/// M7 回归:视图类工具的路径样参数也要参与 L0 核验(只收路径样取值)。
 #[test]
-fn view_and_export_path_arguments_feed_the_barrier() {
+fn view_path_arguments_feed_the_barrier() {
     let (service, fake) = synchronized_service();
     let _ = call(
         &service,
@@ -2909,18 +2916,9 @@ fn view_and_export_path_arguments_feed_the_barrier() {
         "entry_flow",
         &json!({ "expanded": ["src/lib.rs::run"] }),
     );
-    let _ = call(
-        &service,
-        "export_diagram",
-        &json!({
-            "view": "architecture",
-            "focus": "src/handlers.rs::list",
-            "expand": "crates/a,crates/b",
-        }),
-    );
 
     let hints = fake.hints();
-    assert_eq!(hints.len(), 3);
+    assert_eq!(hints.len(), 2);
     assert_eq!(
         hints[0].target_paths,
         vec![
@@ -2935,23 +2933,11 @@ fn view_and_export_path_arguments_feed_the_barrier() {
         vec!["src/lib.rs".to_string()],
         "entry_flow.expanded 里的节点 ID 只留文件部分"
     );
-    let mut focus_paths = hints[2].target_paths.clone();
-    focus_paths.sort();
-    let mut expected_paths = vec![
-        "crates/a".to_string(),
-        "crates/b".to_string(),
-        "src/handlers.rs".to_string(),
-    ];
-    expected_paths.sort();
-    assert_eq!(
-        focus_paths, expected_paths,
-        "export_diagram.focus/expand 都要收(hint 是集合,顺序不是契约)"
-    );
 }
 
 /// H9 回归:`refresh` 的 `changed_files` 类型非法必须报 INVALID_ARGUMENT,不能静默成功。
 #[test]
-fn refresh_rejects_malformed_changed_files_instead_of_silently_succeeding() {
+fn status_refresh_rejects_malformed_changed_files_instead_of_silently_succeeding() {
     let (service, fake) = synchronized_service();
     for args in [
         json!({ "changed_files": 123 }),
@@ -2959,18 +2945,14 @@ fn refresh_rejects_malformed_changed_files_instead_of_silently_succeeding() {
         json!({ "changed_files": { "path": "src/lib.rs" } }),
         json!({ "changed_files": ["src/lib.rs", 7] }),
     ] {
-        let error = call(&service, "refresh", &args).expect_err("非法 changed_files 必须报错");
+        let error = refresh_call(&service, args.clone()).expect_err("非法 changed_files 必须报错");
         assert_eq!(error.code, "INVALID_ARGUMENT", "{args}: {error:?}");
     }
     assert_eq!(fake.forces(), 0, "参数非法不该触发强制同步");
 
     // 合法形态仍然可用:`refresh` 只校验类型,取值不参与核验。
-    let result = call(
-        &service,
-        "refresh",
-        &json!({ "changed_files": "src/lib.rs" }),
-    )
-    .expect("refresh 应当可用");
+    let result =
+        refresh_call(&service, json!({ "changed_files": "src/lib.rs" })).expect("refresh 应当可用");
     assert_eq!(result["isError"], false);
     assert_eq!(fake.forces(), 1);
 }
@@ -2986,7 +2968,7 @@ fn tool_list_descriptions_match_the_real_sync_semantics() {
             .cloned()
             .unwrap_or_else(|| panic!("缺少工具定义: {name}"))
     };
-    let refresh = find("refresh");
+    let refresh = find("status");
     let description = refresh["description"].as_str().unwrap_or_default();
     assert!(
         !description.contains("从磁盘重新加载"),
@@ -2998,7 +2980,7 @@ fn tool_list_descriptions_match_the_real_sync_semantics() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        sync_mode.contains("不改变行为"),
+        sync_mode.contains("operation=refresh") && sync_mode.contains("强制"),
         "refresh 的 sync_mode 只校验取值,描述必须说清: {sync_mode}"
     );
     let changed_files = refresh["inputSchema"]["properties"]["changed_files"]["description"]
@@ -3142,7 +3124,7 @@ fn http_route_queries_are_not_rejected_as_absolute_paths() {
 
     // callers / callees:路由同样能当符号查。
     let parsed = json_of(
-        &call(&service, "callers", &json!({ "symbol": "/api/orders" }))
+        &callers_tool(&service, json!({ "symbol": "/api/orders" }))
             .expect("callers 不能把 HTTP 路由当绝对路径拒绝"),
     );
     assert_eq!(
@@ -3150,7 +3132,7 @@ fn http_route_queries_are_not_rejected_as_absolute_paths() {
         "{parsed}"
     );
     let parsed = json_of(
-        &call(&service, "callees", &json!({ "symbol": "/api/orders" }))
+        &callees_tool(&service, json!({ "symbol": "/api/orders" }))
             .expect("callees 不能把 HTTP 路由当绝对路径拒绝"),
     );
     assert_eq!(
@@ -3274,7 +3256,7 @@ fn file_scheme_prefix_in_symbol_keys_still_extracts_relative_paths() {
         assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
 
         // 端到端一致:`callers.symbol` 走公共边界时也必须是硬错误,而不是静默查不到。
-        let error = call(&service, "callers", &json!({ "symbol": bad }))
+        let error = callers_tool(&service, json!({ "symbol": bad }))
             .expect_err("`file:` 前缀下的逃逸路径必须拒绝");
         assert_eq!(error.code, "INVALID_ARGUMENT", "{bad}: {error:?}");
     }
@@ -3298,12 +3280,8 @@ fn changed_files_rejects_nul_bytes_instead_of_silently_succeeding() {
         assert_eq!(error.code, "INVALID_ARGUMENT", "{changed}: {error:?}");
 
         // `refresh` 只校验类型/形态,同样不能把坏数据当成功。
-        let error = call(
-            &service,
-            "refresh",
-            &json!({ "changed_files": changed.clone() }),
-        )
-        .expect_err("refresh 的 changed_files 含 NUL 也必须报错");
+        let error = refresh_call(&service, json!({ "changed_files": changed.clone() }))
+            .expect_err("refresh 的 changed_files 含 NUL 也必须报错");
         assert_eq!(error.code, "INVALID_ARGUMENT", "{changed}: {error:?}");
     }
     assert_eq!(fake.hint_count(), 0, "坏参数不该触发读屏障同步");

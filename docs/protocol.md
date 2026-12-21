@@ -45,9 +45,9 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 - `resources/read {uri:"ui://karta/micro-view"}` 返回单个 `contents` 项：
   `{uri,mimeType:"text/html;profile=mcp-app",text:"<!doctype html>..."}`。未知 URI 返回
   JSON-RPC `-32602`；资源完全内嵌，不读取磁盘；
-- `code_map`、`callers`、`callees`、`impact`、`trace_path` 的 `tools/list` 定义增加
+- `architecture`、`impact`、`trace_path` 的 `tools/list` 定义增加
   `_meta:{"ui":{"resourceUri":"ui://karta/micro-view"}}`，其它工具没有此字段；
-- 这五个工具的成功结果增加 `structuredContent`：
+- 这三个工具的成功结果增加 `structuredContent`；`architecture` 当前只有 `operation="map"` 附加微视图：
   `{version:1,kind,title,budget:{maxNodes:20,maxEdges:40},truncated,nodes,edges,recipe}`。
   节点只含 `id/label/kind/file/line/depth/side`，边保留关系、置信度与 `file:line`；
 - `content[0].text` 与 `structuredContent` 是当前并列输出面；微视图只消费后者，
@@ -67,7 +67,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 `status` 取 `not_found` / `ambiguous` / `graph_missing`。参数非法与内部错误仍是
 `isError: true`。
 
-除 `code_map`（纯文本）外，所有成功结果额外带一份诚实度信封：
+除 `architecture(operation=map)`（纯文本）外，所有成功结果额外带一份诚实度信封：
 
 - `freshness`：`{state:"ready"|"stale"|"missing"|"failed",stale_changed,stale_removed,generation,sync_ms,sync_mode,parsed_files,removed_files,fallback_full_rescan,degraded_reason?}`；
   `state` 为 `stale` 表示索引比源码旧或本次读屏障同步失败，结论要打折扣；
@@ -90,7 +90,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 | `sync_mode` | `auto` | `auto`：查询前经过事件脏集、热集与平台围栏组成的读屏障；`strict`：强制全量文件发现与元数据对账，再同步；`snapshot`：明确跳过同步，直接读取当前已发布快照 |
 | `changed_files` | `[]` | 调用方刚刚写入的工作区相对路径数组；与监听脏集合并，用于绕过 OS 事件延迟。绝对路径、盘符或含 `..` 的路径会被 MCP 边界拒绝为 `INVALID_ARGUMENT`；`file:` 规范 ID 会正规化为相对路径 |
 
-`changed_files` 是一致性提示，不是过滤器，也不要求调用方先调用 `refresh`。AI Agent 写完文件后可立即在同一轮
+`changed_files` 是一致性提示，不是过滤器，也不要求调用方先调用 `status(operation=refresh)`。AI Agent 写完文件后可立即在同一轮
 `find_symbol` / `callers` / `impact` 等请求中携带这些路径。正常本地监听下通常无需显式传入；Docker、WSL2、
 网络文件系统与 Windows 大仓冷文件写入场景可用它消除事件信道的残余盲窗。
 
@@ -104,19 +104,12 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 
 ## 4. 工具
 
-共 **20 个**工具：`find_symbol`、`callers`、`callees`、`trace_path`、`impact`、`symbol_context`、
-`architecture`、`entry_flow`、`domain_model`、`query_contracts`、`query_tables`、`query_domain_files`、
-`query_architecture_check`、`query_events`、`export_diagram`、`code_map`、`graph_stats`、
-`import_cycles`、`status`、`refresh`。
-除 `code_map` 返回文本外，其余都是 `content[0].text` 里的 JSON。
+共 **8 个**工具：`find_symbol`、`trace_path`、`impact`、`symbol_context`、`architecture`、`status`、`entry_flow`、`query_contracts`。
+完整保留/合并/删除映射见 [MCP 工具收敛](mcp-tool-consolidation.md)；旧名称不是隐藏别名，调用会直接返回未知工具。
+除 `architecture(operation=map)` 返回文本外，其余都是 `content[0].text` 里的 JSON。
 
-`tools/list` 分档（`karta mcp --toolset core|full`，CLI 默认 `core`）：
-
-- `core`（10 个高正交工具）：`find_symbol`、`symbol_context`、`impact`、`trace_path`、
-  `code_map`、`query_contracts`、`query_tables`、`query_domain_files`、`query_architecture_check`、`status`；
-- `full`：上面全量 20 个（库 API `McpServer::new` 的默认值）。
-
-档位只收敛 `tools/list`；`tools/call` 在任何档位下都能调度全部 20 个工具，
+`karta mcp --toolset core|full` 当前两档均暴露同一套 8 个工具，保留已有配置；
+`tools/call` 在任何档位下都调度这 8 个工具，
 内嵌微视图也走同一调度入口。每个工具定义都带标准只读标记：
 `annotations:{readOnlyHint:true,idempotentHint:true,destructiveHint:false,openWorldHint:false}`。
 
@@ -157,53 +150,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 - `limit` 默认 20，上限 100；
 - 无命中返回 `{"hits":[]}`。
 
-### 4.2 `callers`
-
-列出一个符号的调用者（反向 `calls`）。
-
-请求：
-
-```json
-{
-  "name": "callers",
-  "arguments": { "symbol": "run", "depth": 2, "limit": 30 }
-}
-```
-
-响应：
-
-```json
-{
-  "target": "crates/foo/src/lib.rs::run",
-  "sites": [
-    {
-      "id": "crates/foo/src/main.rs::main",
-      "label": "main",
-      "kind": "function",
-      "node_file": "crates/foo/src/main.rs",
-      "node_line": 1,
-      "call_file": "crates/foo/src/main.rs",
-      "call_line": 5,
-      "relation": "calls",
-      "confidence": "EXTRACTED",
-      "depth": 1
-    }
-  ]
-}
-```
-
-- `symbol` 必填；解析不到唯一目标 → `isError=false` + `NOT_FOUND`/`AMBIGUOUS` 引导体（§3.2）；
-- `depth` 默认 1，上限 4；
-- `limit` 默认 30，上限 200；
-- `format`：`concise`（默认）或 `detailed`；`detailed` 给每个 site 补 `end_line`/`language`，
-  并附目标文件的 `unresolved_refs`（最多 10 条），全部取自图内字段，不读源码；
-- `sites` 生产代码优先：测试文件的调用方排在后面，桶内保持深度/文件/行序。
-
-### 4.3 `callees`
-
-正向 `calls`，参数/响应同 `callers`（`sites` 是被调用者）。
-
-### 4.4 `trace_path`
+### 4.2 `trace_path`
 
 追踪两个已消歧目标之间的有向简单路径。使用迭代 BFS，最短路径优先；路径内不重复节点，
 因此有环图不会死循环。`limit` 限制路径数，内部访问状态上限为 5,000；达到预算时
@@ -274,7 +221,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
   位置稳定排序，并保留原始 `confidence` 与 `file:line`；
 - `from == to` 时返回一条仅含该节点的零跳路径。
 
-### 4.5 `impact`
+### 4.3 `impact`
 
 评估改动一个或多个目标的波及面。
 
@@ -331,247 +278,12 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 - `format`：`concise`（默认）或 `detailed`；`detailed` 给 `sites` 补 `end_line`/`language`
   并附 `unresolved_refs`。`sites` 同样生产代码优先。
 
+### 4.4 `architecture`
 
-### 4.6 `code_map`
+缺省 `operation="topology"`，返回物理包树或逻辑业务域树上的分层拓扑。节点带 `unit_kind`、拓扑层与 Martin 不稳定性；聚合边带 `unique_file_pairs`、`raw_ref_count`、六通道计数、来源精度与 MFAS 标记。`cycle_report=true` 时附双层 SCC 归因和极小拆环边集。同时传入 `src` 与 `dst` 时返回唯一的 Package → FilePair → CallSite 无损证据树。
 
-紧凑仓库地图（文本，不是 JSON）。
-
-请求：
-
-```json
-{ "name": "code_map", "arguments": { "budget": 1200 } }
-```
-
-响应文本示例：
-
-```
-# Code map (42 files, 310 symbols)
-
-crates/foo — 12 files, 88 symbols
-  - run (function) crates/foo/src/lib.rs:120 · degree 14
-  - Agent (struct) crates/foo/src/agent.rs:20 · degree 9
-
-src — 5 files, 30 symbols
-  - main (function) src/main.rs:1 · degree 3
-```
-
-- `budget` 默认 1200，范围 200–8000；
-- 分组上限 4–40；每组最多 3 个符号；
-- 末尾可能提示“还有更多分组”。
-
-### 4.7 `graph_stats`
-
-请求：`{ "name": "graph_stats", "arguments": {} }`
-
-响应 JSON：
-
-```json
-{
-  "nodes": 310,
-  "edges": 820,
-  "files": 42,
-  "by_kind": { "file": 42, "function": 180, "struct": 40 },
-  "by_relation": { "contains": 260, "calls": 420, "imports": 140 },
-  "by_confidence": { "EXTRACTED": 760, "INFERRED": 60 }
-}
-```
-
-### 4.8 `import_cycles`
-
-检测文件级循环导入（强连通分量）。
-
-请求：`{ "name": "import_cycles", "arguments": { "max": 20 } }`
-
-响应：
-
-```json
-{
-  "cycles": [
-    {
-      "node_ids": ["file:src/a.rs", "file:src/b.rs"],
-      "files": ["src/a.rs", "src/b.rs"]
-    }
-  ]
-}
-```
-
-- `max` 默认 20，上限 200；
-- 单节点自环也会返回。
-
-### 4.9 `status`
-
-请求：`{ "name": "status", "arguments": {} }`
-
-响应：
-
-```json
-{
-  "state": "ready",
-  "root": "/abs/path",
-  "files": 42,
-  "nodes": 310,
-  "edges": 820,
-  "generated_at_ms": 1795922285082,
-  "extractor": "rust",
-  "link": {"resolved": 296, "ambiguous": 72, "missing": 307, "pruned_edges": 230},
-  "stats": {"files": 19, "parsed": 2, "reused": 17, "removed": 0, "failed": 0},
-  "graph_path": ".karta/graph.json",
-  "generation": 12,
-  "last_sync": {
-    "generation": 12,
-    "parsed_files": 2,
-    "removed_files": 0,
-    "sync_ms": 7,
-    "fallback_full_rescan": false
-  },
-  "synchronizer": true,
-  "warnings": []
-}
-```
-
-- `state`：`ready` / `missing` / `failed`；
-- `generation` / `last_sync`：本次状态体读到的同一快照代次及最近一次同步摘要；
-  `last_sync` 与图、清单、盲区同代，`sync_mode:"snapshot"` 不会把旧查询的摘要冒充成本次耗时；
-- `synchronizer`：是否注入了读取屏障；`false` 表示纯静态图（`refresh` 只能做磁盘重载）；
-- `coverage`：按语言的抽取覆盖度（`files` / `extracted`）；两者不等的语言表示"有文件
-  但没接解析器"，此时空查询结果是**未分析**而不是不存在。没有解析器的语言也会计数
-  （按扩展名标 `php`/`csharp`/`ruby`/`sql`/`shell`…，只产文件节点），所以
-  "媒体维基有 3188 个 PHP 文件"这件事在 `status` 里看得见；
-- 包级语言（Java/Go）会多出 `module` 种类的节点：`dir:pkg/util` 代表一个包，
-  `imports` 边指向它，它再用 `contains` 指向包内文件。`impact` / `import_cycles`
-  会按需展开回文件；
-- `restored_files`：被隐藏项或 `.gitignore` 跳过、但因为被 git 跟踪而救回来的文件数（其余
-  排除痕迹见下一条）；
-- `pruned_dirs` / `kept_dirs` / `excluded_files`：文件发现的排除痕迹。`pruned_dirs` 是
-  按规则整目录剪掉的目录（`build`/`dist`/`vendor` 三个名字会先看产物标记与 git
-  跟踪状态再决定），`kept_dirs` 是按证据保留下来的目录，`excluded_files` 是被
-  `--exclude`/`.kartaignore` 模式忽略的单个文件数。查询结果偏少时先看这三项：
-  它区分"代码里没有"和"根本没扫"；
-- `stale`：`{ "changed": N, "removed": M, "sample": [...] }`——索引之后源码变了多少。
-  注入同步器的查询已在入口经过 Sync-on-Read，正常 `ready` 响应不应再携带未吸收的源码变化；
-  `snapshot` 模式或同步失败时仍可通过 `stale`/`degraded_reason` 看见旧快照边界。
-  纯静态图模式才需要重跑 `karta index`，或依赖 `--auto-index`；`mcp` 的原生监听默认开启，
-  `--watch` 仅为旧脚本兼容参数；
-- 图文件缺失时 server 仍可启动，`state=missing`，查询返回 `NOT_FOUND`；
-- 图文件损坏（JSON 坏、悬空边、schema 不兼容）同样启动：`state=failed`，原因在
-  `warnings`，查询返回 `[INTERNAL] 图数据非法: ...`（带具体原因，提示重建索引）。
-
-### 空结果的口径提示
-
-`find_symbol` / `callers` / `callees` / `impact` 结果为空时，可能附带：
-
-```json
-{ "hits": [], "note": "索引已过期:3 个文件在索引后被修改/新增、0 个已删除;请重跑 `karta index`" }
-```
-
-多条时用 `notes` 数组。内容只有两种：索引过期、有语言未接解析器。目的是不把
-"未分析"伪装成"不存在"。
-
-`find_symbol` 只按**文件名**命中（结果里全是 `kind: "file"`）时也会带上未接解析器的提示：
-命中文件名不等于找到了那个类/函数。
-
-`impact` 的 `limit` 只限制**明细条数**（`sites`）。`files` 仍然是完整聚合——核心类型
-动辄上千条入边，按截断后的明细聚合会把影响面低估一两个数量级（实测 bevy 的
-`Entity`：24 个文件 vs 实际 467 个）。
-
-`callers` / `callees` / `impact` 的结果被 `limit` 截断时同样带提示：
-
-```json
-{ "sites": [ ... ], "note": "结果已到上限 50 条，可能还有更多；加大 limit 再看" }
-```
-
-不提示的话，"只有 30 个调用点"就是假结论。
-
-### 参数校验
-
-工具调用按 `inputSchema` 严格校验参数名：传了 schema 里没有的键（例如给 `code_map`
-传 `path`）会返回 `[INVALID_ARGUMENT] 未知参数 path；code_map 接受: budget,
-changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结果。
-- `link`：链接阶段计数。`resolved` = 落成 `INFERRED` 的引用数；`ambiguous` = 多义被
-  丢弃的引用数（想减少就写完整路径或缩小 root）；`missing` = 目标不在图里的引用数
-  （标准库/第三方调用居多，正常）；`pruned_edges` = 候选文件不存在而丢弃的边。
-- `stats`：上次构建的增量统计。`parsed` 高说明改得多，`reused` 高说明增量生效；
-  `failed` > 0 表示有文件读取/解析失败（见 `warnings`）。稳定读失败会保留旧分片并把戳标成
-  `racy`；仍在写入且最后字节也解析失败时会丢弃旧分片/旧哈希，避免空分片永久驻留。两者都会通过
-  `failed_paths`/`unstable_paths` 延迟回推，下一次查询/索引重试，不会被伪报成“没有变化”。
-
-### 4.10 `refresh`
-
-宿主注入了 `GraphSynchronizer` 时，强制执行一次全量文件发现与元数据对账，在内存中同步并原子发布新快照；
-它不是旧版本那种只读 `graph.json` 的磁盘 `reload()`。纯静态图嵌入模式没有同步器，才保留磁盘重载行为。
-
-请求：`{ "name": "refresh", "arguments": { "sync_mode": "strict", "changed_files": ["src/lib.rs"] } }`
-
-响应：同 `status`，并携带当前代际的同步摘要。`refresh` 已做全量对账，因此不需要、也不会单独消费
-`changed_files`；普通查询才会把该数组合入热集。`refresh` 即使收到 `sync_mode:"snapshot"` 也不会把强制刷新
-降级成空操作。
-
-### 4.11 `symbol_context`
-
-单次调用获取目标符号的定义坐标、签名、作用域、双向多关系上下文（`calls`/`references`/`has_field`/`implements`/`inherits` 等）以及所在文件的未解析/多义引用盲区提示，减少串行检索轮次。
-
-请求：
-
-```json
-{
-  "name": "symbol_context",
-  "arguments": {
-    "symbol": "crates/karta-mcp/src/tools.rs::call",
-    "hops_in": 1,
-    "hops_out": 1,
-    "relations": ["calls", "references", "implements", "inherits"],
-    "hide_tests": false,
-    "limit": 40
-  }
-}
-```
-
-响应（紧凑 JSON）：
-
-```json
-{
-  "target": {
-    "id": "crates/karta-mcp/src/tools.rs::call",
-    "label": "call",
-    "kind": "function",
-    "file": "crates/karta-mcp/src/tools.rs",
-    "line": 201,
-    "end_line": 217,
-    "signature": "pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, ToolError>",
-    "in_degree": 3,
-    "out_degree": 15
-  },
-  "inbound": [
-    {
-      "id": "crates/karta-mcp/src/server.rs::handle",
-      "label": "handle",
-      "kind": "function",
-      "file": "crates/karta-mcp/src/server.rs",
-      "line": 80,
-      "depth": 1,
-      "relation": "calls",
-      "confidence": "EXTRACTED",
-      "call_file": "crates/karta-mcp/src/server.rs",
-      "call_line": 92
-    }
-  ],
-  "outbound": [],
-  "unresolved_in_file": {
-    "count": 2,
-    "sample": [{ "name": "parse", "relation": "calls", "line": 42 }]
-  },
-  "truncated": false
-}
-```
-
-- `format`：`concise`（默认）或 `detailed`；`detailed` 给 `inbound`/`outbound` 补
-  `end_line`/`language`，并附目标文件的 `unresolved_refs`（最多 10 条）；
-- 零 `inbound` 时结果会带 `blindspot_warning`（§3.2），别把它当成"没有调用方"的定论。
-
-
-### 4.12 `architecture`
-
-返回物理包树或逻辑业务域树上的分层拓扑。节点带 `unit_kind`、拓扑层与 Martin 不稳定性；聚合边带 `unique_file_pairs`、`raw_ref_count`、六通道计数、来源精度与 MFAS 标记。`cycle_report=true` 时附双层 SCC 归因和极小拆环边集。同时传入 `src` 与 `dst` 时返回唯一的 Package → FilePair → CallSite 无损证据树。
+`operation="cycles"` 替代旧 `import_cycles` 工具，直接使用 core 文件级 SCC，返回
+`{operation:"cycles",cycles:[{node_ids,files}]}`；`max` 默认 20、上限 200，单节点自环也会返回。
 
 请求（总览模式）：
 
@@ -650,7 +362,354 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 }
 ```
 
-### 4.13 `entry_flow`
+#### `architecture(operation="map")`
+
+紧凑仓库地图（文本，不是 JSON）。
+
+请求：
+
+```json
+{ "name": "architecture", "arguments": { "operation": "map", "budget": 1200 } }
+```
+
+响应文本示例：
+
+```
+# Code map (42 files, 310 symbols)
+
+crates/foo — 12 files, 88 symbols
+  - run (function) crates/foo/src/lib.rs:120 · degree 14
+  - Agent (struct) crates/foo/src/agent.rs:20 · degree 9
+
+src — 5 files, 30 symbols
+  - main (function) src/main.rs:1 · degree 3
+```
+
+- `budget` 默认 1200，范围 200–8000；
+- 分组上限 4–40；每组最多 3 个符号；
+- 末尾可能提示“还有更多分组”。
+
+#### `architecture(operation="domains")`
+
+读取与图 1 逻辑树、图 2 工作台完全相同的文件级领域事实，不返回整图。无 `domain` 时返回
+业务域摘要、V-measure/DoS/DoF、低置信与泄露计数；传 `domain` 时返回该域文件、四边界角色、
+置信度/margin、五信号 Provenance、封装泄露证据与推荐读入口。
+
+请求：
+
+```json
+{
+  "name": "architecture",
+  "arguments": { "operation": "domains", "domain": "order", "include_roles": true, "include_shared": false, "limit": 40 }
+}
+```
+
+响应（节选）：
+
+```json
+{
+  "domain": {"id":"order","label":"Order","file_count":2},
+  "files": [{
+    "file":"src/order/api.rs","line":12,"loc":80,"domain_id":"order",
+    "confidence":0.96,"margin":0.82,"provenance_tier":"anchor_direct",
+    "boundary_role":"entrypoint","secondary_roles":[],
+    "signals":[{"kind":"anchor","contribution":0.35,"evidence":["http:/api/order"]}],
+    "encapsulation_leak":false,"leak_evidence":[]
+  }],
+  "recommended_entries":[{"file":"src/order/api.rs","line":12,"role":"entrypoint"}],
+  "metrics":{"v_measure":0.91,"homogeneity":0.93,"completeness":0.89,"mean_dos":0.08,"mean_dof":0.94,"directory_purity":0.95},
+  "truncated":false,"warnings":[]
+}
+```
+
+- `include_roles` 默认 `true`；关闭时省略角色与次角色字段，保留定位、置信度与信号；
+- `include_shared` 默认 `false`；开启后无域请求增加四类 Dock 摘要，也允许 `domain` 传
+  `shared_kernel` / `shared_contract` / `infra` / `unassigned`；
+- `limit` 默认 40，夹到 1–500；`truncated` 按限量前数量计算；未知域返回可恢复 `NOT_FOUND`。
+
+#### `architecture(operation="check" | "proposed")`
+
+架构治理的工具入口，两种模式共用一次调用：
+
+- `operation="check"`（topology 之外的显式校验操作）——读取工作区根的 **Schema v2** `karta.arch.toml`（仅 `[domains.<id>]`、
+  `allowed_dependencies`、`[[forbid]]`，不兼容 v1），只做一次轻量规则求值，把跨逻辑域依赖归入四态：
+  `convergent`（一致）/ `divergent`（违规越界，带 `reason` 与调用处）/ `absent`（规则允许但
+  代码里没有）/ `unmapped`（未归档文件）；返回 `summary`、`modules`、`divergences`、`absent`、
+  `unmapped`、`truncated`、`hints`。零配置想先发现业务域用 `architecture(operation=domains)`；
+- `operation="proposed"` ——**动笔前**的拟议依赖预检：`from`/`to` 传模块 ID 或工作区相对路径
+  （可选 `relation`），返回 `verdict`（`allowed` / `denied_by_forbid` / `denied_by_allowlist` /
+  `same_module` / `unmapped_endpoint`）、`reason`、`creates_module_cycle`、
+  `allowed_targets`（起点当前可依赖的模块）与 `suggested_bridges`（最多 3 个合法中转模块）。
+  未配置规则文件时返回 `configured:false` 且 `isError:false`，提示先跑 `karta arch init`。
+
+`operation="proposed"` 请求：
+
+```json
+{
+  "name": "architecture",
+  "arguments": { "operation": "proposed", "from": "web", "to": "core", "relation": "calls" }
+}
+```
+
+响应（节选）：
+
+```json
+{
+  "mode": "proposed",
+  "configured": true,
+  "config_path": "karta.arch.toml",
+  "verdict": "denied_by_forbid",
+  "from_module": "web",
+  "to_module": "core",
+  "relation": "calls",
+  "creates_module_cycle": true,
+  "reason": "前端不得直接调用核心",
+  "allowed_targets": ["bridge"],
+  "suggested_bridges": ["bridge"],
+  "freshness": {
+    "state": "ready",
+    "stale_changed": 0,
+    "stale_removed": 0,
+    "generation": 12,
+    "sync_mode": "auto",
+    "sync_ms": 7,
+    "parsed_files": 1,
+    "removed_files": 0,
+    "fallback_full_rescan": false
+  }
+}
+```
+
+请求（四态反射）：
+
+
+```json
+{ "name": "architecture", "arguments": { "operation": "check", "violations_only": true } }
+```
+
+响应（节选）：
+
+```json
+{
+  "mode": "reflexion",
+  "configured": true,
+  "config_path": "karta.arch.toml",
+  "summary": {
+    "module_count": 10, "file_count": 124, "mapped_files": 124, "unmapped_files": 0,
+    "convergent_count": 12, "divergent_count": 0, "forbidden_count": 0, "absent_count": 2,
+    "allow_rules": 16, "forbid_rules": 6
+  },
+  "divergences": [
+    {
+      "from": "model", "to": "web", "reason": "model 位于依赖链最底层，不得依赖上层 crate/宿主", "ref_count": 3,
+      "relations": { "calls": 3 },
+      "evidence": [{ "file": "crates/karta-model/src/lib.rs", "line": 42, "relation": "calls" }]
+    }
+  ],
+  "absent": [{ "from": "cli", "to": "artifacts", "relations": [] }],
+  "unmapped": [{ "file": "docs/tool.rs", "group": "docs", "link_count": 3 }],
+  "truncated": false,
+  "hints": []
+}
+```
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `operation` | — | `check` / `proposed`；其它值（含已删除的 `cluster`）→ `INVALID_ARGUMENT` |
+| `scope` | — | 反射模式：模块 ID 或文件路径前缀 |
+| `violations_only` | `false` | 反射模式：只返回违规边（`absent` 也随之清空） |
+| `hide_tests` | `true` | 过滤测试代码 |
+| `limit` | 60 | 反射边预算（1–500），展示截断前优先保留 `divergent` |
+
+字段与口径：
+
+- 缺少 `karta.arch.toml` 时返回 `configured:false` + 可操作 `hints`
+  （先跑 `karta arch init` 或改用 `architecture(operation=domains)`），不是错误；坏 TOML 返回
+  `INVALID_ARGUMENT` 并带解析问题；
+- `mode=reflexion` 只调用一次轻量规则求值；`summary` 是「过滤后、限量前」口径；`divergences`
+  每条形如 `src → dst` 的聚合边，证据最多 10 条 `file:line`；
+- 领域归属指标、封装泄露与低置信文件由 `architecture(operation=domains)` 单独返回，不再夹带在规则反射里。
+
+### 4.5 `status`
+
+请求：`{ "name": "status", "arguments": {} }`
+
+`operation` 缺省为 `status`；`operation="stats"` 改为返回 core `GraphStats`：`nodes/edges/files` 及
+`by_kind`、`by_relation`、`by_confidence` 分组，并带同一 `freshness` 信封。未知 operation 返回
+`INVALID_ARGUMENT`，不再提供独立 `graph_stats` 工具。
+
+默认状态响应：
+
+```json
+{
+  "state": "ready",
+  "root": "/abs/path",
+  "files": 42,
+  "nodes": 310,
+  "edges": 820,
+  "generated_at_ms": 1795922285082,
+  "extractor": "rust",
+  "link": {"resolved": 296, "ambiguous": 72, "missing": 307, "pruned_edges": 230},
+  "stats": {"files": 19, "parsed": 2, "reused": 17, "removed": 0, "failed": 0},
+  "graph_path": ".karta/graph.json",
+  "generation": 12,
+  "last_sync": {
+    "generation": 12,
+    "parsed_files": 2,
+    "removed_files": 0,
+    "sync_ms": 7,
+    "fallback_full_rescan": false
+  },
+  "synchronizer": true,
+  "warnings": []
+}
+```
+
+- `state`：`ready` / `missing` / `failed`；
+- `generation` / `last_sync`：本次状态体读到的同一快照代次及最近一次同步摘要；
+  `last_sync` 与图、清单、盲区同代，`sync_mode:"snapshot"` 不会把旧查询的摘要冒充成本次耗时；
+- `synchronizer`：是否注入了读取屏障；`false` 表示纯静态图（`status(operation=refresh)` 只能做磁盘重载）；
+- `coverage`：按语言的抽取覆盖度（`files` / `extracted`）；两者不等的语言表示"有文件
+  但没接解析器"，此时空查询结果是**未分析**而不是不存在。没有解析器的语言也会计数
+  （按扩展名标 `php`/`csharp`/`ruby`/`sql`/`shell`…，只产文件节点），所以
+  "媒体维基有 3188 个 PHP 文件"这件事在 `status` 里看得见；
+- 包级语言（Java/Go）会多出 `module` 种类的节点：`dir:pkg/util` 代表一个包，
+  `imports` 边指向它，它再用 `contains` 指向包内文件。`impact` / `architecture(operation=cycles)`
+  会按需展开回文件；
+- `restored_files`：被隐藏项或 `.gitignore` 跳过、但因为被 git 跟踪而救回来的文件数（其余
+  排除痕迹见下一条）；
+- `pruned_dirs` / `kept_dirs` / `excluded_files`：文件发现的排除痕迹。`pruned_dirs` 是
+  按规则整目录剪掉的目录（`build`/`dist`/`vendor` 三个名字会先看产物标记与 git
+  跟踪状态再决定），`kept_dirs` 是按证据保留下来的目录，`excluded_files` 是被
+  `--exclude`/`.kartaignore` 模式忽略的单个文件数。查询结果偏少时先看这三项：
+  它区分"代码里没有"和"根本没扫"；
+- `stale`：`{ "changed": N, "removed": M, "sample": [...] }`——索引之后源码变了多少。
+  注入同步器的查询已在入口经过 Sync-on-Read，正常 `ready` 响应不应再携带未吸收的源码变化；
+  `snapshot` 模式或同步失败时仍可通过 `stale`/`degraded_reason` 看见旧快照边界。
+  纯静态图模式才需要重跑 `karta index`，或依赖 `--auto-index`；`mcp` 的原生监听默认开启，
+  `--watch` 仅为旧脚本兼容参数；
+- 图文件缺失时 server 仍可启动，`state=missing`，查询返回 `NOT_FOUND`；
+- 图文件损坏（JSON 坏、悬空边、schema 不兼容）同样启动：`state=failed`，原因在
+  `warnings`，查询返回 `[INTERNAL] 图数据非法: ...`（带具体原因，提示重建索引）。
+
+### 空结果的口径提示
+
+`find_symbol` / `symbol_context(operation=callers|callees)` / `impact` 结果为空时，可能附带：
+
+```json
+{ "hits": [], "note": "索引已过期:3 个文件在索引后被修改/新增、0 个已删除;请重跑 `karta index`" }
+```
+
+多条时用 `notes` 数组。内容只有两种：索引过期、有语言未接解析器。目的是不把
+"未分析"伪装成"不存在"。
+
+`find_symbol` 只按**文件名**命中（结果里全是 `kind: "file"`）时也会带上未接解析器的提示：
+命中文件名不等于找到了那个类/函数。
+
+`impact` 的 `limit` 只限制**明细条数**（`sites`）。`files` 仍然是完整聚合——核心类型
+动辄上千条入边，按截断后的明细聚合会把影响面低估一两个数量级（实测 bevy 的
+`Entity`：24 个文件 vs 实际 467 个）。
+
+`symbol_context(operation=callers|callees)` / `impact` 的结果被 `limit` 截断时同样带提示：
+
+```json
+{ "sites": [ ... ], "note": "结果已到上限 50 条，可能还有更多；加大 limit 再看" }
+```
+
+不提示的话，"只有 30 个调用点"就是假结论。
+
+### 参数校验
+
+工具调用按 `inputSchema` 严格校验参数名：传了 schema 里没有的键（例如给 `architecture(operation=map)`
+传 `path`）会返回 `[INVALID_ARGUMENT] 未知参数 path`，而不是静默忽略、返回一份没过滤的结果。
+`operation`/`kind` 还有二级参数白名单：例如 `architecture(map)` 拒绝 `src`，`query_contracts(tables)` 拒绝 `protocol`。
+- `link`：链接阶段计数。`resolved` = 落成 `INFERRED` 的引用数；`ambiguous` = 多义被
+  丢弃的引用数（想减少就写完整路径或缩小 root）；`missing` = 目标不在图里的引用数
+  （标准库/第三方调用居多，正常）；`pruned_edges` = 候选文件不存在而丢弃的边。
+- `stats`：上次构建的增量统计。`parsed` 高说明改得多，`reused` 高说明增量生效；
+  `failed` > 0 表示有文件读取/解析失败（见 `warnings`）。稳定读失败会保留旧分片并把戳标成
+  `racy`；仍在写入且最后字节也解析失败时会丢弃旧分片/旧哈希，避免空分片永久驻留。两者都会通过
+  `failed_paths`/`unstable_paths` 延迟回推，下一次查询/索引重试，不会被伪报成“没有变化”。
+
+#### `status(operation="refresh")`
+
+宿主注入了 `GraphSynchronizer` 时，强制执行一次全量文件发现与元数据对账，在内存中同步并原子发布新快照；
+它不是旧版本那种只读 `graph.json` 的磁盘 `reload()`。纯静态图嵌入模式没有同步器，才保留磁盘重载行为。
+
+请求：`{ "name": "status", "arguments": { "operation": "refresh", "sync_mode": "strict", "changed_files": ["src/lib.rs"] } }`
+
+响应：同 `status`，并携带当前代际的同步摘要。`status(operation=refresh)` 已做全量对账，因此不需要、也不会单独消费
+`changed_files`；普通查询才会把该数组合入热集。`status(operation=refresh)` 即使收到 `sync_mode:"snapshot"` 也不会把强制刷新
+降级成空操作。
+
+### 4.6 `symbol_context`
+
+单次调用获取目标符号的定义坐标、签名、作用域、双向多关系上下文（`calls`/`references`/`has_field`/`implements`/`inherits` 等）以及所在文件的未解析/多义引用盲区提示，减少串行检索轮次。
+
+请求：
+
+```json
+{
+  "name": "symbol_context",
+  "arguments": {
+    "symbol": "crates/karta-mcp/src/tools.rs::call",
+    "hops_in": 1,
+    "hops_out": 1,
+    "relations": ["calls", "references", "implements", "inherits"],
+    "hide_tests": false,
+    "limit": 40
+  }
+}
+```
+
+响应（紧凑 JSON）：
+
+```json
+{
+  "target": {
+    "id": "crates/karta-mcp/src/tools.rs::call",
+    "label": "call",
+    "kind": "function",
+    "file": "crates/karta-mcp/src/tools.rs",
+    "line": 201,
+    "end_line": 217,
+    "signature": "pub fn call(service: &GraphService, name: &str, args: &Value) -> Result<Value, ToolError>",
+    "in_degree": 3,
+    "out_degree": 15
+  },
+  "inbound": [
+    {
+      "id": "crates/karta-mcp/src/server.rs::handle",
+      "label": "handle",
+      "kind": "function",
+      "file": "crates/karta-mcp/src/server.rs",
+      "line": 80,
+      "depth": 1,
+      "relation": "calls",
+      "confidence": "EXTRACTED",
+      "call_file": "crates/karta-mcp/src/server.rs",
+      "call_line": 92
+    }
+  ],
+  "outbound": [],
+  "unresolved_in_file": {
+    "count": 2,
+    "sample": [{ "name": "parse", "relation": "calls", "line": 42 }]
+  },
+  "truncated": false
+}
+```
+
+- `operation` 缺省为 `context`；`callers` / `callees` 分别执行原反向 / 正向 `calls` 遍历，返回
+  `{target,sites}` 而不是上面的 `{target,inbound,outbound}`。这两个操作使用 `depth`（默认 1、上限 4）、
+  `limit`（默认 30、上限 200）与 `format`；`sites` 生产代码优先，并保留节点坐标、调用处和置信度；
+- `format`：`concise`（默认）或 `detailed`；`detailed` 给上下文或 `sites` 补
+  `end_line`/`language`，并附目标文件的 `unresolved_refs`（最多 10 条）；
+- 零 `inbound` 时结果会带 `blindspot_warning`（§3.2），别把它当成"没有调用方"的定论。
+
+### 4.7 `entry_flow`
 
 展开业务入口的请求生命周期，返回与 Web 工作台同源的 `BusinessFlowView` 投影。
 入口先经与 `trace_path` 相同的 `resolve_target` 消歧，可以是 HTTP/RPC/MCP 端点、
@@ -722,44 +781,9 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 - `content[0].text` 为单行紧凑 JSON（决策树文本在 JSON 字符串里，实际不含换行符）。
   本工具不增加 MCP Apps `structuredContent`。
 
-### 4.14 `domain_model`
+### 4.8 `query_contracts`
 
-返回字段组合与类型契约投影，而非底层符号全图。`has_field` 是拥有方到字段/变体类型；
-`implements`/`inherits` 保留原关系；`include_signature_refs=true` 才展示普通 `references`。
-同位置字段不会同时写 `has_field` 和 `references`。
-
-```json
-{
-  "scope": "crates/core",
-  "total_type_count": 42,
-  "truncated": true,
-  "fallback": false,
-  "nodes": [{
-    "id": "crates/core/src/order.rs::Order", "label": "Order", "kind": "struct", "role": "entity",
-    "file": "crates/core/src/order.rs", "line": 10, "end_line": 30,
-    "group": "crates/core", "method_count": 2, "methods": ["validate"],
-    "field_out_count": 1, "impl_count": 0, "in_degree": 2, "out_degree": 1,
-    "is_external_to_scope": false
-  }],
-  "edges": [{
-    "src": "crates/core/src/order.rs::Order", "dst": "crates/core/src/item.rs::Item",
-    "kind": "has_field", "count": 1, "confidence": "INFERRED",
-    "sample_file": "crates/core/src/order.rs", "sample_line": 12
-  }],
-  "isolated_count": 3,
-  "hints": []
-}
-```
-
-- `scope` 是顶层分组路径；未传表示全仓核心类型。`limit=50`，范围 10–150；
-- 默认 `hide_tests/hide_isolated/hide_scaffolding=true`，`include_signature_refs=false`；
-- 角色 `entity/port/adapter/state_enum/alias` 只是视图启发式，不写回图；
-- 旧图完全没有 `has_field` 时自动用类型间 `references` 降级，`fallback=true` 并在 `hints` 提示重索引；
-- 聚合边的 `sample_file/sample_line` 指向一条真实证据；所有节点带定义 `file:line`。
-
-### 4.15 `query_contracts`
-
-查询接口契约与跨端通信：HTTP/RPC/MCP 端点、健康态、调用方与处理方。事实来自图的
+缺省 `kind="contracts"`；`tables` 与 `events` 见下方子章节。接口契约事实来自图的
 `calls_endpoint`（客户端 → 端点）与 `handled_by`（端点 → 处理方）两条边；端点/处理方
 都带可核实的 `file:line`。
 
@@ -850,9 +874,9 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 - 不匹配任何端点时返回 `summary` 全 0 + 明确 `hints`（提示确认索引含路由/HTTP 客户端/
   `.proto`/MCP 注册，或放宽过滤），不是错误；
 - 本工具**不**返回 `structuredContent` 与 `_meta.ui`：契约图是 Web 视图，MCP Apps 微视图
-  仍只覆盖 `code_map`/`callers`/`callees`/`impact`/`trace_path`（§3.1）。
+  仍只覆盖 `architecture(operation=map)`/`impact`/`trace_path`（§3.1）。
 
-### 4.16 `query_tables`
+#### `query_contracts(kind="tables")`
 
 查询数据表读写所有权与局部外键邻域。事实来自 `reads_table`/`writes_table`/`foreign_key`
 三条边；表定义来自 `.sql` DDL/迁移、Diesel `table!`、Prisma `model`、SQLAlchemy
@@ -862,8 +886,8 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 
 ```json
 {
-  "name": "query_tables",
-  "arguments": { "shared_writes_only": true, "limit": 40 }
+  "name": "query_contracts",
+  "arguments": { "kind": "tables", "shared_writes_only": true, "limit": 40 }
 }
 ```
 
@@ -871,8 +895,8 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 
 ```json
 {
-  "name": "query_tables",
-  "arguments": { "table": "orders" }
+  "name": "query_contracts",
+  "arguments": { "kind": "tables", "table": "orders" }
 }
 ```
 
@@ -978,150 +1002,7 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 - 索引里完全没有表时返回全 0 + 说明支持的数据源（`.sql`/Diesel/Prisma/SQLAlchemy/嵌入式 SQL），
   不是错误；本工具同样不返回 `structuredContent`。
 
-### 4.17 `query_domain_files`
-
-读取与图 1 逻辑树、图 2 工作台完全相同的文件级领域事实，不返回整图。无 `domain` 时返回
-业务域摘要、V-measure/DoS/DoF、低置信与泄露计数；传 `domain` 时返回该域文件、四边界角色、
-置信度/margin、五信号 Provenance、封装泄露证据与推荐读入口。
-
-请求：
-
-```json
-{
-  "name": "query_domain_files",
-  "arguments": { "domain": "order", "include_roles": true, "include_shared": false, "limit": 40 }
-}
-```
-
-响应（节选）：
-
-```json
-{
-  "domain": {"id":"order","label":"Order","file_count":2},
-  "files": [{
-    "file":"src/order/api.rs","line":12,"loc":80,"domain_id":"order",
-    "confidence":0.96,"margin":0.82,"provenance_tier":"anchor_direct",
-    "boundary_role":"entrypoint","secondary_roles":[],
-    "signals":[{"kind":"anchor","contribution":0.35,"evidence":["http:/api/order"]}],
-    "encapsulation_leak":false,"leak_evidence":[]
-  }],
-  "recommended_entries":[{"file":"src/order/api.rs","line":12,"role":"entrypoint"}],
-  "metrics":{"v_measure":0.91,"homogeneity":0.93,"completeness":0.89,"mean_dos":0.08,"mean_dof":0.94,"directory_purity":0.95},
-  "truncated":false,"warnings":[]
-}
-```
-
-- `include_roles` 默认 `true`；关闭时省略角色与次角色字段，保留定位、置信度与信号；
-- `include_shared` 默认 `false`；开启后无域请求增加四类 Dock 摘要，也允许 `domain` 传
-  `shared_kernel` / `shared_contract` / `infra` / `unassigned`；
-- `limit` 默认 40，夹到 1–500；`truncated` 按限量前数量计算；未知域返回可恢复 `NOT_FOUND`。
-
-### 4.18 `query_architecture_check`
-
-架构治理的工具入口，两种模式共用一次调用：
-
-- `mode: "reflexion"`（默认）——读取工作区根的 **Schema v2** `karta.arch.toml`（仅 `[domains.<id>]`、
-  `allowed_dependencies`、`[[forbid]]`，不兼容 v1），只做一次轻量规则求值，把跨逻辑域依赖归入四态：
-  `convergent`（一致）/ `divergent`（违规越界，带 `reason` 与调用处）/ `absent`（规则允许但
-  代码里没有）/ `unmapped`（未归档文件）；返回 `summary`、`modules`、`divergences`、`absent`、
-  `unmapped`、`truncated`、`hints`。零配置想先发现业务域用 `query_domain_files`；
-- `mode: "proposed"` ——**动笔前**的拟议依赖预检：`from`/`to` 传模块 ID 或工作区相对路径
-  （可选 `relation`），返回 `verdict`（`allowed` / `denied_by_forbid` / `denied_by_allowlist` /
-  `same_module` / `unmapped_endpoint`）、`reason`、`creates_module_cycle`、
-  `allowed_targets`（起点当前可依赖的模块）与 `suggested_bridges`（最多 3 个合法中转模块）。
-  未配置规则文件时返回 `configured:false` 且 `isError:false`，提示先跑 `karta arch init`。
-
-`mode: "proposed"` 请求：
-
-```json
-{
-  "name": "query_architecture_check",
-  "arguments": { "mode": "proposed", "from": "web", "to": "core", "relation": "calls" }
-}
-```
-
-响应（节选）：
-
-```json
-{
-  "mode": "proposed",
-  "configured": true,
-  "config_path": "karta.arch.toml",
-  "verdict": "denied_by_forbid",
-  "from_module": "web",
-  "to_module": "core",
-  "relation": "calls",
-  "creates_module_cycle": true,
-  "reason": "前端不得直接调用核心",
-  "allowed_targets": ["bridge"],
-  "suggested_bridges": ["bridge"],
-  "freshness": {
-    "state": "ready",
-    "stale_changed": 0,
-    "stale_removed": 0,
-    "generation": 12,
-    "sync_mode": "auto",
-    "sync_ms": 7,
-    "parsed_files": 1,
-    "removed_files": 0,
-    "fallback_full_rescan": false
-  }
-}
-```
-
-请求（四态反射）：
-
-
-```json
-{ "name": "query_architecture_check", "arguments": { "mode": "reflexion", "violations_only": true } }
-```
-
-响应（节选）：
-
-```json
-{
-  "mode": "reflexion",
-  "configured": true,
-  "config_path": "karta.arch.toml",
-  "summary": {
-    "module_count": 10, "file_count": 124, "mapped_files": 124, "unmapped_files": 0,
-    "convergent_count": 12, "divergent_count": 0, "forbidden_count": 0, "absent_count": 2,
-    "allow_rules": 16, "forbid_rules": 6
-  },
-  "divergences": [
-    {
-      "from": "model", "to": "web", "reason": "model 位于依赖链最底层，不得依赖上层 crate/宿主", "ref_count": 3,
-      "relations": { "calls": 3 },
-      "evidence": [{ "file": "crates/karta-model/src/lib.rs", "line": 42, "relation": "calls" }]
-    }
-  ],
-  "absent": [{ "from": "cli", "to": "artifacts", "relations": [] }],
-  "unmapped": [{ "file": "docs/tool.rs", "group": "docs", "link_count": 3 }],
-  "truncated": false,
-  "hints": []
-}
-```
-
-参数：
-
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `mode` | `reflexion` | `reflexion` / `proposed`；其它值（含已删除的 `cluster`）→ `INVALID_ARGUMENT` |
-| `scope` | — | 反射模式：模块 ID 或文件路径前缀 |
-| `violations_only` | `false` | 反射模式：只返回违规边（`absent` 也随之清空） |
-| `hide_tests` | `true` | 过滤测试代码 |
-| `limit` | 60 | 反射边预算（1–500），展示截断前优先保留 `divergent` |
-
-字段与口径：
-
-- 缺少 `karta.arch.toml` 时返回 `configured:false` + 可操作 `hints`
-  （先跑 `karta arch init` 或改用 `query_domain_files`），不是错误；坏 TOML 返回
-  `INVALID_ARGUMENT` 并带解析问题；
-- `mode=reflexion` 只调用一次轻量规则求值；`summary` 是「过滤后、限量前」口径；`divergences`
-  每条形如 `src → dst` 的聚合边，证据最多 10 条 `file:line`；
-- 领域归属指标、封装泄露与低置信文件由 `query_domain_files` 单独返回，不再夹带在规则反射里。
-
-### 4.19 `query_events`
+#### `query_contracts(kind="events")`
 
 异步事件流的三段投影:发布方 → 事件通道 → 消费方。事实来自 `publishes_event`
 (生产者 → 通道)与 `subscribes_event`(通道 → 消费者)两条边;通道身份是规范 ID
@@ -1130,7 +1011,7 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
 请求(全部通道):
 
 ```json
-{ "name": "query_events", "arguments": { "limit": 100 } }
+{ "name": "query_contracts", "arguments": { "kind": "events", "limit": 100 } }
 ```
 
 响应(`content[0].text` 是**单行紧凑 JSON**,节选):
@@ -1184,66 +1065,6 @@ changed_files, sync_mode`，而不是静默忽略、返回一份没过滤的结�
   按归一化 topic 精确汇合,不做名字相似度猜测;
 - 没有任何事件来源时返回全 0 + 说明支持的来源(AsyncAPI JSON、Kafka、RabbitMQ、NATS、
   Redis Pub/Sub、显式事件总线),不是错误;本工具同样不返回 `structuredContent`。
-
-### 4.20 `export_diagram`
-
-把任一视图导出成工程图 DSL，供 agent 写设计文档 / PR 总结时直接粘贴。视图口径与工作台
-完全一致：导出器只消费**已算好的视图投影**，不重新过滤、不重排、不补边。
-
-请求：
-
-```json
-{ "name": "export_diagram", "arguments": { "view": "events", "format": "mermaid" } }
-```
-
-响应（`content[0].text` 是单行紧凑 JSON）：
-
-```json
-{
-  "format": "mermaid",
-  "view": "events",
-  "dsl": "%% karta export · view=events format=mermaid title=异步事件流
-flowchart LR
-  subgraph g0[\"发布方模块\"]
- ...",
-  "truncated": false,
-  "node_count": 6,
-  "edge_count": 3,
-  "hints": []
-}
-```
-
-参数：
-
-| 参数 | 默认 | 说明 |
-|---|---|---|
-| `view` | 必填 | `architecture`/`flow`/`domain`/`butterfly`/`path`/`dsm`/`treemap`/`contracts`/`data_model`/`reflexion`/`events` |
-| `format` | `mermaid` | `mermaid` / `d2` / `likec4` |
-| `focus` | — | 执行流入口 / 蝴蝶流焦点 / 路径起点 |
-| `to` | — | 路径终点（仅 `path`） |
-| `scope` | — | 领域模型 / 数据模型 / 反射 / 事件的作用域前缀 |
-| `mode` | `ownership` | 数据模型模式：`ownership` / `erd` |
-| `reduce` | `false` | 架构图折叠无关目录 |
-| `expand` | — | 架构图展开的容器，逗号分隔 |
-| `topic_prefix` | — | 事件 topic 前缀 |
-| `depth` | 4 | 执行流 / 路径深度（1..=8） |
-| `hops_in` / `hops_out` | 2 | 蝴蝶流跳数（1..=3） |
-| `max_nodes` / `max_edges` | 300 / 800 | 出口预算；收紧到 1..=300 / 1..=800 |
-| `title` | 视图名 | 图标题 |
-
-字段与口径：
-
-- `dsl` 以注释头开始，且注释符按目标格式走（Mermaid `%%`、D2 `#`、LikeC4 `//`），可直接落盘成
-  `.mmd`/`.d2`/`.c4`；超预算时头部追加同前缀的 `TRUNCATED: showing N / M nodes, …`，同时
-  `truncated=true`；
-- 节点 ID 按视图 Vec 顺序确定性分配（`n0`、`n1`…），同一图两次导出逐字节一致；
-- 标签统一转义：`"`→`'`、`<`→`‹`、`>`→`›`、`{}`→`()`、`;`→`,`、`#`→`♯`、`|`→`¦`，
-  长度上限 80 字符——标签永远进不了 DSL 的结构边界；
-- 模式与视图对应：`architecture`/`reflexion`/`contracts`/`events`/`dsm`/`treemap`/`butterfly`/
-  `path` → `flowchart`，`flow` → `sequenceDiagram`，`domain` → `classDiagram`，
-  `data_model` → `erDiagram`（D2 / LikeC4 各自映射形状与 `specification/model/views` 结构）；
-- `reflexion` 需要工作区有 `karta.arch.toml`，否则返回 `INVALID_ARGUMENT` 并提示
-  `karta arch init`——不返回空图；本工具同样不返回 `structuredContent`。
 
 ## 5. 本地 Bridge 的领域与受控回写接口
 
@@ -1314,7 +1135,7 @@ TOML 草案只由 `arch_draft` 生成文本、Diff 由 TypeScript 生成。工�
 - 工具名、参数和响应只使用本文当前定义，不提供历史迁移或旧字段映射；
 - 图文件 `schema` 与协议版本独立；`schema != 3` 时 `status` 报 `failed`/加载错误，
   不返回半份结果，索引侧只能全量重建；
-- `--toolset core` 只压缩 `tools/list` 的首轮上下文，`--toolset full` 展示全部 20 个；
+- `--toolset core` 与 `--toolset full` 当前均展示同一套 8 个工具，保留已有配置；
   两档的 `tools/call` 使用同一当前协议；
 - 成功结果的 `freshness` / `blindspot_warning` / `unresolved_in_file` 是诚实度信息；
   判断工具是否执行失败必须同时读 `isError` 与 `code/status`。

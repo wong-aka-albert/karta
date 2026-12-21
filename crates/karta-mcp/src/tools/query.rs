@@ -1,4 +1,4 @@
-//! 查询与索引状态类 MCP 工具实现(11 个)。
+//! 查询与索引状态类实现：5 个入口，以及 architecture(map) / status(refresh) 适配。
 //!
 //! 本文件包含(按工具名):
 //! - [`find_symbol`] —符号/ID/路径模糊查找;
@@ -6,11 +6,9 @@
 //! - [`trace_path`] —起点到终点的预算化有向路径;
 //! - [`impact`] —一个或多个目标的反向影响面;
 //! - [`symbol_context`] —单符号双向多关系上下文 + 本文件未解析盲区;
-//! - [`code_map`] —按分组预算化的仓库地图(纯文本);
-//! - [`graph_stats`] —图统计;
-//! - [`import_cycles`] —文件级循环导入;
+//! - [`architecture_map`] —`architecture(operation=map)` 的预算化仓库地图;
 //! - [`status`] —索引状态;
-//! - [`refresh`] —强制同步(纯静态图回退磁盘重载)并返回状态。
+//! - [`refresh_status`] —`status(operation=refresh)` 的强制同步实现。
 //!
 //! 这些函数只读内存图与 `GraphService` 已持有的清单,不读磁盘源码;
 //! 入口契约(`definitions` / `call` / 分发臂)留在 `tools.rs`,
@@ -21,8 +19,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use karta_analysis::{
     CallSite, ContextSide, DEFAULT_IMPACT_RELATIONS, QueryOptions, SymbolQuery, callees, callers,
-    code_map as core_code_map, impact_many, import_cycles as core_import_cycles, search,
-    symbol_context as core_symbol_context, trace_paths,
+    code_map as core_code_map, impact_many, search, symbol_context as core_symbol_context,
+    trace_paths,
 };
 use karta_model::{Graph, Node, NodeKind, Relation};
 use serde_json::{Value, json};
@@ -33,7 +31,7 @@ use crate::service::{GraphService, SyncMode};
 use super::{
     EnvelopeContext, QueryContext, ResponseFormat, ToolError, WalkDirection, add_notes,
     attach_envelope, graph, hints, json_text, optional_usize, parse_format, required_str, resolve,
-    stale_hints, ui_json_text, unresolved_sample,
+    stale_hints, strict_text_argument, ui_json_text, unresolved_sample,
 };
 
 /// `detailed` 模式给已序列化的命中条目补定义范围与语言(全部来自图内节点)。
@@ -185,15 +183,8 @@ pub(super) fn walk(
             target_lang,
         },
     );
-    Ok(ui_json_text(
-        match direction {
-            WalkDirection::Callers => "callers",
-            WalkDirection::Callees => "callees",
-        },
-        args,
-        &graph,
-        &result,
-    ))
+    // 旧 callers/callees 微视图随独立工具退场；合并后的遍历操作只返回 JSON。
+    Ok(json_text(result))
 }
 
 pub(super) fn trace_path(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
@@ -379,6 +370,16 @@ pub(super) fn impact(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, Too
 }
 
 pub(super) fn symbol_context(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    match strict_text_argument(args, "operation")?.as_deref() {
+        None | Some("context") => {}
+        Some("callers") => return walk(qctx, args, WalkDirection::Callers),
+        Some("callees") => return walk(qctx, args, WalkDirection::Callees),
+        Some(other) => {
+            return Err(ToolError::invalid(format!(
+                "symbol_context.operation 只接受 context/callers/callees；收到 {other}"
+            )));
+        }
+    }
     let symbol = required_str(args, "symbol")?;
     let hops_in = optional_usize(args, "hops_in", 1).min(2);
     let hops_out = optional_usize(args, "hops_out", 1).min(2);
@@ -596,13 +597,13 @@ pub(super) fn symbol_context(qctx: &QueryContext<'_>, args: &Value) -> Result<Va
     Ok(json_text(result))
 }
 
-pub(super) fn code_map(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+pub(super) fn architecture_map(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let budget = optional_usize(args, "budget", 1_200);
     let graph = graph(qctx)?;
     let map = core_code_map(&graph, budget);
     let value = serde_json::to_value(&map).map_err(ToolError::internal)?;
     Ok(micro::attach_text(
-        "code_map",
+        "architecture",
         args,
         &graph,
         &value,
@@ -610,40 +611,22 @@ pub(super) fn code_map(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, T
     ))
 }
 
-pub(super) fn graph_stats(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
-    let graph = graph(qctx)?;
-    let mut stats = serde_json::to_value(graph.stats()).map_err(ToolError::internal)?;
-    attach_envelope(
-        qctx,
-        &mut stats,
-        EnvelopeContext {
-            zero_callers: false,
-            target_file: None,
-            target_lang: None,
-        },
-    );
-    Ok(json_text(stats))
-}
-
-pub(super) fn import_cycles(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
-    let max = optional_usize(args, "max", 20);
-    let graph = graph(qctx)?;
-    let cycles = core_import_cycles(&graph, max);
-    let mut value = json!({ "cycles": cycles });
-    attach_envelope(
-        qctx,
-        &mut value,
-        EnvelopeContext {
-            zero_callers: false,
-            target_file: None,
-            target_lang: None,
-        },
-    );
-    Ok(json_text(value))
-}
-
-pub(super) fn status(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
-    let mut status = serde_json::to_value(qctx.status()).map_err(ToolError::internal)?;
+pub(super) fn status(qctx: &QueryContext<'_>, args: &Value) -> Result<Value, ToolError> {
+    let operation = strict_text_argument(args, "operation")?;
+    let mut status = match operation.as_deref() {
+        None | Some("status") => {
+            serde_json::to_value(qctx.status()).map_err(ToolError::internal)?
+        }
+        Some("stats") => {
+            let graph = graph(qctx)?;
+            serde_json::to_value(graph.stats()).map_err(ToolError::internal)?
+        }
+        Some(other) => {
+            return Err(ToolError::invalid(format!(
+                "status.operation 只接受 status/stats；收到 {other}"
+            )));
+        }
+    };
     attach_envelope(
         qctx,
         &mut status,
@@ -656,12 +639,12 @@ pub(super) fn status(qctx: &QueryContext<'_>) -> Result<Value, ToolError> {
     Ok(json_text(status))
 }
 
-/// `refresh`:有同步器时强制同步、纯静态图回退磁盘重载;随后按**新发布的那一代**挂信封。
+/// `status(operation=refresh)`:强制同步后按**新发布的那一代**挂信封。
 ///
 /// 这是唯一不使用读前上下文(`QueryContext`)的工具:`sync_mode` 由 `tools::call` 校验后
 /// 忽略(刷新必然强制),`changed_files` 只校验类型。刷新产出的**同一份**快照与遥测被
 /// 复用于状态体与信封,不会二次读取而丢掉当次降级原因。
-pub(super) fn refresh(service: &GraphService, _args: &Value) -> Result<Value, ToolError> {
+pub(super) fn refresh_status(service: &GraphService, _args: &Value) -> Result<Value, ToolError> {
     let (snapshot, telemetry) = service
         .refresh_with_telemetry()
         .map_err(ToolError::internal)?;

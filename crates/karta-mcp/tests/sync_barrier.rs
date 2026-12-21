@@ -208,7 +208,10 @@ fn refresh_uses_force_refresh_when_a_synchronizer_is_installed() {
     let (graph, manifest, dropped) = fixture(2);
     synchronizer.script(graph, manifest, dropped, SyncTelemetry::default());
 
-    let refreshed = body(&tools::call(&service, "refresh", &json!({})).expect("refresh 可用"));
+    let refreshed = body(
+        &tools::call(&service, "status", &json!({ "operation": "refresh" }))
+            .expect("status(refresh) 可用"),
+    );
     assert_eq!(synchronizer.forces.load(Ordering::Relaxed), 1);
     assert!(
         synchronizer.hints.lock().expect("同步器锁").is_empty(),

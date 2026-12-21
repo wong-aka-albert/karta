@@ -8,7 +8,7 @@
 //!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api.rs` 放进临时工作区索引,
 //!   验证 26 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
 //! - [`mcp_tools_of_this_repository_are_all_discovered`] —真实 `karta-mcp/src/tools.rs`
-//!   的 20 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
+//!   的 8 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
 //! - [`root_arch_spec_maps_the_real_repository_into_declared_domains`] —用生产索引器
 //!   在进程内重建**真实本仓图**,再与工作区根 `karta.arch.toml` 做声明域一致性对照
 //!   (未归档、域覆盖、关键文件归属、守恒与确定性)。
@@ -249,7 +249,7 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
             rest.get(..end)
         })
         .collect();
-    assert!(names.len() >= 18, "至少发现本仓当前 18 个工具: {names:?}");
+    assert_eq!(names.len(), 8, "本仓工具收敛后应发现 8 个工具: {names:?}");
     assert_eq!(names, expected, "注册表里的每个工具都应被发现");
 
     let dispatcher = graph

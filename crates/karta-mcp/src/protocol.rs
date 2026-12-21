@@ -27,7 +27,7 @@ pub fn initialize_result() -> Value {
             "name": SERVER_NAME,
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "Prefer find_symbol, symbol_context, impact, query_domain_files, query_contracts, query_tables, and query_architecture_check over blind grep for symbol lookups, dependency tracing, cross-boundary contracts/tables, and architecture checks. Use grep/ripgrep for literal strings, config keys, comments, or uncovered languages. Every result cites file:line; verify before editing."
+        "instructions": "Prefer find_symbol, symbol_context, impact, architecture, and query_contracts over blind grep for symbol lookup, dependency tracing, architecture/maps/domains/checks, and contracts/tables/events. Use architecture.operation and query_contracts.kind for those subtasks. Use grep/ripgrep for literal strings, config keys, comments, or uncovered languages. Every result cites file:line; verify before editing."
     })
 }
 

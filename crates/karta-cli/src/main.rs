@@ -230,7 +230,7 @@ enum Command {
         /// 不读 `.gitignore`。
         #[arg(long)]
         no_gitignore: bool,
-        /// 向模型暴露的工具档位:`core`(默认 10 个高正交工具)或 `full`(全量 20 个)。
+        /// 向模型暴露的工具档位:`core`/`full`（当前均为收敛后的 8 个工具，保留配置兼容）。
         #[arg(long, value_enum, default_value_t = McpToolset::Core)]
         toolset: McpToolset,
     },
@@ -317,9 +317,9 @@ enum Command {
 /// `karta mcp --toolset` 的档位。
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum McpToolset {
-    /// 10 个高频正交工具(推荐默认,压缩首轮 Schema 上下文)。
+    /// 收敛后的 8 个任务工具(默认)。
     Core,
-    /// 全量 20 个工具。
+    /// 同一 8 个工具；保留已有 full 配置。
     Full,
 }
 

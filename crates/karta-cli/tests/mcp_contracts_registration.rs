@@ -76,7 +76,7 @@ fn mcp_definitions_match_discovered_tool_contracts() {
         .filter_map(|tool| tool["name"].as_str())
         .map(str::to_string)
         .collect();
-    assert!(names.len() >= 14, "工具面至少 14 个: {names:?}");
+    assert_eq!(names.len(), 8, "最终工具面恰好 8 个: {names:?}");
 
     let file = SourceFile {
         path: "crates/karta-mcp/src/tools.rs",

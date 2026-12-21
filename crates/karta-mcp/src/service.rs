@@ -7,7 +7,7 @@
 //! - [`GraphSynchronizer`] —由宿主(`karta-cli`)实现的读屏障契约,
 //!   `karta-mcp` 不感知 `notify` 与语言解析器;
 //! - [`QuerySyncHint`] / [`SyncMode`] / [`SyncTelemetry`] —屏障入参与摘要;
-//! - [`ServiceStatus`] —给 MCP `status`/`refresh` 工具的状态快照。
+//! - [`ServiceStatus`] —给 MCP `status` 工具的状态快照。
 //!
 //! 并发模型:所有读路径只克隆**一次** `Arc<ServiceSnapshot>`,随后用同一代数据回答;
 //! `generation` 单调递增,发布只发生在快照写锁内的一次整替换。同步调用(可能读盘、
@@ -178,7 +178,7 @@ pub trait GraphSynchronizer: Send + Sync {
     /// 旧代耗时/解析数冒充成新代。
     fn sync_before_query(&self, hint: &QuerySyncHint) -> Result<SyncTelemetry>;
 
-    /// 供 `refresh` 工具调用:强制执行一次全量对账并同步内存图。
+    /// 供 `status(operation=refresh)` 调用:强制执行一次全量对账并同步内存图。
     fn force_refresh(&self) -> Result<SyncTelemetry>;
 }
 
@@ -350,7 +350,7 @@ pub struct ServiceStatus {
     pub generation: u64,
     /// 本次请求的同步摘要(读路径传请求级遥测;纯静态图是默认值)。
     pub last_sync: SyncTelemetry,
-    /// 是否已注入同步屏障(决定 `refresh` 走强制同步还是磁盘重载)。
+    /// 是否已注入同步屏障(决定 status(refresh) 走强制同步还是磁盘重载)。
     pub synchronizer: bool,
 }
 
@@ -709,7 +709,7 @@ impl GraphService {
         }
     }
 
-    /// `refresh` 工具入口:有同步器时**强制同步**,纯静态图才回退磁盘重载。
+    /// `status(operation=refresh)` 入口:有同步器时**强制同步**,纯静态图才回退磁盘重载。
     ///
     /// 同步失败不会让调用方失去状态:失败原因进本次遥测与返回的快照,
     /// 图仍是旧的那一代(可查询但诚实标 stale)。
@@ -718,7 +718,7 @@ impl GraphService {
         Ok(self.status_of_with(&snapshot, &telemetry))
     }
 
-    /// `refresh` 的工具层入口:返回**本次刷新产出的那一份**快照与遥测。
+    /// `status(operation=refresh)` 的工具层入口:返回**本次刷新产出的那一份**快照与遥测。
     ///
     /// 快照只读一次(同步器发布后立刻取),不会二次读取而丢掉当次降级原因;
     /// 摘要同样严格同代(规则见 [`GraphService::sync_before_query_with_telemetry`])。
