@@ -4430,6 +4430,8 @@ mod tests {
             end_line,
             signature: Some(signature.to_string()),
             language: None,
+            doc: None,
+            deprecated: false,
         }
     }
 

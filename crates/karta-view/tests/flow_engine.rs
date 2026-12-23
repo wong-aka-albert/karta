@@ -19,6 +19,8 @@ use karta_view::{BusinessFlowView, business_flow_view, outcome_projection};
 
 fn function(graph: &mut Graph, name: &str, line: u32) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: name.into(),
         label: name.into(),
         kind: NodeKind::Function,
@@ -1002,6 +1004,8 @@ impl SourceReader for JavaReader {
 fn declarative_policy_flows_from_raw_effect_into_outcomes() {
     let mut graph = Graph::new();
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "OrderService::create".into(),
         label: "create".into(),
         kind: NodeKind::Method,

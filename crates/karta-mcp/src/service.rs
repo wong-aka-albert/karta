@@ -1163,6 +1163,8 @@ pub(crate) mod test_support {
             graph.add_node(Node::file(&format!("src/f{index}.rs")));
         }
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/lib.rs::run".into(),
             label: "run".into(),
             kind: NodeKind::Function,
@@ -1392,6 +1394,8 @@ mod tests {
         let mut graph = Graph::new();
         graph.add_node(Node::file("src/lib.rs"));
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/lib.rs::run".into(),
             label: "run".into(),
             kind: NodeKind::Function,

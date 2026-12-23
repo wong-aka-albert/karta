@@ -379,6 +379,8 @@ mod tests {
 
     fn canonical(id: &str, kind: NodeKind) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: id.into(),
             kind,
@@ -409,6 +411,8 @@ mod tests {
         for file in ["order.rs", "handler.rs", "publisher.rs", "subscriber.rs"] {
             graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::run"),
                 label: "run".into(),
                 kind: NodeKind::Function,

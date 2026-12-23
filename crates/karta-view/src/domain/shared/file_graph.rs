@@ -330,6 +330,8 @@ mod tests {
             Node::file("a.rs"),
             Node::file("b.rs"),
             Node {
+                doc: None,
+                deprecated: false,
                 id: "a.rs::call".into(),
                 label: "call".into(),
                 kind: NodeKind::Function,
@@ -340,6 +342,8 @@ mod tests {
                 language: Some("rust".into()),
             },
             Node {
+                doc: None,
+                deprecated: false,
                 id: "b.rs::target".into(),
                 label: "target".into(),
                 kind: NodeKind::Function,

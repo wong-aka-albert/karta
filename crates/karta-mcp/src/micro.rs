@@ -214,6 +214,8 @@ mod tests {
     fn micro_payload_is_bounded_and_text_is_unchanged() {
         let mut graph = Graph::new();
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "a".into(),
             label: "a".into(),
             kind: NodeKind::Function,

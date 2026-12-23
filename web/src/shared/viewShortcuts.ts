@@ -4,6 +4,8 @@
  * 本文件包含:
  * - [`pathFromEntry`] —执行流已选入口 → 路径追踪，并携带 `from = entry`;
  * - [`flowFromHandler`] —接口契约选中的真实服务端 Handler → 执行流，并携带 `focus = handler id`;
+ * - [`dataModelFromTable`] —接口契约的表资源 → 数据模型 ERD，并聚焦 `dataFocusTable`;
+ * - [`eventsFromChannel`] —接口契约的事件资源 → 异步事件，并聚焦 `eventChannel`;
  * - [`isFlowEntryHandler`] 的再导出，供各视图工具栏判断上下文动作是否可用。
  *
  * 这里只做语义 recipe 变换，不读数据、不写 URL；导航历史仍由 `NavHistory` 负责。
@@ -83,6 +85,29 @@ export function flowFromEventConsumer(
   if (!party || party.side !== "consumer") return null;
   if (party.kind !== "function" && party.kind !== "method") return null;
   return { ...recipe, view: "flow", focus: party.id };
+}
+
+/**
+ * 接口契约表资源 → 数据模型局部 ERD。
+ * 表标识原样透传（支持 `table:orders` 或裸表名），只改写目标视图与焦点。
+ */
+export function dataModelFromTable(
+  recipe: ViewRecipe,
+  table: string | null | undefined,
+): ViewRecipe | null {
+  const dataFocusTable = table?.trim();
+  if (!dataFocusTable) return null;
+  return { ...recipe, view: "data_model", dataMode: "erd", dataFocusTable };
+}
+
+/** 接口契约事件资源 → 异步事件通道目录，并聚焦对应通道。 */
+export function eventsFromChannel(
+  recipe: ViewRecipe,
+  channel: string | null | undefined,
+): ViewRecipe | null {
+  const eventChannel = channel?.trim();
+  if (!eventChannel) return null;
+  return { ...recipe, view: "events", eventChannel };
 }
 
 export { isFlowEntryHandler };

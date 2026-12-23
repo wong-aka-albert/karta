@@ -104,8 +104,9 @@ export function eventsParams(recipe: ViewRecipe): EventsParams {
 }
 
 /**
- * 契约图参数:扁平过滤器与 Bridge 查询串一致;
- * `protocols`/`health` 空数组表示「全部」,与 core `ContractOptions` 相同。
+ * 契约诊断参数:扁平过滤器与 Bridge 查询串一致;
+ * `protocols` 空数组表示「全部」,与 core `ContractOptions` 相同。
+ * 旧健康/作用域/路径前缀筛选与 L2 分组聚焦均不下发后端,保证目录请求始终完整。
  */
 export function contractParams(recipe: ViewRecipe): ContractParams {
   return {
@@ -113,9 +114,12 @@ export function contractParams(recipe: ViewRecipe): ContractParams {
     extracted_only: recipe.filters.extracted_only,
     relations: [...CONTRACT_RELATIONS],
     protocols: [...recipe.contractProtocols],
-    health: [...recipe.contractHealth],
-    scope: recipe.contractScope,
-    path_prefix: recipe.contractPathPrefix,
+    health: [],
+    scope: null,
+    path_prefix: null,
+    group_by: recipe.contractGroupBy,
+    signal: recipe.contractSignal,
+    group: null,
     limit: recipe.contractLimit,
   };
 }

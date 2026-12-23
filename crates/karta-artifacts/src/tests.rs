@@ -20,6 +20,8 @@ fn function(id: &str, label: &str, file: &str, line: u32, end_line: u32) -> Node
         end_line,
         signature: None,
         language: Some("rust".to_string()),
+        doc: None,
+        deprecated: false,
     }
 }
 
@@ -1136,4 +1138,338 @@ func listItems(c *gin.Context) {}
         fragment.flow_facts.middlewares,
         crate::pipeline::scan(&file, &existing).middlewares
     );
+}
+
+fn endpoint_node<'a>(fragment: &'a FileFragment, id: &str) -> &'a Node {
+    fragment
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("缺少端点 {id}"))
+}
+
+#[test]
+fn openapi_extracts_doc_deprecated_and_typed_signature() {
+    let extractor = ContractExtractor::new();
+    let source = r##"{
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/posts/{id}": {
+      "get": {
+        "operationId": "getPost",
+        "summary": "Reads a post by id.",
+        "description": "long description",
+        "deprecated": true,
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "verbose", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PostResp" }
+              }
+            }
+          },
+          "404": { "description": "missing" }
+        }
+      },
+      "post": {
+        "operationId": "createPost",
+        "summary": "Creates a post.",
+        "parameters": [
+          { "name": "id", "in": "path", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreatePostReq" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PostResp" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "description": "Deletes a post.\nSecond line is not doc."
+      }
+    }
+  }
+}"##;
+    let fragment = extractor
+        .extract_artifact("docs/openapi.json", source)
+        .expect("OpenAPI 抽取");
+    let get = endpoint_node(&fragment, "endpoint:http:GET:/api/posts/{param}");
+    assert_eq!(get.doc.as_deref(), Some("Reads a post by id."));
+    assert!(get.deprecated);
+    assert_eq!(
+        get.signature.as_deref(),
+        Some("getPost (id: string, verbose: boolean) -> 200 PostResp")
+    );
+    let post = endpoint_node(&fragment, "endpoint:http:POST:/api/posts/{param}");
+    assert_eq!(post.doc.as_deref(), Some("Creates a post."));
+    assert!(!post.deprecated);
+    assert_eq!(
+        post.signature.as_deref(),
+        Some("createPost (id: string, body: CreatePostReq) -> 201 PostResp")
+    );
+    let delete = endpoint_node(&fragment, "endpoint:http:DELETE:/api/posts/{param}");
+    assert_eq!(delete.doc.as_deref(), Some("Deletes a post."));
+    assert!(!delete.deprecated);
+    assert_eq!(
+        delete.signature, None,
+        "只有 description 不编造 signature(legacy 只保留 operationId/summary)"
+    );
+}
+
+#[test]
+fn openapi_compact_signature_without_operation_id_matches_example_shape() {
+    let extractor = ContractExtractor::new();
+    let source = r##"{
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/posts": {
+      "post": {
+        "parameters": [
+          { "name": "id", "in": "query", "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "title": "CreatePostReq", "type": "object" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PostResp" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"##;
+    let fragment = extractor
+        .extract_artifact("docs/openapi.json", source)
+        .expect("OpenAPI 抽取");
+    let post = endpoint_node(&fragment, "endpoint:http:POST:/api/posts");
+    assert_eq!(
+        post.signature.as_deref(),
+        Some("(id: string, body: CreatePostReq) -> 200 PostResp")
+    );
+    assert_eq!(post.doc, None, "没有 summary/description 不得编造 doc");
+    assert!(!post.deprecated);
+}
+
+#[test]
+fn proto_rpc_extracts_signature_doc_and_deprecated_option() {
+    let extractor = ContractExtractor::new();
+    let source = r#"
+syntax = "proto3";
+package karta.v1;
+
+service GraphService {
+  // Finds a symbol by name.
+  // Second comment line stays out of doc.
+  rpc FindSymbol (FindRequest) returns (FindReply);
+
+  // Old lookup.
+  rpc OldLookup (stream OldRequest) returns (stream OldReply) {
+    option deprecated = true;
+  }
+
+  rpc Plain (Req) returns (Resp) {
+    option (google.api.http) = { get: "/v1/plain" };
+  }
+}
+"#;
+    let fragment = extractor
+        .extract_artifact("proto/graph.proto", source)
+        .expect("proto 抽取");
+    let find = endpoint_node(&fragment, "endpoint:rpc:karta.v1.GraphService/FindSymbol");
+    assert_eq!(
+        find.signature.as_deref(),
+        Some("(FindRequest) -> FindReply")
+    );
+    assert_eq!(find.doc.as_deref(), Some("Finds a symbol by name."));
+    assert!(!find.deprecated);
+    let old = endpoint_node(&fragment, "endpoint:rpc:karta.v1.GraphService/OldLookup");
+    assert_eq!(old.signature.as_deref(), Some("(OldRequest) -> OldReply"));
+    assert_eq!(old.doc.as_deref(), Some("Old lookup."));
+    assert!(old.deprecated);
+    let plain = endpoint_node(&fragment, "endpoint:rpc:karta.v1.GraphService/Plain");
+    assert_eq!(plain.signature.as_deref(), Some("(Req) -> Resp"));
+    assert_eq!(plain.doc, None);
+    assert!(!plain.deprecated);
+}
+
+#[test]
+fn mcp_tool_description_and_input_schema_become_doc_and_signature() {
+    let source = r#"
+pub fn definitions() -> Value {
+    json!([
+        {
+            "name": "find_symbol",
+            "description": "Finds symbols by name.\nSecond line ignored.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "file path" },
+                    "limit": { "type": "integer" },
+                    "scope": { "type": "string" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "status",
+            "description": "Shows status.",
+            "inputSchema": { "type": "object" }
+        },
+        {
+            "name": "no_description",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } }
+            }
+        }
+    ])
+}
+
+pub fn call(name: &str) -> Result<Value> {
+    match name {
+        "find_symbol" => find_symbol(),
+        "status" => status(),
+        "no_description" => no_description(),
+        _ => Err(unknown()),
+    }
+}
+"#;
+    let fragment = enrich(Language::Rust, "src/tools.rs", source, vec![]);
+    let find = endpoint_node(&fragment, "endpoint:mcp:find_symbol");
+    assert_eq!(find.doc.as_deref(), Some("Finds symbols by name."));
+    assert_eq!(find.signature.as_deref(), Some("{ path*, limit, scope }"));
+    assert!(!find.deprecated);
+    let status = endpoint_node(&fragment, "endpoint:mcp:status");
+    assert_eq!(status.doc.as_deref(), Some("Shows status."));
+    assert_eq!(status.signature, None, "无 properties 不编造签名");
+    let plain = endpoint_node(&fragment, "endpoint:mcp:no_description");
+    assert_eq!(plain.doc, None);
+    assert_eq!(plain.signature.as_deref(), Some("{ query }"));
+}
+
+#[test]
+fn route_registration_deprecated_attributes_and_decorators_are_propagated() {
+    // Rust Actix:同一属性块里的 #[deprecated] 透传;#[allow(deprecated)] 不算。
+    let rust = r#"
+#[deprecated(note = "old")]
+#[get("/api/old")]
+async fn old() -> String { "old".into() }
+
+#[allow(deprecated)]
+#[get("/api/allowed")]
+async fn allowed() -> String { "ok".into() }
+
+#[get("/api/new")]
+async fn new() -> String { "new".into() }
+"#;
+    let rust_nodes = vec![
+        function("f::old", "old", "src/main.rs", 4, 4),
+        function("f::allowed", "allowed", "src/main.rs", 8, 8),
+        function("f::new", "new", "src/main.rs", 11, 11),
+    ];
+    let rust_fragment = enrich(Language::Rust, "src/main.rs", rust, rust_nodes);
+    assert!(endpoint_node(&rust_fragment, "endpoint:http:GET:/api/old").deprecated);
+    assert!(
+        !endpoint_node(&rust_fragment, "endpoint:http:GET:/api/allowed").deprecated,
+        "#[allow(deprecated)] 不得被当成废弃声明"
+    );
+    assert!(!endpoint_node(&rust_fragment, "endpoint:http:GET:/api/new").deprecated);
+
+    // JS/Fastify:选项对象里的 deprecated: true 透传;hander 不在扫描范围内。
+    let js = r#"
+const app = express();
+app.get("/api/old", { schema: { deprecated: true } }, oldHandler);
+app.get("/api/new", newHandler);
+"#;
+    let js_nodes = vec![
+        function("j::oldHandler", "oldHandler", "web/server.ts", 3, 4),
+        function("j::newHandler", "newHandler", "web/server.ts", 4, 5),
+    ];
+    let js_fragment = enrich(Language::TypeScript, "web/server.ts", js, js_nodes);
+    assert!(endpoint_node(&js_fragment, "endpoint:http:GET:/api/old").deprecated);
+    assert!(!endpoint_node(&js_fragment, "endpoint:http:GET:/api/new").deprecated);
+
+    // Python:FastAPI deprecated=True 参数与 @deprecated/@warnings.deprecated 装饰器。
+    let python = r#"
+router = APIRouter()
+
+@router.get("/api/old", deprecated=True)
+async def old():
+    pass
+
+@deprecated("use new")
+@router.get("/api/old2")
+async def old2():
+    pass
+
+@router.get("/api/old3")
+@warnings.deprecated
+async def old3():
+    pass
+
+@router.get("/api/new")
+async def new():
+    pass
+"#;
+    let python_nodes = vec![
+        function("p::old", "old", "svc/main.py", 5, 6),
+        function("p::old2", "old2", "svc/main.py", 10, 11),
+        function("p::old3", "old3", "svc/main.py", 15, 16),
+        function("p::new", "new", "svc/main.py", 19, 20),
+    ];
+    let python_fragment = enrich(Language::Python, "svc/main.py", python, python_nodes);
+    for id in [
+        "endpoint:http:GET:/api/old",
+        "endpoint:http:GET:/api/old2",
+        "endpoint:http:GET:/api/old3",
+    ] {
+        assert!(endpoint_node(&python_fragment, id).deprecated, "{id}");
+    }
+    assert!(!endpoint_node(&python_fragment, "endpoint:http:GET:/api/new").deprecated);
+
+    // Java:Spring 方法上的 @Deprecated 注解透传。
+    let java = r#"
+@RestController
+public class UserController {
+    @Deprecated
+    @GetMapping("/api/old")
+    public String old() { return "old"; }
+
+    @GetMapping("/api/new")
+    public String fresh() { return "new"; }
+}
+"#;
+    let java_nodes = vec![
+        function("j::old", "old", "src/UserController.java", 6, 6),
+        function("j::fresh", "fresh", "src/UserController.java", 9, 9),
+    ];
+    let java_fragment = enrich(Language::Java, "src/UserController.java", java, java_nodes);
+    assert!(endpoint_node(&java_fragment, "endpoint:http:GET:/api/old").deprecated);
+    assert!(!endpoint_node(&java_fragment, "endpoint:http:GET:/api/new").deprecated);
 }

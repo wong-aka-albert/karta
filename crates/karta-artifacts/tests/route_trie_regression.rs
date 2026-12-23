@@ -27,6 +27,8 @@ mod tests {
             end_line,
             signature: None,
             language: Some("rust".to_string()),
+            doc: None,
+            deprecated: false,
         }
     }
 

@@ -1,17 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { contractEndpointFixture, contractGroupFixture } from "../api/contractFixture";
 import type {
   ContractEdge,
   ContractEndpointCard,
   ContractPartyNode,
+  ContractProtocol,
   ContractsView,
 } from "../api/types";
-import { HARD_NODE_BUDGET } from "./expansion";
 import {
-  CONTRACTS_EDGE_BUDGET,
-  CONTRACTS_NODE_BUDGET,
   callersForEndpoint,
-  contractActiveNodeCount,
-  contractBudgetAssessment,
   contractContainerKey,
   contractEdgeTitle,
   contractEndpointTitle,
@@ -30,6 +27,7 @@ import {
 } from "./contractsShared";
 
 const endpoint: ContractEndpointCard = {
+  ...contractEndpointFixture,
   id: "endpoint:http:GET:/api/view/arch",
   protocol: "http",
   method: "GET",
@@ -50,6 +48,7 @@ const client: ContractPartyNode = {
   kind: "method",
   file: "web/src/api/client.ts",
   line: 38,
+  signature: null,
 };
 
 const server: ContractPartyNode = {
@@ -60,6 +59,7 @@ const server: ContractPartyNode = {
   kind: "function",
   file: "crates/karta-viz-server/src/api.rs",
   line: 12,
+  signature: "fn api()",
 };
 
 const callEdge: ContractEdge = {
@@ -96,6 +96,14 @@ function view(overrides: Partial<ContractsView> = {}): ContractsView {
       endpoint_count: 1,
       party_count: 1,
     }],
+    groups: [{
+      ...contractGroupFixture,
+      id: "contract-group:http:/api",
+      protocol: "http",
+      prefix: "/api",
+      summary: { total_endpoints: 1, connected_count: 1, dangling_client_count: 0, orphan_server_count: 0 },
+    }],
+    group_edges: [],
     endpoints: [endpoint],
     parties: [client, server],
     edges: [callEdge, handleEdge],
@@ -151,18 +159,19 @@ describe("契约健康态与协议筛选", () => {
     expect(toggleProtocol(["rpc"], "rpc")).toEqual([]);
   });
 
-  it("工具栏能区分「没有契约」与「筛掉了」", () => {
+  it("工具栏只按协议/信号/搜索区分「没有契约」与「筛掉了」，contractGroup 不算筛选", () => {
     const base = {
-      contractProtocols: [] as const,
-      contractHealth: [] as const,
-      contractScope: null,
-      contractPathPrefix: null,
+      contractProtocols: [] as readonly ContractProtocol[],
+      contractSignal: null as string | null,
+      contractSearch: "",
     };
-    expect(hasContractFilters({ ...base, contractProtocols: [] })).toBe(false);
+    expect(hasContractFilters(base)).toBe(false);
     expect(hasContractFilters({ ...base, contractProtocols: ["mcp"] })).toBe(true);
-    expect(hasContractFilters({ ...base, contractHealth: ["connected"] })).toBe(true);
-    expect(hasContractFilters({ ...base, contractScope: "web" })).toBe(true);
-    expect(hasContractFilters({ ...base, contractPathPrefix: "/api/" })).toBe(true);
+    expect(hasContractFilters({ ...base, contractSignal: "read_write" })).toBe(true);
+    expect(hasContractFilters({ ...base, contractSearch: " orders " })).toBe(true);
+    expect(hasContractFilters({ ...base, contractSearch: "   " })).toBe(false);
+    // contractGroup 只是 L2 前端聚焦；即便调用方附带该字段也不视为筛选。
+    expect(hasContractFilters({ ...base, contractGroup: "contract-group:domain:sales" } as typeof base)).toBe(false);
   });
 });
 
@@ -197,6 +206,7 @@ describe("契约参与者与 Handler 联动", () => {
       file: endpoint.file,
       line: endpoint.line,
       end_line: endpoint.line,
+      signature: endpoint.signature,
     });
     expect(inspectorFromParty(server)).toEqual({
       id: server.id,
@@ -224,45 +234,5 @@ describe("契约参与者与 Handler 联动", () => {
     expect("file" in noFile).toBe(false);
     expect(contractEdgeTitle(callEdge)).toContain("客户端调用");
     expect(contractEdgeTitle(handleEdge)).toContain("路由绑定");
-  });
-});
-
-describe("契约视图预算护栏", () => {
-  it("软护栏以上给 warn（可仍然渲染），硬护栏以上才拒绝布局，正常规模放行", () => {
-    const base = view();
-    expect(contractActiveNodeCount(base)).toBe(6);
-    expect(contractBudgetAssessment(base).status).toBe("allow");
-
-    const manyParties = (count: number): ContractPartyNode[] => Array.from(
-      { length: count },
-      (_, index): ContractPartyNode => ({
-        ...client,
-        id: `web/src/api/client.ts::fn${index}`,
-        label: `fn${index}`,
-      }),
-    );
-    const warned = contractBudgetAssessment(view({ parties: manyParties(CONTRACTS_NODE_BUDGET) }));
-    expect(warned.status).toBe("warn");
-    expect(warned.message).toContain(`建议上限 ${CONTRACTS_NODE_BUDGET}`);
-    expect(warned.message).toContain("仍以当前规模渲染");
-
-    const blocked = contractBudgetAssessment(view({ parties: manyParties(HARD_NODE_BUDGET) }));
-    expect(blocked.status).toBe("block");
-    expect(blocked.message).toContain(`硬护栏 ${HARD_NODE_BUDGET}`);
-
-    // 边只有软护栏：core 侧已在 MAX_CONTRACT_EDGES(=4,000) 封顶，这里超 2,000 只提示不拦停。
-    const edgesOver = Array.from({ length: CONTRACTS_EDGE_BUDGET + 1 }, () => callEdge);
-    const edgeWarn = contractBudgetAssessment(view({ edges: edgesOver }));
-    expect(edgeWarn.status).toBe("warn");
-    expect(edgeWarn.message).toContain("契约边");
-
-    // 节点与边同时超软护栏：两条提示都保留。
-    const both = contractBudgetAssessment(view({
-      parties: manyParties(CONTRACTS_NODE_BUDGET),
-      edges: edgesOver,
-    }));
-    expect(both.status).toBe("warn");
-    expect(both.message).toContain("活跃节点");
-    expect(both.message).toContain("契约边");
   });
 });

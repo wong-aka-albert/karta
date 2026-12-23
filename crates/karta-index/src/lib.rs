@@ -23,10 +23,10 @@ pub use extract::{
     ManifestFileKind, ModuleResolution, Mount, SourceFile, TABLE_ID_PREFIX,
     UNRESOLVED_ENDPOINT_SIGNATURE, UNRESOLVED_EVENT_SIGNATURE, UnresolvedRef,
     canonical_event_broker, canonical_event_topic, canonical_http_path, canonical_label,
-    canonical_node, canonical_placeholder_signature, canonical_ref_kind, canonical_table_name,
-    endpoint_label_from_id, event_channel_id, event_label_from_id, event_topic_from_id,
-    http_endpoint_id, http_endpoint_parts, mcp_endpoint_id, merge_fragment, normalize_http_method,
-    rpc_endpoint_id, table_id, table_label_from_id,
+    canonical_node, canonical_node_with_meta, canonical_placeholder_signature, canonical_ref_kind,
+    canonical_table_name, endpoint_label_from_id, event_channel_id, event_label_from_id,
+    event_topic_from_id, http_endpoint_id, http_endpoint_parts, mcp_endpoint_id, merge_fragment,
+    normalize_http_method, rpc_endpoint_id, table_id, table_label_from_id,
 };
 pub use extract::{
     DeclaredItem, FragmentBuilder, LocalBindings, QualifierPolicy, dir_of, make_symbol_id,

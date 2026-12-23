@@ -97,7 +97,7 @@ export function filterQuery(filters: ViewFilters | undefined): Record<string, Qu
 /**
  * Bridge 查询串口径。
  *
- * 核心 `ContractOptions` 是 `{ filters, protocols, health, scope, path_prefix, limit }`；
+ * 核心 `ContractOptions` 是 `{ filters, protocols, health, scope, path_prefix, group_by, signal, group, limit }`；
  * HTTP Bridge 把 `filters` 摊平成顶层同名参数，因此这里显式列出全部字段，
  * 既不把空过滤值塞进 URL，也不漏掉 `false` 这类有效值。
  */
@@ -107,6 +107,9 @@ export function contractQuery(params: ContractParams): Record<string, QueryValue
     health: params.health,
     scope: params.scope,
     path_prefix: params.path_prefix,
+    group_by: params.group_by,
+    signal: params.signal,
+    group: params.group,
     limit: params.limit,
     ...filterQuery(params),
   };
@@ -165,6 +168,9 @@ export function contractOptions(params: ContractParams): {
   health: ContractParams["health"];
   scope: string | null;
   path_prefix: string | null;
+  group_by: ContractParams["group_by"];
+  signal: ContractParams["signal"];
+  group: string | null;
   limit: number;
 } {
   return {
@@ -173,6 +179,9 @@ export function contractOptions(params: ContractParams): {
     health: [...params.health],
     scope: params.scope,
     path_prefix: params.path_prefix,
+    group_by: params.group_by,
+    signal: params.signal,
+    group: params.group,
     limit: params.limit,
   };
 }

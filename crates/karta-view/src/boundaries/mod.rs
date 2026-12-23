@@ -5,11 +5,17 @@
 mod contracts;
 mod data_model;
 mod events;
-
+#[cfg(test)]
+mod tests;
 pub use contracts::{
-    ContractContainer, ContractEdge, ContractEndpointCard, ContractOptions, ContractPartyNode,
-    ContractSide, ContractSummary, ContractsView, DEFAULT_CONTRACT_LIMIT, MAX_CONTRACT_EDGES,
-    MAX_CONTRACT_LIMIT, MIN_CONTRACT_LIMIT, contracts_view,
+    ContractContainer, ContractDomainDrift, ContractEdge, ContractEffectProfile,
+    ContractEndpointCard, ContractFlowEdge, ContractFlowNode, ContractFlowOccurrence,
+    ContractFlowRole, ContractGroupBy, ContractGroupCard, ContractGroupEdge,
+    ContractGroupSignalCounts, ContractLocalFlow, ContractOptions, ContractOverlap,
+    ContractPartyNode, ContractResourceEffect, ContractSide, ContractSignalFilter, ContractSignals,
+    ContractSummary, ContractTypeRef, ContractTypeRole, ContractsView, DEFAULT_CONTRACT_LIMIT,
+    MAX_CONTRACT_EDGES, MAX_CONTRACT_LIMIT, MIN_CONTRACT_LIMIT, contracts_view,
+    contracts_view_with_context,
 };
 pub use data_model::{
     DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataContainer, DataModelEdge, DataModelOptions,

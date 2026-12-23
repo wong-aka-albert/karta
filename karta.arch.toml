@@ -148,7 +148,7 @@ locked = true
 include_globs = ["crates/karta-cli/**"]
 allowed_dependencies = ["core", "parsers", "artifacts", "mcp", "viz_server"]
 
-# ---- React 工作台：按案例 09 / T6 拆为四个底座域、七个视图域与装配壳 ----
+# ---- React 工作台：四个底座域、八个自治视图域与唯一 registry 装配壳 ----
 # 单向底座链：web_api → web_state → web_layout；web_shell 可消费以上三层；
 # 所有 allowed_dependencies 只按图中真实跨域边精确授权（避免假 Absent）。
 # karta 默认不把仅类型 import 计入跨域边：`web_state → web_api`、`web_shell → web_api/web_layout`
@@ -197,7 +197,7 @@ label = "工作台·组件外壳与基础控件"
 parent = "web"
 kind = "closed"
 locked = true
-include_globs = ["web/src/components/**"]
+include_globs = ["web/src/components/**", "web/src/views/controls/**"]
 allowed_dependencies = ["web_state"]
 
 [domains.web_arch]
@@ -217,7 +217,7 @@ include_globs = ["web/src/views/dsm/**"]
 allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_contracts]
-label = "工作台·接口契约与异步事件"
+label = "工作台·接口契约"
 parent = "web"
 kind = "closed"
 locked = true
@@ -230,6 +230,14 @@ parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/data-model/**"]
+allowed_dependencies = ["web_state", "web_layout", "web_shell"]
+
+[domains.web_events]
+label = "工作台·异步事件"
+parent = "web"
+kind = "closed"
+locked = true
+include_globs = ["web/src/views/events/**"]
 allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_explore]
@@ -266,6 +274,7 @@ include_globs = [
   "web/src/styles.css",
   "web/src/styles/**",
   "web/src/mcp/**",
+  "web/src/views/registry/**",
   "web/package.json",
   "web/tsconfig.json",
 ]
@@ -275,12 +284,14 @@ allowed_dependencies = [
   "web_shell",
   "web_arch",
   "web_dsm",
+  "web_contracts",
+  "web_data_model",
+  "web_events",
   "web_explore",
   "web_domains",
 ]
-# 注：`web_contracts` / `web_data_model` / `web_flow` 在 `App.tsx` 中由 `React.lazy` 动态 import；
-# karta-js 只抽取静态 import/export 语句，图中不会出现这三条边。这里不为不可见边预写授权，
-# 避免 `karta arch check` 永久报告三条假“缺失规则”；视图域自身对底座的授权仍按真实静态边声明。
+# registry 是唯一跨视图装配点；业务视图之间仍不得横向 import。
+# 动态加载只改变 chunk 加载时机，不改变各视图的平级导航身份。
 
 [domains.tooling]
 label = "构建与脚本"

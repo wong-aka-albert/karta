@@ -185,17 +185,17 @@ flowchart TB
   n4 -->|×59| n14
   n4 -->|×86| n12
   n5 -->|×73| n14
-  n5 -->|×87| n12
-  n15 -->|×192| n16
+  n5 -->|×89| n12
+  n15 -->|×197| n16
   n6 -->|×61| n14
-  n6 -->|×74| n12
+  n6 -->|×79| n12
   n7 -->|×61| n14
-  n7 -->|×93| n12
+  n7 -->|×96| n12
   n8 -->|×41| n13
   n9 -->|×72| n14
-  n9 -->|×97| n12
+  n9 -->|×103| n12
   n10 -->|×70| n14
-  n10 -->|×84| n12
+  n10 -->|×88| n12
   n12 -->|×2| n16
   n13 -->|×113| n14
   n11 -->|×68| n13
@@ -1185,8 +1185,8 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   `AuditReport`、`IndexManifest`），只有内部聚合用有序容器；查找仍是 O(log n)，
   插入/删除是 O(n) 内存搬移，而视图聚合都受既有预算上限约束（≤ 400 节点 / 2,000 边 / 200 端点）；
 - `ViewRecipe` 只序列化视图、焦点、路径端点、展开容器、跨容器细线、过滤、叠加层开关，以及
-  BusinessFlow 的四形态、ICFG 深度/节点预算、前端调用方与纯工具显示开关、DomainModel 的作用域/降噪参数、Contracts 的
-  协议/健康态/scope/路径前缀/端点预算、DataModel 的模式/焦点表/scope/仅共写/外键跳数/表预算；
+  BusinessFlow 的四形态与调用展开深度/触发端/纯工具开关、DomainModel 的降噪参数、Contracts 的
+  分组/信号/显示态/协议/搜索与当前端点、DataModel 的模式/焦点表/仅共写/外键跳数；
   不保存坐标，旧 JSON 缺字段取默认值。Web 默认开启传递约简；
 
 ### 9.9 工程图导出（`karta-view::export`）
@@ -1310,7 +1310,7 @@ client → tools/call {name, arguments}
   `/api/export` 只读返回 `{content, format, view, truncated, node_count, edge_count, hints}`，
   非法 `view`/`format` 或 `path` 视图缺 `focus`/`to` 一律 400；
   参数、过滤与预算直接适配 `karta-analysis` 查询，不在服务层实现图算法。
-  `/api/view/contracts` 接受 `protocols`/`health`/`scope`/`path_prefix`/`limit`（默认 100），
+  `/api/view/contracts` 接受 `protocols`/`health`/`scope`/`path_prefix`/`group`/`limit`（默认 100），
   `/api/view/data` 接受 `mode=ownership|erd`/`focus_table`/`scope`/`shared_writes_only`/`erd_hops`/`limit`
   （默认 `ownership`/1/80），非法枚举值返回 400，越界预算由核心确定性收敛；
   `/api/view/arch` 接受 `tree_mode`/`inline_samples`/`cycle_report`，`/api/view/dsm` 接受
@@ -1343,19 +1343,18 @@ client → tools/call {name, arguments}
   459,061（448.3 KiB，EntryFlow/DomainModel）、435,013（424.8 KiB）。`build-wasm.mjs` 仍开
   `-Z location-detail=none -C panic=immediate-abort` 换体积，但**不再对体积设硬门禁**——
   超了就打印实际数字，不拿构建失败挡住功能；
-- `web/` 是严格 TypeScript + React 四区工作台。`DataClient` 同时由 `HttpBridgeClient`
-  与 `WasmClient` 实现，不使用 mock 数据；顶部提供视图/导航/Cmd+K，左栏提供大纲、过滤
-  与孤立目录，中栏使用 React Flow 富卡片，右栏显示定义、签名、边证据、200 行源码与
-  `vscode://file` 链接；十一个视图共享 Recipe、历史、搜索与右侧 Inspector，新视图不使用 mock；
-- **顶栏是 44px 单行布局**：`依赖全景`/`业务领域与治理`/`业务流程与状态` 三大工作台做成 split 按钮——
+- `web/` 是严格 TypeScript + React 三栏工作台（外壳与视图解耦）。`DataClient` 同时由 `HttpBridgeClient`
+  与 `WasmClient` 实现，不使用 mock 数据；顶部提供 3 工作台 + 10 个平级一等视图入口、`Ctrl K` 与导出，
+  10 个主视图各自分别定义自己的左栏（导航/筛选）、中栏（纯画布舞台）与右栏（专有档案/证据与源码），
+  并通过对象点击跨视图直跳；统一布局与逐视图规格见 [工作台架构与统一布局规范](workbench-layout-spec.md)；
+- **顶栏是 44px 单行布局**：`结构与依赖`/`业务领域与治理`/`业务流程与状态` 三大工作台做成 split 按钮——
   点大类文字直接进入该组「最近访问的子视图」（`lastViewInCategory`，记忆在
   `localStorage`，读写失败退化为内存记忆），点右侧独立 chevron 才打开该组子视图的
-  **锚定浮层**。浮层是 `position: fixed` 的 overlay，**不占文档流高度**，顶栏下面直接就是
-  工作区网格；没有 32px 二级子视图条，也没有双行顶栏。**点击已激活大类的主文字区就是开关该组浮层**
+  **锚定浮层**（对当前仓库扫描为 0 的视图项标灰展示 `(0)`）。浮层是 `position: fixed` 的 overlay，
+  **不占文档流高度**，顶栏下面直接就是工作区网格；没有 32px 二级子视图条，也没有双行顶栏。**点击已激活大类的主文字区就是开关该组浮层**
   （旧实现是静默 no-op，必须精准点中窄 chevron），只有未激活大类才是「直达最近视图」；
   同时最多展开一个大类，点浮层外、Escape/Tab、切换视图/历史/URL 变化、窗口 resize 都会关闭它并把焦点还给 chevron；
-  浮层内 ↑↓←→/Home/End 组内循环。v1 URL 只表达三大工作台与当前子形态及语义参数，
-  不保留历史 `#v=` 映射；Graph Worker 独立加载 VizEngine/WASM，主线程只保留请求与渲染；
+  浮层内 ↑↓←→/Home/End 组内循环。URL `#v=<view_id>` 直接对应 10 个平级一等视图；Graph Worker 独立加载 VizEngine/WASM，主线程只保留请求与渲染；
 - 跨视图联动各自落在**已有工具栏**里，不新增全局布局行：执行流选中入口时 Flow 工具栏出现
   「在路径追踪中查下游 →」（携带 `path.from = focus`）；接口契约选中服务端 Handler 时契约
   工具栏出现「展开执行流 →」（携带 `flow.focus = handler`）；
@@ -1369,29 +1368,17 @@ client → tools/call {name, arguments}
   DomainModel 使用复合容器类图，预算护栏与数据模型同款：软 250 节点给「仍然渲染」柔性确认，
   硬护栏 1,200 节点以上才阻止渲染并要求缩小 scope。两者边端点用独立几何绘制实心/空心三角与菱形，
   线身止于符号边界；
-- ContractsView 是 ELK `RIGHT` 三段式水平图：左栏调用方模块复合容器 + 调用函数卡，中栏端点卡
-  （协议徽章、方法+路径、健康态 `✓ 已联通` / `⚠ 悬空调用` / `○ 无站内调用方`），右栏处理方
-  容器 + Handler 卡。**所有筛选（健康态/协议/`scope`/`path_prefix`/`limit`）在左栏**，
-  画布工具栏只保留健康汇总、「展开执行流 →」与重置筛选/布局；工具栏允许换行，
-  右侧 Inspector 把画布压到 ~820px 时也不把 CTA 推出视口（旧实现 `nowrap` + 隐藏滚动条，
-  按钮会被静默裁掉）。点击卡片或连线把调用处/路由定义行送进右栏源码。预算护栏与架构画布
-  同款分两档：活跃节点 > 400 或边 > 2,000 先给画布内柔性确认（可「仍然渲染」），
-  活跃节点 > 1,200（硬护栏；边无硬档，core 侧 4,000 封顶）才拒绝布局并提示缩小
-  `scope`/协议/健康态，不渲染半张图；
-- DataModelView 双模式：`ownership` 是「业务模块容器（含真实读写函数/文件卡）↔ 表卡」的
-  多域共写视图，`writes_table` 用醒目实线、`reads_table` 用青蓝虚线；**同一个函数既读又写同一张表
-  时只有一张卡**（角标同时显示 `读 READ` `写 WRITE`，读边/写边各自保留关系与颜色，
-  不再拆成两个同名实体）；表卡展示物理表名、列摘要、
-  `读 N / 写 M`、写入分组数，跨分组共写挂 **`⚠ 多域共写（N 域）`**，隐式表挂
-  `隐式表·无DDL/ORM`（两条风险同时成立时都显示）；`erd` 模式围绕焦点表展开 1–2 跳外键邻域，
-  邻域扩展按无向、输出边仍是子→父。预算护栏与契约图同口径：软 400 节点 / 2,000 边给
-  「仍然渲染」柔性确认，硬护栏 1,200 节点（架构画布同款）以上才拒绝布局。
-  **筛选（模式切换之外的焦点表/scope/跳数/仅共写/上限）在左栏**，焦点表输入框带内联 `×`；
-  工具栏只留模式切换、汇总、Blast Radius 与重置。容器头为 3–4 行摘要预留 84px 顶部内边距，
-  首张子卡片不再压住副标题；暗色主题下容器与边标签使用 `--bg-hover` + `--border-hi` 托底。
-  零表时给诚实空态（说明只支持 `.sql`/Diesel/Prisma/SQLAlchemy/嵌入式 SQL，并区分
-  「工作区没有数据库模型」「被筛选排除」「焦点表不存在」三种口径），**此时工具栏整体收起**，
-  左栏也只留一句说明，不渲染空画布或整套无效筛选；
+- **接口契约视图（`contracts`）**采用工作台原生三栏自治与 L1 / L2 / L3 三层自然往返（详设与逐文件改造清单见 [接口契约视图 v2 规格](contracts-v2-spec.md)）：
+  左栏固定为唯一模糊搜索框 + 分组下拉 + 真实命中的异常芯片 + 默认折叠白底圆角「解析选项」（仅排除测试/精确连线，不暴露作用域与裸上限框）+ 单行分组目录树（取消「当前仅看单组」裁切；左侧 `▸/▾` 仅折展，点组名进 L2，点接口直达 L3）；
+  中栏采用三层视角：**L2 分组共享下游去重图（默认）**合并同组接口的真实 `flow` 并标注 `N/M` 共享次数（不设顶部静态伪列头条、接口卡以 Method 色标为眉标），支持悬停预览与单击锁定高亮不跳层（双击或点 `单接口契约图 →` 进 L3），**L1 契约全景**为顶部模块耦合条 + 按目录/域聚簇的响应式分组卡片网格（淘汰 30+ 组竖排长条），**L3 单接口契约定义图**采用左入参 → 中契约主卡（剥离框架注入与双语叠词、不约简单处理方）→ 右 1（上区返回/错误 DTO、下区独立可点击 `处理方`）→ 右 2（由处理方连出的服务/表列/事件）分区布局（沿 `HasField` 展开 1–2 跳、按需调用方、同对节点多行调用聚合为 `调用 ×N`，不将接口定义藏于 tooltip 或右栏）；L2/L3 均接入 `GraphStage` 统一 `LR/TB` 方向切换（ELK 层距 ≥ 84，L3 节点 ≤ 12 关 MiniMap），面包屑 `契约全景 / <分组名> / <Method 路径>` 负责自然往返，不在顶栏新增演示快捷切换条；
+  右栏提供 `<全景摘要 / 分组档案 / 接口档案> | 证据与源码` 双 Tab，Tab 1 随层级联动（L2 含同组共性差异提示与共享下游悬停/锁定联动，锁定接口时原地切换为「接口档案」；L3 不复读中栏 DTO，聚焦补充信息、跨视图跳转与源码核验，空维度整节隐藏）。只有 `dangling_client` 使用红色告警，无仓内调用为中性事实。
+  core 的 `contracts_view_with_context` 从同代 `FlowIndex.effect_summary`、可选 `ArchSpec`、真实图边
+  投影签名、DTO、测试计数、表/事件/外调、GET 写副作用、Jaccard 重合（含高频基础设施过滤与跨 HTTP 动词隔离）和跨域写表；`Node.doc` 与 `deprecated` 显式提取，绝不自动生成业务说明；
+- **数据模型视图（`data_model`）**为独立一等视图，左栏直接提供表目录树与模糊搜索/风险筛选（不手打 `table:...`），
+  右栏提供「表档案 | 证据与源码」并支持所有权与 1–2 跳外键 ERD 切换：`ownership` 是「业务模块容器（含真实读写函数/文件卡）↔ 表卡」的多域共写视图，
+  **同一个函数既读又写同一张表时只有一张卡**（角标同时显示 `读 READ` `写 WRITE`，读边/写边各自保留关系与颜色）；
+  表卡展示物理表名、列摘要、`读 N / 写 M`、写入分组数，跨分组共写挂 `⚠ 多域共写（N 域）`，隐式表挂 `隐式表·无DDL/ORM`。
+  容器头为 3–4 行摘要预留 84px 顶部内边距，暗色主题下使用 `--bg-hover` + `--border-hi` 托底；零表时在主区给出支持的 DDL/ORM 口径空态说明；
 - ELK 计算全部在 Worker 中。由于 `elk.bundled` 的伪 Worker 与真实 Worker 语义冲突，
   `elk.worker.ts` 只运行官方 API，`elk-engine.worker.ts` 运行算法；两层 requestId 闸门
   丢弃旧结果。架构图使用 DOWN 分层，蝴蝶流使用 RIGHT 三栏，边带对数权重和精确证据；
@@ -1537,7 +1524,7 @@ max_file_bytes = 1048576
 | architecture(map) 预算 | 1200 | 8000 |
 | BusinessFlow 深度 / 节点 / Outcome 路径 / 批量快照入口 | 6 / 180 / 512 / 64 | 8 / 400 / 512 / 512（CLI 快照硬上限） |
 | DomainModel 类型（MCP 默认 50） | 80 | 200（MCP 150） |
-| Contracts 端点（MCP 默认 40） | 100 | 200 |
+| Contracts 下钻端点（MCP 默认 40） | 100 | 200 |
 | Contracts 单端点每侧参与方 | — | 12（MCP 紧凑输出） |
 | DataModel 表（MCP 默认 40） | 80 | 200 |
 | DataModel ERD 外键跳数 | 1 | 2 |

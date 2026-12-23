@@ -216,6 +216,11 @@ impl GraphFile {
                 end_line: value_u32(raw, &["end_line", "end_line_number"]).unwrap_or(0),
                 signature: value_str(raw, &["signature", "detail"]),
                 language: value_str(raw, &["language"]),
+                doc: value_str(raw, &["doc"]),
+                deprecated: raw
+                    .get("deprecated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             });
         }
 
@@ -271,6 +276,8 @@ impl GraphFile {
                     end_line: 0,
                     signature: None,
                     language: None,
+                    doc: None,
+                    deprecated: false,
                 });
             }
         }
@@ -373,6 +380,8 @@ mod tests {
             end_line: 5,
             signature: Some("fn run()".into()),
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
         graph.add_edge(Edge {
             scope: Default::default(),
@@ -483,5 +492,29 @@ mod tests {
         assert!(graph.is_sealed(), "载入的图必须已回收去重集");
         assert_eq!(graph.edge_count(), 1);
         assert!(graph.validate().is_empty());
+    }
+
+    #[test]
+    fn old_graph_json_without_doc_or_deprecated_still_loads() {
+        let legacy = json!({
+            "schema": SCHEMA_VERSION,
+            "root": "/repo",
+            "nodes": [{
+                "id": "src/lib.rs::run",
+                "label": "run",
+                "kind": "function",
+                "file": "src/lib.rs",
+                "line": 3,
+                "end_line": 5,
+                "signature": "fn run()",
+                "language": "rust"
+            }],
+            "edges": []
+        });
+        let file: GraphFile = serde_json::from_value(legacy).unwrap();
+        let graph = file.to_graph().unwrap();
+        let node = graph.node("src/lib.rs::run").expect("旧图节点");
+        assert_eq!(node.doc, None);
+        assert!(!node.deprecated);
     }
 }

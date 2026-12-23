@@ -386,7 +386,7 @@ export function kindIcon(kind: string): string {
   }
 }
 
-/** 节点类型的中文名；未知类型原样返回，避免把看得懂的值也吞掉。 */
+/** 节点类型的中文名；未知机器枚举统一显示「未知类型」，不回显原始枚举串。 */
 export function nodeKindLabel(kind: string): string {
   switch (kind) {
     case "function": return "函数";
@@ -396,7 +396,10 @@ export function nodeKindLabel(kind: string): string {
     case "trait": return "Trait";
     case "interface": return "接口";
     case "class": return "类";
+    case "impl": return "实现块";
     case "type_alias": return "类型别名";
+    case "const": return "常量";
+    case "static": return "静态变量";
     case "module": return "模块";
     case "file": return "文件";
     case "group": return "分组";
@@ -413,13 +416,15 @@ export function nodeKindLabel(kind: string): string {
     case "db_table": return "数据表";
     case "event_channel": return "事件通道";
     case "macro": return "宏";
-    default: return kind;
+    default: return "未知类型";
   }
 }
 
 export type SourceViewMode = "evidence" | "snippet" | "full";
 
-export const SOURCE_FULL_WINDOW = 2000;
+/** 初始/默认全文窗口上限：约 200 行；上下手动展开统一每次 80 行。 */
+export const SOURCE_FULL_WINDOW = 200;
+export const SOURCE_EXPAND_CHUNK = 80;
 
 /** 根据节点类型与定位行号计算右侧代码框的初始拉取窗口。 */
 export function initialSourceWindow(params: {
@@ -429,24 +434,25 @@ export function initialSourceWindow(params: {
   evidenceMode: boolean;
   expandedFull: boolean;
 }): { start: number; end: number; mode: SourceViewMode } {
-  const { kind, line, endLine, evidenceMode, expandedFull } = params;
+  const { kind, line, evidenceMode, expandedFull } = params;
   if (evidenceMode && !expandedFull) {
+    const start = Math.max(1, line - SOURCE_EXPAND_CHUNK);
     return {
       mode: "evidence",
-      start: Math.max(1, line - 4),
-      end: Math.max(1, line) + 4,
+      start,
+      end: start + SOURCE_FULL_WINDOW - 1,
     };
   }
   if (!evidenceMode && !expandedFull && kind !== "file" && line > 0) {
-    const symbolEnd = Math.max(line, endLine || line);
     const start = Math.max(1, line - 3);
     return {
       mode: "snippet",
       start,
-      end: Math.min(symbolEnd + 3, start + SOURCE_FULL_WINDOW - 1),
+      end: start + SOURCE_FULL_WINDOW - 1,
     };
   }
-  const start = line <= SOURCE_FULL_WINDOW - 200 ? 1 : Math.max(1, line - 200);
+  // 目标行上方预留最多一个 80 行步长，保证目标行落在 200 行窗口内，且行首处 start 不小于 1。
+  const start = Math.max(1, line - SOURCE_EXPAND_CHUNK);
   return {
     mode: "full",
     start,

@@ -1,8 +1,8 @@
 //! 极薄的 tree-sitter 原语层(库,不是框架)。
 //!
-//! 本文件只提供七件事:解析、取具名子节点、1 基行号、结束行、读文本、
-//! 读可选文本、抽单行签名。**没有**遍历骨架、没有语言判断、没有任何 grammar 依赖——
-//! 语法常量由各语言 crate 自己传进来。
+//! 本文件只提供极薄原语:解析、取具名子节点、1 基行号、结束行、读文本、
+//! 读可选文本、抽单行签名、字段摘要的紧凑/截断。**没有**遍历骨架、没有语言判断、
+//! 没有任何 grammar 依赖——语法常量由各语言 crate 自己传进来。
 //!
 //! 纪律(见 `docs/lang-extractors-split-plan.md` §0):
 //! - 只依赖 `karta-model` 与 `tree-sitter`;
@@ -55,6 +55,68 @@ pub fn text_of(node: TsNode<'_>, source: &str) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
+}
+
+/// 文档摘要的字符上限(超出时截断并追加 `"..."`)。
+pub const DOC_MAX_CHARS: usize = 160;
+
+/// 把一段已去掉注释符号的文档文本规范化为单行首句摘要。
+///
+/// - 取首个非空段落(空行终止;JSDoc/JavaDoc 的 `@tag` 行终止);
+/// - 折叠空白后只保留首句(英文 `.`/`!`/`?` 需后接空白或到串尾,中文 `。`/`！`/`？` 直接断句);
+/// - 超过 [`DOC_MAX_CHARS`] 字符时截断并追加 `"..."`。
+pub fn doc_summary(raw: &str) -> Option<String> {
+    let mut paragraph = String::new();
+    let mut started = false;
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if started {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with('@') {
+            break;
+        }
+        if !paragraph.is_empty() {
+            paragraph.push(' ');
+        }
+        paragraph.push_str(line);
+        started = true;
+    }
+    if paragraph.is_empty() {
+        return None;
+    }
+    let normalized = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(truncate_doc(first_sentence(&normalized)))
+}
+
+/// 取规范化文本的首句(保留句末标点)。
+fn first_sentence(text: &str) -> &str {
+    for (index, ch) in text.char_indices() {
+        if matches!(ch, '。' | '！' | '？') {
+            return &text[..index + ch.len_utf8()];
+        }
+        if matches!(ch, '.' | '!' | '?') {
+            let rest = &text[index + ch.len_utf8()..];
+            if rest.is_empty() || rest.chars().next().is_some_and(char::is_whitespace) {
+                return &text[..index + ch.len_utf8()];
+            }
+        }
+    }
+    text
+}
+
+/// 按 [`DOC_MAX_CHARS`] 截断文档摘要。
+fn truncate_doc(text: &str) -> String {
+    let mut chars = text.chars();
+    let limited: String = chars.by_ref().take(DOC_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{limited}...")
+    } else {
+        limited
+    }
 }
 
 /// 抽取单行签名。
@@ -115,6 +177,33 @@ fn single_line(header: &str, max_chars: Option<usize>) -> Option<String> {
     }
 }
 
+/// 折叠空白为单空格;空串或全空白返回 `None`。
+pub fn compact_text(text: &str) -> Option<String> {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!compact.is_empty()).then_some(compact)
+}
+
+/// 单个字段/变体类型文本:只折叠空白,不截断类型（类型是契约事实,不是展示摘要）。
+pub fn compact_type_text(text: &str) -> Option<String> {
+    compact_text(text)
+}
+
+/// 用 `", "` 连接完整字段/变体片段;空片段丢弃,无内容返回 `None`。
+///
+/// 不按字符数或字段数裁减:每个真实成员及其类型都原样保留,
+/// 不追加人造省略号。展示端的尺寸由完整内容计算。
+pub fn join_summary(items: &[String]) -> Option<String> {
+    let parts: Vec<&str> = items
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,8 +231,78 @@ mod tests {
     }
 
     #[test]
+    fn doc_summary_takes_first_sentence_and_stops_at_tags() {
+        assert_eq!(
+            doc_summary("Returns the user. Extra detail stays out.").as_deref(),
+            Some("Returns the user.")
+        );
+        assert_eq!(
+            doc_summary("\n\n第一行说明。第二句不要\n\n第二段").as_deref(),
+            Some("第一行说明。")
+        );
+        assert_eq!(
+            doc_summary("Find symbol\n@param query name\nmore").as_deref(),
+            Some("Find symbol")
+        );
+        assert_eq!(doc_summary("   \n@deprecated use new"), None);
+        let long = "a".repeat(DOC_MAX_CHARS + 5);
+        let summary = doc_summary(&long).unwrap_or_default();
+        assert!(summary.ends_with("..."));
+        assert_eq!(summary.chars().count(), DOC_MAX_CHARS + 3);
+    }
+
+    #[test]
     fn empty_header_is_none() {
         assert!(single_line("   \n\t ", Some(10)).is_none());
         assert!(single_line("", None).is_none());
+    }
+
+    #[test]
+    fn compact_text_collapses_whitespace() {
+        assert_eq!(
+            compact_text(" Vec<\n  String ,\n u32 > ").as_deref(),
+            Some("Vec< String , u32 >")
+        );
+        assert_eq!(compact_text(" \n\t "), None);
+    }
+
+    #[test]
+    fn compact_type_text_keeps_complete_long_type() {
+        let long = format!("Vec<Option<{}>>", "类型".repeat(40));
+        let out = compact_type_text(&long).unwrap_or_default();
+        assert_eq!(out, long);
+        assert!(!out.ends_with("..."));
+        assert!(!out.contains(char::REPLACEMENT_CHARACTER));
+        assert_eq!(compact_type_text("u32").as_deref(), Some("u32"));
+    }
+
+    #[test]
+    fn join_summary_uses_comma_space_and_none_for_empty() {
+        let items = vec!["id: u64".to_string(), "name: String".to_string()];
+        assert_eq!(
+            join_summary(&items).as_deref(),
+            Some("id: u64, name: String")
+        );
+        assert_eq!(join_summary(&[]), None);
+        assert_eq!(join_summary(&["".to_string(), "  ".to_string()]), None);
+    }
+
+    #[test]
+    fn join_summary_keeps_every_field_without_artificial_ellipsis() {
+        let items: Vec<String> = (0..40).map(|i| format!("field_{i:02}: String")).collect();
+        let summary = join_summary(&items).unwrap_or_default();
+        assert_eq!(summary, items.join(", "));
+        assert!(!summary.ends_with("..."));
+        for item in &items {
+            assert!(summary.contains(item), "missing {item}: {summary}");
+        }
+    }
+
+    #[test]
+    fn join_summary_keeps_oversized_type_and_unicode_intact() {
+        let item = format!("blob: Vec<{}>", "数".repeat(300));
+        let summary = join_summary(std::slice::from_ref(&item)).unwrap_or_default();
+        assert_eq!(summary, item);
+        assert!(!summary.contains(char::REPLACEMENT_CHARACTER));
     }
 }

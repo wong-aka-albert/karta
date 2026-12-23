@@ -3237,6 +3237,8 @@ mod tests {
                 end_line: 1,
                 signature: Some("fn f".into()),
                 language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
             });
             fragment.edges.push(Edge {
                 src: format!("file:{}", file.path),

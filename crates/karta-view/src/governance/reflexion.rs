@@ -930,6 +930,8 @@ mod tests {
         ] {
             let symbol = format!("{path}::run");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: symbol.clone(),
                 label: "run".into(),
                 kind: NodeKind::Function,
@@ -940,6 +942,8 @@ mod tests {
                 language: Some("rust".into()),
             });
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: table.into(),
                 label: table.into(),
                 kind: NodeKind::DbTable,
@@ -1005,6 +1009,8 @@ mod tests {
             ("c/src/z.rs::from_c", "from_c", "c/src/z.rs", 2),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: karta_model::graph::NodeKind::Function,
@@ -1207,6 +1213,8 @@ mod tests {
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: karta_model::graph::NodeKind::Function,

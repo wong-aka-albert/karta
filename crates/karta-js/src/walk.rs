@@ -26,7 +26,8 @@
 use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
 use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{
-    Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
+    Tree, TsNode, compact_text, compact_type_text, doc_summary, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins;
@@ -119,6 +120,94 @@ impl Mode {
             Self::TypeScript => builtins::TS_BUILTINS.contains(&name),
         }
     }
+}
+
+/// 声明起始行:把 `export` / `const` 包裹层也算进去,让 JSDoc 紧贴在真正的声明首行上方。
+fn js_declaration_start_line(node: TsNode<'_>) -> u32 {
+    let mut line = line_of(node);
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if !matches!(
+            parent.kind(),
+            "export_statement"
+                | "lexical_declaration"
+                | "variable_declaration"
+                | "ambient_declaration"
+        ) {
+            break;
+        }
+        line = line.min(line_of(parent));
+        current = parent;
+    }
+    line
+}
+
+/// 读取紧邻声明上方 JSDoc(`/** … */`)的首句摘要与 `@deprecated` 标记。
+fn js_declaration_metadata(node: TsNode<'_>, source: &str) -> (Option<String>, bool) {
+    let start_line = js_declaration_start_line(node);
+    let Some(block) = preceding_jsdoc(source, start_line) else {
+        return (None, false);
+    };
+    let deprecated = block.lines().any(js_tag_is_deprecated);
+    let doc = doc_summary(&block);
+    (doc, deprecated)
+}
+
+/// JSDoc 行是否是 `@deprecated` 标签(允许后接空格或 `(` 参数)。
+fn js_tag_is_deprecated(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix("@deprecated") else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_whitespace() || ch == '(')
+}
+
+/// 取 `start_line` 正上方紧邻的 JSDoc 块(去 `/**`、`*/` 与行首 `*`);普通 `/*` 或空行返回 `None`。
+fn preceding_jsdoc(source: &str, start_line: u32) -> Option<String> {
+    if start_line <= 1 {
+        return None;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let mut index = usize::try_from(start_line - 2).ok()?;
+    // TS/JS 装饰器可能夹在 JSDoc 与声明之间;跳过简单的 `@decorator` 行。
+    while lines.get(index)?.trim_start().starts_with('@') {
+        index = index.checked_sub(1)?;
+    }
+    if !lines.get(index)?.trim().ends_with("*/") {
+        return None;
+    }
+    let end = index;
+    let mut top = index;
+    let mut opened = false;
+    loop {
+        let line = lines.get(top)?.trim();
+        if line.contains("/**") {
+            opened = true;
+            break;
+        }
+        if line.contains("/*") {
+            return None;
+        }
+        if top == 0 {
+            break;
+        }
+        top -= 1;
+    }
+    if !opened {
+        return None;
+    }
+    let block = lines.get(top..=end)?.join("\n");
+    let inner = block.split_once("/**")?.1.rsplit_once("*/")?.0;
+    let mut cleaned: Vec<String> = Vec::new();
+    for line in inner.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix('*').map_or(line, str::trim);
+        cleaned.push(line.to_string());
+    }
+    Some(cleaned.join("\n"))
 }
 
 /// 作用域容器:类式(名字即类型名)与命名空间式(TS 的 `namespace`/`module`)。
@@ -292,7 +381,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         });
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
+        // 仅 class/abstract class(Struct)写实例字段摘要;interface/namespace 保持旧签名口径。
+        let signature = match kind {
+            NodeKind::Struct => js_class_summary(node, self.source),
+            _ => signature_of(node, None, self.source, Some(SIGNATURE_CHARS)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -331,8 +424,17 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let id = make_symbol_id(self.file, &scope, &name);
         let line = line_of(node);
         let signature = signature_of(node, value, self.source, Some(SIGNATURE_CHARS));
-        self.builder
-            .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
+        let (doc, deprecated) = js_declaration_metadata(node, self.source);
+        self.builder.push_symbol_with_meta(
+            id.clone(),
+            &name,
+            kind,
+            line,
+            end_line_of(node),
+            signature,
+            doc,
+            deprecated,
+        );
         self.builder
             .push_edge(parent.clone(), id.clone(), Relation::Contains, line);
         self.builder.prescan_type(&name, &id);
@@ -368,7 +470,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
+        // 仅 TS enum(Enum)写成员名摘要;type alias(TypeAlias)保持旧签名口径。
+        let signature = match kind {
+            NodeKind::Enum => js_enum_summary(node, self.source),
+            _ => signature_of(node, None, self.source, Some(SIGNATURE_CHARS)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -883,6 +989,98 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             None => (String::new(), text.to_string()),
         })
     }
+}
+
+/// JS/TS class → 实例字段摘要(`name: Type`,JS/无注解只写 `name`)。
+///
+/// 跳过 `static` 字段与函数值字段(它们按方法建节点);不展开构造参数属性。
+fn js_class_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let mut items = Vec::new();
+    for member in named_children(body) {
+        if !matches!(
+            member.kind(),
+            "field_definition" | "public_field_definition"
+        ) {
+            continue;
+        }
+        if js_has_anonymous_modifier(member, "static") {
+            continue;
+        }
+        if member.child_by_field_name("value").is_some_and(|value| {
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            )
+        }) {
+            continue;
+        }
+        let Some(name_node) = member
+            .child_by_field_name("name")
+            .or_else(|| member.child_by_field_name("property"))
+        else {
+            continue;
+        };
+        let Some(name) = compact_text(&text_of(name_node, source)) else {
+            continue;
+        };
+        let item = match member
+            .child_by_field_name("type")
+            .and_then(|ty| js_type_text(ty, source))
+        {
+            Some(ty) => format!("{name}: {ty}"),
+            None => name,
+        };
+        items.push(item);
+    }
+    join_summary(&items)
+}
+
+/// TS 字段的 `type_annotation` 带前导冒号,只取真正的类型子节点文本。
+fn js_type_text(node: TsNode<'_>, source: &str) -> Option<String> {
+    if node.kind() == "type_annotation" {
+        let inner = named_children(node)
+            .into_iter()
+            .find(|child| child.kind() != "comment")?;
+        compact_type_text(&text_of(inner, source))
+    } else {
+        compact_type_text(&text_of(node, source))
+    }
+}
+
+fn js_has_anonymous_modifier(node: TsNode<'_>, modifier: &str) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| !child.is_named() && child.kind() == modifier)
+}
+
+/// TS `enum_body` → 枚举成员名(只看名字,忽略初始化表达式)。
+fn js_enum_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let mut names = Vec::new();
+    for member in named_children(body) {
+        match member.kind() {
+            "enum_assignment" => {
+                if let Some(name) = member
+                    .child_by_field_name("name")
+                    .and_then(|name| compact_text(&text_of(name, source)))
+                {
+                    names.push(name);
+                }
+            }
+            "property_identifier"
+            | "private_property_identifier"
+            | "string"
+            | "number"
+            | "computed_property_name" => {
+                if let Some(name) = compact_text(&text_of(member, source)) {
+                    names.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    join_summary(&names)
 }
 
 /// 对象字面量里的 `method_definition` 不是类成员,不建方法节点。

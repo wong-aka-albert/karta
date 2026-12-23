@@ -10,7 +10,7 @@
  * 本文件包含:
  * - [`GraphHealthPanel`] —只读诊断内容，全部来自 `client.audit()` 与 stale 元数据；
  * - [`coverageGapCount`] —语言覆盖缺口计数纯函数（0 提取语言数）；
- * - [`healthTone`] —Activity Bar 角标圆点状态判据（健康 / 提醒 / 风险），供 LeftSidebar 与单测共用。
+ * - [`healthTone`] —Activity Bar 角标圆点状态判据（健康 / 提醒 / 风险），供 LeftShell 与单测共用。
  *
  * 约束:
  * - 只读：唯一动作是复制 `karta index .` 命令与忽略本次提醒；不写磁盘、不触发重建；

@@ -37,6 +37,8 @@ interface Props {
   top: number;
   left: number;
   width?: number;
+  /** 已实际扫描到的资产数；未知不标记，只有真实 0 才标灰。 */
+  assetCounts?: Partial<Record<ViewKind, number>> | undefined;
   onPick(view: ViewKind): void;
   onClose(): void;
 }
@@ -47,6 +49,7 @@ export function CategoryMenu({
   top,
   left,
   width = NAV_MENU_WIDTH,
+  assetCounts = {},
   onPick,
   onClose,
 }: Props) {
@@ -90,6 +93,7 @@ export function CategoryMenu({
     >
       {views.map((view, index) => {
         const active = view === current;
+        const empty = assetCounts[view] === 0;
         return (
           <button
             key={view}
@@ -100,11 +104,13 @@ export function CategoryMenu({
             role="menuitemradio"
             aria-checked={active}
             tabIndex={index === focusIndex ? 0 : -1}
-            className={`nav-menu-item${active ? " active" : ""}`}
+            className={`nav-menu-item${active ? " active" : ""}${empty ? " is-empty" : ""}`}
+            data-empty={empty ? "true" : undefined}
+            title={empty ? "当前索引没有扫描到这类资产；仍可打开查看提取范围与空态说明" : undefined}
             onClick={() => onPick(view)}
             onMouseEnter={() => setFocusIndex(index)}
           >
-            <span className="nav-menu-label">{VIEW_LABELS[view]}</span>
+            <span className="nav-menu-label">{VIEW_LABELS[view]}{empty ? " (0)" : ""}</span>
             <span className="nav-menu-desc">{subviewDescription(view)}</span>
             {active && <span className="nav-menu-check" aria-hidden="true">✓</span>}
           </button>

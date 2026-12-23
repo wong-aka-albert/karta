@@ -23,6 +23,8 @@ fn function_node(file: &str, name: &str) -> Node {
         end_line: 2,
         signature: None,
         language: Some("rust".into()),
+        doc: None,
+        deprecated: false,
     }
 }
 

@@ -1159,6 +1159,8 @@ mod tests {
     fn ty(graph: &mut Graph, file: &str, name: &str, kind: NodeKind, line: u32) -> NodeId {
         let id = format!("{file}::{name}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.clone(),
             label: name.to_string(),
             kind,
@@ -1231,6 +1233,8 @@ mod tests {
         edge(&mut graph, &adapter, &port, Relation::Implements, 18);
         edge(&mut graph, &port, &base, Relation::Inherits, 14);
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/model.rs::Order::new".into(),
             label: "new".into(),
             kind: NodeKind::Method,
@@ -1390,6 +1394,8 @@ mod tests {
         for (file, line) in [("crates/core/src/a.rs", 10), ("crates/core/src/b.rs", 20)] {
             let method = format!("{file}::Document::new");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: method.clone(),
                 label: "new".into(),
                 kind: NodeKind::Method,
@@ -1653,6 +1659,8 @@ mod tests {
             ("LIMIT", NodeKind::Const, 3, "pub const LIMIT: usize = 3"),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("src/a.rs::{name}"),
                 label: name.into(),
                 kind,
@@ -1665,6 +1673,8 @@ mod tests {
         }
         // 未请求的文件不返回符号组。
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/c.rs::ignored".into(),
             label: "ignored".into(),
             kind: NodeKind::Function,
@@ -1727,6 +1737,8 @@ mod tests {
         edge(&mut graph, &right, &other, Relation::HasField, 8);
         // 文件内入口 main：私有但属于入口符号，应排最前并标记 is_entry。
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/a.rs::main".into(),
             label: "main".into(),
             kind: NodeKind::Function,
@@ -1774,6 +1786,8 @@ mod tests {
         let add_fn = |graph: &mut Graph, file: &str, name: &str, signature: &str, line: u32| {
             let id = format!("{file}::{name}");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.clone(),
                 label: name.into(),
                 kind: NodeKind::Function,

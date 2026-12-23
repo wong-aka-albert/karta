@@ -649,6 +649,8 @@ mod tests {
                     end_line: line + 1,
                     signature: Some(format!("fn {label}()")),
                     language: Some("rust".into()),
+                    doc: None,
+                    deprecated: false,
                 });
             }
             for line in 1..=refs {
@@ -951,6 +953,8 @@ mod tests {
                     end_line: 3,
                     signature: Some("fn main()".into()),
                     language: Some("rust".into()),
+                    doc: None,
+                    deprecated: false,
                 });
             }
             for (src, dst) in [

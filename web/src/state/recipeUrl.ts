@@ -1,6 +1,5 @@
 import { ALL_RELATIONS, defaultRecipe, isFlowRenderMode, normalizeRecipe, type ViewRecipe } from "./recipe";
 import type {
-  ContractHealth,
   ContractProtocol,
   EventBroker,
   EventChannelHealth,
@@ -9,7 +8,6 @@ import type {
 import { isViewKind } from "./navCategories";
 
 const CONTRACT_PROTOCOLS: readonly ContractProtocol[] = ["http", "rpc", "mcp"];
-const CONTRACT_HEALTH: readonly ContractHealth[] = ["connected", "dangling_client", "orphan_server"];
 const EVENT_BROKERS: readonly EventBroker[] = ["kafka", "amqp", "nats", "redis", "bus"];
 const EVENT_HEALTH: readonly EventChannelHealth[] = ["connected", "unconsumed", "orphan_consumer"];
 const TREEMAP_METRICS: readonly ViewRecipe["treemapArea"][] = [
@@ -48,6 +46,16 @@ function numberValue(value: string | null, fallback: number): number {
   if (value === null) return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function choiceValue<T extends string>(value: string | null, choices: readonly T[], fallback: T): T;
+function choiceValue<T extends string>(value: string | null, choices: readonly T[], fallback: T | null): T | null;
+function choiceValue<T extends string>(
+  value: string | null,
+  choices: readonly T[],
+  fallback: T | null,
+): T | null {
+  return value !== null && choices.includes(value as T) ? value as T : fallback;
 }
 
 /** `flow_mode` 只认四种合法形态；旧 `timeline`/`topology` 与脏值一律回落到默认值。 */
@@ -91,19 +99,26 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   params.set("show_pure", normalized.flowShowPure ? "1" : "0");
   params.set("flow_mode", normalized.flowMode);
   params.set("protocols", normalized.contractProtocols.join(","));
-  params.set("health", normalized.contractHealth.join(","));
-  if (normalized.contractScope) params.set("contract_scope", normalized.contractScope);
-  if (normalized.contractPathPrefix) params.set("contract_path_prefix", normalized.contractPathPrefix);
+  params.set("contract_group_by", normalized.contractGroupBy);
+  if (normalized.contractSignal) params.set("contract_signal", normalized.contractSignal);
+  params.set("contract_display", normalized.contractDisplay);
+  if (normalized.contractSearch) params.set("contract_query", normalized.contractSearch);
+  if (normalized.contractEndpoint) params.set("contract_endpoint", normalized.contractEndpoint);
+  if (normalized.contractGroup) params.set("contract_group", normalized.contractGroup);
   params.set("contract_limit", String(normalized.contractLimit));
   params.set("contract_hide_tests", normalized.contractHideTests ? "1" : "0");
   params.set("data_mode", normalized.dataMode);
   if (normalized.dataFocusTable) params.set("data_focus_table", normalized.dataFocusTable);
+  if (normalized.dataSearch) params.set("data_query", normalized.dataSearch);
   if (normalized.dataScope) params.set("data_scope", normalized.dataScope);
   params.set("shared_writes_only", normalized.dataSharedWritesOnly ? "1" : "0");
+  if (normalized.dataImplicitOnly) params.set("data_implicit", "1");
   params.set("erd_hops", String(normalized.dataErdHops));
   params.set("data_limit", String(normalized.dataLimit));
   params.set("data_hide_tests", normalized.dataHideTests ? "1" : "0");
   params.set("treemap_mode", normalized.treemapMode);
+  if (normalized.eventsSearch) params.set("event_query", normalized.eventsSearch);
+  if (normalized.eventChannel) params.set("event_channel", normalized.eventChannel);
   params.set("event_brokers", normalized.eventsBrokers.join(","));
   params.set("event_health", normalized.eventsHealth.join(","));
   if (normalized.eventsScope) params.set("event_scope", normalized.eventsScope);
@@ -181,21 +196,40 @@ export function parseRecipe(hash: string): ViewRecipe {
     contractProtocols: params.has("protocols")
       ? listValue(params.get("protocols"), CONTRACT_PROTOCOLS)
       : [...defaults.contractProtocols],
-    contractHealth: params.has("health")
-      ? listValue(params.get("health"), CONTRACT_HEALTH)
-      : [...defaults.contractHealth],
-    contractScope: params.get("contract_scope") || null,
-    contractPathPrefix: params.get("contract_path_prefix") || null,
+    contractGroupBy: choiceValue(
+      params.get("contract_group_by"),
+      ["domain", "route_file", "path", "table"],
+      defaults.contractGroupBy,
+    ),
+    contractSignal: params.has("contract_signal")
+      ? choiceValue(
+        params.get("contract_signal"),
+        ["dangling", "read_write", "overlap", "cross_domain", "unused", "deprecated"],
+        defaults.contractSignal,
+      )
+      : defaults.contractSignal,
+    contractDisplay: choiceValue(
+      params.get("contract_display"),
+      ["overview", "group", "endpoint"],
+      defaults.contractDisplay,
+    ),
+    contractSearch: params.get("contract_query") ?? defaults.contractSearch,
+    contractEndpoint: params.get("contract_endpoint") || null,
+    contractGroup: params.get("contract_group") || null,
     contractLimit: numberValue(params.get("contract_limit"), defaults.contractLimit),
     contractHideTests: boolValue(params.get("contract_hide_tests"), defaults.contractHideTests),
     dataMode: params.get("data_mode") === "erd" ? "erd" : defaults.dataMode,
     dataFocusTable: params.get("data_focus_table") || null,
+    dataSearch: params.get("data_query") ?? defaults.dataSearch,
     dataScope: params.get("data_scope") || null,
     dataSharedWritesOnly: boolValue(params.get("shared_writes_only"), defaults.dataSharedWritesOnly),
+    dataImplicitOnly: boolValue(params.get("data_implicit"), defaults.dataImplicitOnly),
     dataErdHops: numberValue(params.get("erd_hops"), defaults.dataErdHops),
     dataLimit: numberValue(params.get("data_limit"), defaults.dataLimit),
     dataHideTests: boolValue(params.get("data_hide_tests"), defaults.dataHideTests),
     treemapMode: params.get("treemap_mode") === "logical" ? "logical" : defaults.treemapMode,
+    eventsSearch: params.get("event_query") ?? defaults.eventsSearch,
+    eventChannel: params.get("event_channel") || null,
     eventsBrokers: params.has("event_brokers")
       ? listValue(params.get("event_brokers"), EVENT_BROKERS)
       : [...defaults.eventsBrokers],

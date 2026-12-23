@@ -20,7 +20,8 @@
 use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
 use karta_model::{NodeId, NodeKind, Relation};
 use karta_treesitter::{
-    Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
+    Tree, TsNode, compact_text, compact_type_text, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins::is_builtin;
@@ -159,7 +160,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let kind = type_kind(node.kind()).unwrap_or(NodeKind::Module);
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
+        // 仅 Struct(class/struct)改为字段摘要;命名空间(Module)保持旧签名口径。
+        let signature = match kind {
+            NodeKind::Struct => Self::cpp_type_summary(node, self.source),
+            _ => signature_of(node, None, self.source, Some(SIGNATURE_CHARS)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -236,7 +241,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
+        // Struct(union)/Enum 写字段/枚举名摘要;TypeAlias 保持原签名口径。
+        let signature = match kind {
+            NodeKind::Struct | NodeKind::Enum => Self::cpp_type_summary(node, self.source),
+            _ => signature_of(node, None, self.source, Some(SIGNATURE_CHARS)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -271,6 +280,128 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 | "struct_type" => self.record_field_declarations(owner, child),
                 _ => {}
             }
+        }
+    }
+
+    // ---- 类型字段/枚举摘要 -----------------------------------------------------
+
+    /// `class X { int a; }` → `a: int`;`enum E { A, B }` → `A, B`;无成员 → `None`。
+    fn cpp_type_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+        match node.kind() {
+            "enum_specifier" => {
+                let body = node.child_by_field_name("body")?;
+                let names: Vec<String> = named_children(body)
+                    .into_iter()
+                    .filter(|child| child.kind() == "enumerator")
+                    .filter_map(|child| child.child_by_field_name("name"))
+                    .filter_map(|name| compact_text(&text_of(name, source)))
+                    .collect();
+                join_summary(&names)
+            }
+            "class_specifier" | "struct_specifier" | "union_specifier" => {
+                let body = node.child_by_field_name("body")?;
+                let mut items = Vec::new();
+                for member in named_children(body) {
+                    if member.kind() == "field_declaration" {
+                        Self::cpp_collect_field(&member, source, &mut items);
+                    }
+                }
+                join_summary(&items)
+            }
+            _ => None,
+        }
+    }
+
+    /// 一条数据成员声明 → 每个 declarator 一项 `name: Type`;跳过 `static` 成员与方法声明。
+    fn cpp_collect_field<'d>(field: &TsNode<'d>, source: &str, out: &mut Vec<String>) {
+        if named_children(*field).into_iter().any(|child| {
+            child.kind() == "storage_class_specifier"
+                && text_of(child, source)
+                    .split_whitespace()
+                    .any(|token| token == "static")
+        }) {
+            return;
+        }
+        let Some(type_node) = field.child_by_field_name("type") else {
+            return;
+        };
+        let mut parts = Vec::new();
+        for child in named_children(*field) {
+            if (child.id() == type_node.id() || child.kind() == "type_qualifier")
+                && let Some(text) = compact_text(&text_of(child, source))
+            {
+                parts.push(text);
+            }
+        }
+        let base = parts.join(" ");
+        if base.is_empty() {
+            return;
+        }
+        let mut cursor = field.walk();
+        let declarators: Vec<TsNode<'d>> = field
+            .children_by_field_name("declarator", &mut cursor)
+            .collect();
+        for declarator in declarators {
+            let Some((name, suffix)) = Self::cpp_declarator_parts(declarator, source) else {
+                continue;
+            };
+            let Some(name) = compact_text(&name) else {
+                continue;
+            };
+            let raw = if suffix.is_empty() {
+                base.clone()
+            } else {
+                format!("{base}{suffix}")
+            };
+            if let Some(ty) = compact_type_text(&raw) {
+                out.push(format!("{name}: {ty}"));
+            }
+        }
+    }
+
+    fn cpp_declarator_child<'d>(node: TsNode<'d>) -> Option<TsNode<'d>> {
+        node.child_by_field_name("declarator").or_else(|| {
+            named_children(node).into_iter().find(|child| {
+                child.kind().ends_with("declarator")
+                    || matches!(child.kind(), "field_identifier" | "identifier")
+            })
+        })
+    }
+
+    /// 拆出声明符里的字段名与指针/引用/数组后缀;函数声明符返回 `None`(方法跳过)。
+    fn cpp_declarator_parts<'d>(node: TsNode<'d>, source: &str) -> Option<(String, String)> {
+        match node.kind() {
+            "field_identifier" | "identifier" => Some((text_of(node, source), String::new())),
+            "function_declarator" | "template_method" | "operator_name" => None,
+            "pointer_declarator" => {
+                let (name, suffix) =
+                    Self::cpp_declarator_parts(Self::cpp_declarator_child(node)?, source)?;
+                Some((name, format!("{suffix}*")))
+            }
+            "reference_declarator" => {
+                let (name, suffix) =
+                    Self::cpp_declarator_parts(Self::cpp_declarator_child(node)?, source)?;
+                let marker = if text_of(node, source).starts_with("&&") {
+                    "&&"
+                } else {
+                    "&"
+                };
+                Some((name, format!("{suffix}{marker}")))
+            }
+            "array_declarator" => {
+                let inner = node.child_by_field_name("declarator")?;
+                let (name, suffix) = Self::cpp_declarator_parts(inner, source)?;
+                let size = node
+                    .child_by_field_name("size")
+                    .map(|size| text_of(size, source))
+                    .and_then(|size| compact_text(&size))
+                    .unwrap_or_default();
+                Some((name, format!("{suffix}[{size}]")))
+            }
+            "attributed_declarator" | "parenthesized_declarator" => {
+                Self::cpp_declarator_parts(Self::cpp_declarator_child(node)?, source)
+            }
+            _ => None,
         }
     }
 

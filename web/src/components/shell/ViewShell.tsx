@@ -124,7 +124,7 @@ export function ViewHeader({ contextPath, summaryPill, primaryAction, banner }: 
   );
 }
 
-/** 13 个视图的唯一根骨架；旧 `.contracts-view` 等类名只作为附加 className 保留。 */
+/** 主视图及跨边界模式共用的唯一根骨架；模式类名只作为附加 className。 */
 export function ViewShell({
   children,
   className,
@@ -154,6 +154,8 @@ export function ViewShell({
 
 export interface ContextPathItem {
   label: ReactNode;
+  /** 可选布局约束类（如中间层级限宽省略，优先保留末端当前路径）。 */
+  className?: string;
   title?: string;
   /** 当前层：不是按钮，只显示当前位置。 */
   current?: boolean;
@@ -171,7 +173,7 @@ export function ViewContextPath({ items }: { items: readonly (ContextPathItem | 
         const current = item.current ?? item.onClick === undefined;
         const key = `${index}:${item.title ?? String(item.label)}`;
         return (
-          <span className="view-context-item" key={key}>
+          <span className={`view-context-item${item.className ? ` ${item.className}` : ""}`} key={key}>
             {index > 0 && <span className="view-context-sep" aria-hidden="true">/</span>}
             {item.onClick && !item.current ? (
               <button

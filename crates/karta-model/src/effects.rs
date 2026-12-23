@@ -756,6 +756,8 @@ mod tests {
             end_line: 2,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
     }
 
@@ -854,6 +856,8 @@ mod tests {
                 end_line: 1,
                 signature: None,
                 language: None,
+                doc: None,
+                deprecated: false,
             });
         }
         // 同文件里的调用方同时调用 A 与 B(同文件回退会对两个端点都成立)。
@@ -866,6 +870,8 @@ mod tests {
             end_line: 3,
             signature: None,
             language: Some("typescript".into()),
+            doc: None,
+            deprecated: false,
         });
         for dst in [left, right] {
             graph.add_edge(Edge {

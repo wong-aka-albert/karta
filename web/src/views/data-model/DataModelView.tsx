@@ -1,33 +1,26 @@
 /**
- * 视图 9：数据模型与表读写所有权图（Phase 2B Step7）。
+ * 平级一等视图「数据模型」(`ViewKind = "data_model"`) 的主画布门面。
  *
  * 本文件包含:
- * - [`DataModelView`] —双模式视图：所有权（业务模块复合容器 + 真实读写函数/文件卡 ↔ 数据表卡）
- *   与局部聚合 ERD（焦点表 1–2 跳外键切片）；工具栏见 `DataModelToolbar.tsx`;
- * - [`TableCard`]/[`PartyCard`]/[`ContainerCard`]/[`TableColumnCard`] —表、读写参与方、
- *   业务模块容器与「数据表列」容器卡片;
- * - [`DataEmptyPanel`] —诚实空态（本仓没有数据库模型）与「被筛选排除」「焦点缺失」三种口径。
+ * - [`DataModelView`] —拥有所有权（业务模块复合容器 + 真实读写函数卡 ↔ 数据表卡）与局部 ERD
+ *   （焦点表 1–2 跳外键邻域）的真实 core 投影；通过 `onDataData(view | null)` 把同代 core 投影
+ *   上报给装配层，左栏/右栏与本画布调用同一纯函数 `sliceDataModelView` 切片，保证图、目录、计数同口径；
+ * - [`DataEmptyPanel`] —诚实空态（本仓无数据库资产 / 筛选后为空 / 焦点缺失），不渲染空 ReactFlow；
+ * - 卡片组件 `ContainerCard` / `PartyCard` / `TableCard` / `TableColumnCard`。
  *
  * 硬约束:
- * - ELK 只在 Worker 中运行；布局输入由 [`dataModelLayoutGraph`] 纯函数给出，
- *   `useElkLayout` 在输入身份不匹配时返回空坐标，本视图再要求「父容器坐标存在」才挂子节点，
- *   因此竞态下不会把新表/参与方挂到上一轮旧容器里;
- * - 复合容器保留 `sections` 转绝对坐标的既有链路，`elevateNodesOnSelect={false}`;
- * - 初始视口不用 ReactFlow 的 `fitView` prop（它在节点量完尺寸前就结算，会按半布局
- *   边界把 zoom 夹到 1 而裁掉右侧表卡），改由 [`LayoutFitController`] 在测量
- *   完成后按当前布局身份适配一次;hover/选中/Inspector/Overlay/拖拽/面板尺寸变化
- *   都不改布局身份，因此不会重置用户的缩放与平移;
- * - 不引入 `markerEnd`：线身与箭头统一交给 `ElkOrthogonalEdge` + `arrowGeometry`，
- *   加粗的写边也会把线身收在箭头根部，不会遮住箭头;
- * - 请求始终是真实 `GET /api/view/data`（或 WASM `data_model`）：空态不渲染空画布假装成功。
+ * - 不接收 `onMode`/`onView`，不依赖其它视图的模式状态；不内嵌左目录或右档案；
+ * - ELK 只在 Worker 运行（`useElkLayout` + `dataModelLayoutGraph`），公共舞台只用 `GraphStage`；
+ * - ownership 模式下 `dataFocusTable` 只驱动前端高亮/选中/档案，不把 core 请求收敛成单表所有权；
+ *   ERD 模式下才把 `dataFocusTable` 传给 core 的 `focus_table` 以展开对应局部邻域；
+ * - 复合容器 `sections` 坐标链路与 `elevateNodesOnSelect={false}` 保持既有约束；线身/箭头统一由
+ *   `ElkOrthogonalEdge` 绘制；视口只在布局身份变化时全图适配一次，焦点表定位由 `FocusTableViewport` 完成。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background,
-  Handle,
-  Position,
-  ReactFlow,
+  useReactFlow,
+  useStore,
   type Edge,
   type Node,
   type NodeProps,
@@ -41,31 +34,32 @@ import type {
   DataPartyNode,
   DataTableNode,
   PathEdge,
-  ViewKind,
 } from "../../api/types";
 import { Button } from "../../components/base/Button";
+import { BudgetConfirm } from "../../components/base/BudgetConfirm";
+import { dataModelFitIdentity } from "../../components/base/dataModelFit";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
-import { kindIcon, shortPath, type InspectorNode } from "../../shared/ui";
-import { CanvasLegend } from "../../components/base/CanvasLegend";
 import { DATA_MODEL_LEGEND_ITEMS } from "../../components/base/legendItems";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 import {
-  FlowCanvasControlIsland,
   MetricsPopover,
   ViewContextChip,
+  ViewContextPath,
   ViewShell,
 } from "../../components/shell/ViewShell";
 import { useData } from "../../hooks/useData";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { useInteractiveGraph } from "../../hooks/useInteractiveGraph";
 import {
-  DATA_MODEL_LAYOUT_OPTIONS,
   DATA_TABLE_SIZE,
   DATA_TABLE_SIZE_ERD,
   dataModelLayoutGraph,
+  dataModelLayoutOptions,
 } from "../../layout/dataModelGraph";
 import { useElkLayout } from "../../layout/useElkLayout";
 import type { ViewRecipe } from "../../state/recipe";
+import { budgetGate } from "../../shared/budgetShared";
 import {
-  DATA_DEFAULTS,
   DATA_TABLE_COLUMN_ID,
   dataActiveNodeCount,
   dataBudgetAssessment,
@@ -84,17 +78,19 @@ import {
   pathEdgeFromDataEdge,
   type DataEmptyState,
 } from "../../shared/dataModelShared";
-import { LayoutFitController, DATA_MODEL_FIT_OPTIONS, dataModelFitIdentity } from "../../components/base/dataModelFit";
-import { BudgetConfirm } from "../../components/base/BudgetConfirm";
-import { budgetGate } from "../../shared/budgetShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "../../hooks/canvasViewport";
+import { kindIcon, nodeKindLabel, shortPath, type InspectorNode } from "../../shared/ui";
+import {
+  dataSliceFilters,
+  resetDataModelFilters,
+  resolveFocusTable,
+  sliceDataModelView,
+} from "./dataModelSlice";
 
 type ContainerNode = Node<{ container: DataContainer } & Record<string, unknown>, "dataContainer">;
 type TableColumnNode = Node<
   { tableCount: number; foreignKeyCount: number } & Record<string, unknown>,
   "dataTableColumn"
 >;
-/** 合并后的读写参与方：同一函数既读又写时只有一张卡，但每个方向各自带自己的定位。 */
 interface PartySides {
   sides: DataPartyNode["side"][];
   sites: Array<{ side: DataPartyNode["side"]; file: string; line: number }>;
@@ -107,6 +103,7 @@ type TableNode = Node<
   {
     table: DataTableNode;
     erd: boolean;
+    focused: boolean;
     onExpandErd(table: DataTableNode, hops: number): void;
   } & Record<string, unknown>,
   "dataTable"
@@ -135,7 +132,7 @@ function TableColumnCard({ data }: NodeProps<TableColumnNode>) {
     <div className="business-container data-table-column-card">
       <strong>数据表列</strong>
       <span>{data.tableCount} 张表 · FK {data.foreignKeyCount}</span>
-      <small>右侧固定为 DbTable；卡片可展开 1–2 跳 ERD</small>
+      <small>数据表集中在此；卡片可展开 1–2 跳外键关系图</small>
     </div>
   );
 }
@@ -144,26 +141,24 @@ function PartyCard({ data, selected }: NodeProps<PartyNode>) {
   const party = data.party;
   const site = data.site;
   const sides = data.sides.length > 0 ? data.sides : [party.side];
-  // 读写都在同一处时只报一个位置；两侧位置不同则逐行给出，避免把读/写的行号混成一个。
   const where = data.sites.length > 1
     ? data.sites.map((item) => `${item.side === "reader" ? "读" : "写"} ${shortPath(item.file, 26)}:${item.line}`)
     : [`${shortPath(site.file, 26)}:${site.line}`];
   return (
     <div className={`data-party-card side-${party.side} ${selected ? "selected" : ""}`}>
-      <Handle type="target" position={Position.Left} />
+      <DirectedHandles />
       <div className="card-kicker">
         {sides.map((side) => (
           <span key={side} className={`data-party-role side-${side}`}>
             {side === "reader" ? "读 READ" : "写 WRITE"}
           </span>
         ))}
-        <span>{kindIcon(party.kind)} {party.kind}</span>
+        <span>{kindIcon(party.kind)} {nodeKindLabel(party.kind)}</span>
       </div>
       <div className="symbol-title"><strong title={party.label}>{party.label}</strong></div>
       <div className="card-path" title={data.sites.map((item) => `${item.side} ${item.file}:${item.line}`).join(" / ")}>
         {where.join(" · ")}
       </div>
-      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
@@ -172,11 +167,13 @@ function TableCard({ data, selected }: NodeProps<TableNode>) {
   const table = data.table;
   const risks = dataTableRisks(table);
   const implicit = table.is_implicit;
+  const highlighted = selected || data.focused;
   return (
     <div
-      className={`data-table-card status-${table.ownership_status} ${table.is_shared_write ? "is-shared-write" : ""} ${implicit ? "is-implicit" : ""} ${selected ? "selected" : ""}`}
+      className={`data-table-card status-${table.ownership_status} ${table.is_shared_write ? "is-shared-write" : ""} ${implicit ? "is-implicit" : ""} ${highlighted ? "selected" : ""} ${data.focused ? "is-focus-table" : ""}`}
+      style={data.focused ? { outline: "2px solid var(--accent)", outlineOffset: 2 } : undefined}
     >
-      <Handle type="target" position={Position.Left} />
+      <DirectedHandles />
       <div className="card-kicker">
         <span className="data-table-name" title={`${table.id} · DDL/ORM ${table.file}:${table.line}`}>
           {table.label}
@@ -206,7 +203,7 @@ function TableCard({ data, selected }: NodeProps<TableNode>) {
       <div className="data-table-meta tabular">
         <span>读 {table.read_count} / 写 {table.write_count}</span>
         <span>写入分组 {table.writer_groups.length}</span>
-        <span>FK ↑{table.foreign_key_in_count} ↓{table.foreign_key_out_count}</span>
+        <span>外键 ↑{table.foreign_key_out_count} ↓{table.foreign_key_in_count}</span>
       </div>
       <div className="data-table-foot">
         <span className="data-table-src" title={`${table.file}:${table.line}`}>
@@ -216,7 +213,7 @@ function TableCard({ data, selected }: NodeProps<TableNode>) {
           <button
             type="button"
             className="data-expand nodrag"
-            title={`以 ${table.id} 为焦点展开 1 跳外键`}
+            title={`以 ${table.label} 为焦点展开 1 跳外键`}
             onClick={(event) => {
               event.stopPropagation();
               data.onExpandErd(table, 1);
@@ -225,7 +222,7 @@ function TableCard({ data, selected }: NodeProps<TableNode>) {
           <button
             type="button"
             className="data-expand nodrag"
-            title={`以 ${table.id} 为焦点展开 2 跳外键`}
+            title={`以 ${table.label} 为焦点展开 2 跳外键`}
             onClick={(event) => {
               event.stopPropagation();
               data.onExpandErd(table, 2);
@@ -233,7 +230,6 @@ function TableCard({ data, selected }: NodeProps<TableNode>) {
           >展开2跳ERD</button>
         </span>
       </div>
-      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
@@ -246,22 +242,22 @@ const nodeTypes = {
 };
 const edgeTypes = { elk: ElkOrthogonalEdge };
 
-/** 诚实空态 / 筛选空态 / 焦点缺失：都不渲染空的 ReactFlow。 */
+/** 诚实空态：不渲染空画布假装成功；只提供重置筛选，不耦合跨视图调度回调。 */
 export function DataEmptyPanel({
   state,
   recipe,
   onRecipe,
-  onView,
 }: {
   state: DataEmptyState;
   recipe: ViewRecipe;
   onRecipe(recipe: ViewRecipe): void;
-  onView(view: ViewKind): void;
 }) {
   return (
     <div className="data-empty">
       <div className="data-empty-head">
-        <span className="eyebrow">{state.kind === "no_source" ? "暂无数据源" : "筛选后为空"}</span>
+        <span className="eyebrow">
+          {state.kind === "no_source" ? "暂无数据表资产" : state.kind === "focus_missing" ? "焦点表缺失" : "筛选后为空"}
+        </span>
         <h3>{state.title}</h3>
         <p>{state.detail}</p>
       </div>
@@ -279,33 +275,59 @@ export function DataEmptyPanel({
           </ul>
         </section>
       )}
-      <div className="data-empty-actions">
-        {state.kind !== "no_source" && (
-          <button
-            type="button"
-            className="summary-pill"
-            onClick={() => onRecipe({ ...recipe, ...DATA_DEFAULTS })}
-          >重置筛选</button>
-        )}
-        <Button variant="primary" onClick={() => onView("contracts")}>查看接口契约</Button>
-        <button type="button" className="type-lens-toggle" onClick={() => onView("domain_governance")}>查看业务域边界</button>
-      </div>
+      {state.kind !== "no_source" && (
+        <div className="data-empty-actions">
+          <Button variant="primary" onClick={() => onRecipe(resetDataModelFilters(recipe))}>重置筛选</Button>
+        </div>
+      )}
     </div>
   );
 }
 
-interface Props {
+/**
+ * 焦点表视口定位：布局就绪且焦点表变化时，把视口平滑聚焦到该表。
+ * 只在 `tableId` / 焦点坐标变化时触发一次；用户之后手动缩放、平移或点 Fit 不会被反复抢视口。
+ */
+function FocusTableViewport({
+  tableId,
+  posX,
+  posY,
+}: {
+  tableId: string | null;
+  posX?: number;
+  posY?: number;
+}) {
+  const { fitView } = useReactFlow();
+  const ready = useStore((state) => (
+    tableId !== null && state.width > 0 && state.height > 0 && state.nodeLookup.has(tableId)
+  ));
+  const lastKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!tableId || !ready || posX === undefined || posY === undefined) return;
+    const key = `${tableId}@${Math.round(posX)},${Math.round(posY)}`;
+    if (lastKeyRef.current === key) return;
+    lastKeyRef.current = key;
+    // 让 LayoutFitController 的全图初次适配先结算，再聚焦焦点表。
+    const timer = window.setTimeout(() => {
+      void fitView({ nodes: [{ id: tableId }], padding: 0.35, maxZoom: 1.05, duration: 180 });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [fitView, posX, posY, ready, tableId]);
+
+  return null;
+}
+
+export interface DataModelViewProps {
   client: DataClient;
   recipe: ViewRecipe;
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
-  /** 选中表的一键 Blast Radius：设置真实 impact target。 */
-  onImpact(targetId: string): void;
-  /** 一键切到已交付的契约/领域视图（诚实空态里提供）。 */
-  onView(view: ViewKind): void;
-  /** 上报「这个仓库没有数据库资产」，供左栏收起无效筛选。 */
-  onBusinessEmpty(empty: boolean): void;
+  onImpact?(targetId: string): void;
+  onBusinessEmpty?(empty: boolean): void;
+  /** 将当前同代 core 投影上报给装配层供左栏与「表档案」共享（三栏各自经同一 `sliceDataModelView` 切片）。 */
+  onDataData?(view: DataModelProjection | null): void;
 }
 
 export function DataModelView({
@@ -315,76 +337,113 @@ export function DataModelView({
   onNode,
   onEdge,
   onImpact,
-  onView,
   onBusinessEmpty,
-}: Props) {
-  const spacePan = useSpacePan();
-  const params = useMemo(() => dataModelParams(recipe), [recipe]);
-  // 稳定序列化做请求身份：与数据模型无关的 recipe 字段变化不重发请求。
+  onDataData,
+}: DataModelViewProps) {
+  const implicitOnly = recipe.dataImplicitOnly === true;
+  const params = useMemo(() => {
+    const base = dataModelParams(recipe);
+    return {
+      ...base,
+      // ownership 的焦点表只做前端高亮/档案聚焦；ERD 才把焦点表交给 core 展开局部邻域。
+      focus_table: recipe.dataMode === "erd" ? recipe.dataFocusTable : null,
+      // 隐式表筛选是纯前端切片；两枚风险芯片互斥，防御外部状态同时置 true。
+      shared_writes_only: implicitOnly ? false : base.shared_writes_only,
+    };
+  }, [recipe, implicitOnly]);
   const paramsKey = useMemo(() => JSON.stringify(params), [params]);
   const query = useData(() => client.dataModel(params), [client, paramsKey]);
-  const data = query.data;
-  const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
-  // 手动适配序号：只有「重置布局」会把它 +1，其余交互一律不碰视口。
-  const [fitRequest, setFitRequest] = useState(0);
+  const raw = query.data;
 
-  // 查询口径变化时清空本地选择，避免用上一轮的表重建上下文动作。
-  useEffect(() => {
-    setSelectedTableId(null);
-  }, [paramsKey]);
-
-  // 数据重新投影后，旧选择已不在结果里时立即清理。
-  useEffect(() => {
-    if (selectedTableId === null) return;
-    if (data && !data.tables.some((table) => table.id === selectedTableId)) {
-      setSelectedTableId(null);
-    }
-  }, [data, selectedTableId]);
-
-  const empty = useMemo(
-    () => (data ? dataEmptyState(data, recipe) : null),
-    [data, recipe],
+  const sliceFilters = useMemo(() => dataSliceFilters(recipe), [
+    recipe.dataSearch,
+    recipe.dataImplicitOnly,
+    recipe.dataSharedWritesOnly,
+  ]);
+  const projected = useMemo(
+    () => (raw ? sliceDataModelView(raw, sliceFilters) : null),
+    [raw, sliceFilters],
   );
-  // 「仓库里没有数据库资产」与「筛选后为空」是两回事：只有前者收起工具栏与左栏筛选，
-  // 后者必须保留重置入口，否则用户被困在空结果里。
-  const noSource = empty?.kind === "no_source";
+
+  // 向装配层同步同代 core 投影（loading/error 时为 null；搜索/隐式切片由各栏用同一纯函数派生，
+  // 既不重发 core 请求，也不把「搜索 0 命中」误报成仓库没有数据表导致顶栏菜单灰掉），卸载时清空。
   useEffect(() => {
-    onBusinessEmpty(noSource);
+    onDataData?.(raw);
+  }, [raw, onDataData]);
+  useEffect(() => () => onDataData?.(null), [onDataData]);
+
+  const coreEmpty = useMemo(
+    () => (raw ? dataEmptyState(raw, recipe) : null),
+    [raw, recipe],
+  );
+  const empty = useMemo<DataEmptyState | null>(() => {
+    if (!projected) return null;
+    if (coreEmpty) return coreEmpty;
+    if (projected.tables.length > 0) return null;
+    const applied: string[] = [];
+    if ((recipe.dataSearch ?? "").trim()) applied.push(`搜索「${(recipe.dataSearch ?? "").trim()}」`);
+    if (implicitOnly) applied.push("仅隐式表");
+    if (recipe.dataSharedWritesOnly && !implicitOnly) applied.push("仅多域共写");
+    return {
+      kind: "filtered",
+      title: "当前筛选条件下没有匹配的数据表",
+      detail: applied.length > 0
+        ? `已生效筛选：${applied.join("、")}。清空搜索或取消风险芯片即可恢复真实投影。`
+        : "当前切片没有保留任何数据表；重置筛选后重新请求真实投影。",
+      hints: [],
+      sources: [],
+    };
+  }, [projected, coreEmpty, recipe.dataSearch, recipe.dataSharedWritesOnly, implicitOnly]);
+  const hasEmpty = empty !== null;
+  const noSource = coreEmpty?.kind === "no_source";
+
+  useEffect(() => {
+    onBusinessEmpty?.(noSource);
   }, [noSource, onBusinessEmpty]);
-  const assessment = useMemo(() => (data ? dataBudgetAssessment(data) : null), [data]);
-  // 确认状态绑定到具体响应：换筛选、换 client 或重新拉数后，新 data 引用当帧就回到未确认。
-  // 不用 effect 重置——它会漏掉同参数的新数据，还会在切换当帧按旧确认放行布局。
+
+  const [fitRequest, setFitRequest] = useState(0);
+  const { direction, toggleDirection } = useGraphDirection("RIGHT");
+  const assessment = useMemo(() => (projected ? dataBudgetAssessment(projected) : null), [projected]);
   const [forcedData, setForcedData] = useState<DataModelProjection | null>(null);
-  const gate = budgetGate(assessment, forcedData !== null && forcedData === data);
+  const gate = budgetGate(assessment, forcedData !== null && forcedData === projected);
   const budgetHolds = gate !== "render";
+
   const graph = useMemo(
-    () => (data && !budgetHolds && data.tables.length > 0 ? dataModelLayoutGraph(data) : null),
-    [data, budgetHolds],
+    () => (projected && !budgetHolds && !hasEmpty && projected.tables.length > 0
+      ? dataModelLayoutGraph(projected)
+      : null),
+    [hasEmpty, budgetHolds, projected],
   );
-  const layout = useElkLayout(graph, DATA_MODEL_LAYOUT_OPTIONS);
-  const links = useMemo(() => (data ? dataEdgeLinks(data) : []), [data]);
+  const layoutOptions = useMemo(() => dataModelLayoutOptions(direction), [direction]);
+  const layout = useElkLayout(graph, layoutOptions);
+  const links = useMemo(() => (projected ? dataEdgeLinks(projected) : []), [projected]);
+  const focusTable = useMemo(
+    () => resolveFocusTable(projected, recipe.dataFocusTable),
+    [projected, recipe.dataFocusTable],
+  );
+  const focusTableId = focusTable?.id ?? null;
 
   const expandErd = useCallback((table: DataTableNode, hops: number) => {
-    // 已经是「该表 + 该跳数」的 ERD：不重复写历史。
-    if (recipe.dataMode === "erd" && recipe.dataFocusTable === table.id && recipe.dataErdHops === hops) {
+    const nextHops = hops === 2 ? 2 : 1;
+    if (recipe.dataMode === "erd" && recipe.dataFocusTable === table.id && recipe.dataErdHops === nextHops) {
       return;
     }
     onRecipe({
       ...recipe,
       dataMode: "erd",
       dataFocusTable: table.id,
-      dataErdHops: hops,
+      dataErdHops: nextHops,
     });
   }, [onRecipe, recipe]);
 
   const baseNodes = useMemo<GraphNode[]>(() => {
-    if (!data || budgetHolds) return [];
-    const erd = data.mode === "erd";
+    if (!projected || budgetHolds) return [];
+    const erd = projected.mode === "erd";
     const result: GraphNode[] = [];
     const tableSize = erd ? DATA_TABLE_SIZE_ERD : DATA_TABLE_SIZE;
     const columnPosition = layout.positions[DATA_TABLE_COLUMN_ID];
     if (!erd) {
-      for (const container of data.containers) {
+      for (const container of projected.containers) {
         const key = dataContainerKey(container.id);
         const position = layout.positions[key];
         if (!position) continue;
@@ -407,16 +466,16 @@ export function DataModelView({
           height: columnPosition.height,
           zIndex: 0,
           data: {
-            tableCount: data.tables.length,
-            foreignKeyCount: data.summary.foreign_key_count,
+            tableCount: projected.tables.length,
+            foreignKeyCount: projected.summary.foreign_key_count,
           },
         });
       }
     }
-    for (const table of data.tables) {
+    for (const table of projected.tables) {
       const position = layout.positions[table.id];
-      // 布局竞态护栏：数据表列容器尚未就位时绝不创建表节点。
       if (!position || (!erd && !columnPosition)) continue;
+      const focused = focusTableId === table.id;
       result.push({
         id: table.id,
         type: "dataTable",
@@ -424,18 +483,16 @@ export function DataModelView({
         width: position.width || tableSize.width,
         height: position.height || tableSize.height,
         ...(erd ? {} : { parentId: DATA_TABLE_COLUMN_ID, extent: "parent" as const }),
-        zIndex: 1,
-        data: { table, erd, onExpandErd: expandErd },
+        zIndex: focused ? 3 : 1,
+        selected: focused,
+        data: { table, erd, focused, onExpandErd: expandErd },
       });
     }
     if (!erd) {
-      // 同一函数既读又写同一张表时，core 给出 reader/writer 两条记录；视图合并成一张卡，
-      // 读边与写边仍各自指向它（边自己保留 relation 与颜色）。
-      for (const merged of mergeDataParties(data.parties)) {
+      for (const merged of mergeDataParties(projected.parties)) {
         const primary = merged.primary;
         const position = layout.positions[merged.key];
         const parentKey = dataContainerKey(primary.container_id);
-        // 布局竞态护栏：父容器尚未就位时绝不创建子节点。
         if (!position || !layout.positions[parentKey]) continue;
         result.push({
           id: merged.key,
@@ -448,19 +505,18 @@ export function DataModelView({
           zIndex: 2,
           data: {
             party: primary,
-            site: dataPartySite(data, primary),
+            site: dataPartySite(projected, primary),
             sides: merged.sides,
-            sites: merged.parties.map((item) => ({ side: item.side, ...dataPartySite(data, item) })),
+            sites: merged.parties.map((item) => ({ side: item.side, ...dataPartySite(projected, item) })),
           },
         });
       }
     }
     return result;
-  }, [budgetHolds, data, expandErd, layout.positions]);
+  }, [budgetHolds, expandErd, focusTableId, layout.positions, projected]);
 
   const baseEdges = useMemo<DataFlowEdge[]>(() => {
-    if (!data || budgetHolds) return [];
-    // 只画两端都已落位的边：父容器/表还没就位时不能引用不存在的节点。
+    if (!projected || budgetHolds) return [];
     const placed = new Set(baseNodes.map((node) => node.id));
     return links
       .filter((link) => placed.has(link.source) && placed.has(link.target))
@@ -488,72 +544,99 @@ export function DataModelView({
           },
         };
       });
-  }, [baseNodes, budgetHolds, data, layout.edges, links]);
+  }, [baseNodes, budgetHolds, layout.edges, links, projected]);
 
   const interaction = useInteractiveGraph(baseNodes, baseEdges);
-  const selectedTable = data
-    ? data.tables.find((table) => table.id === selectedTableId) ?? null
-    : null;
-  // 视口适配的布局身份：模式 + 焦点/跳数 + ELK 坐标签名（不看 hover/选中/overlay/拖拽）。
+  const { selectNode, clearSelection } = interaction;
+  const lastSyncedFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = lastSyncedFocusRef.current;
+    if (focusTableId === previous) return;
+    lastSyncedFocusRef.current = focusTableId;
+    if (focusTableId && baseNodes.some((node) => node.id === focusTableId)) {
+      selectNode(focusTableId);
+    } else if (previous !== null) {
+      clearSelection();
+    }
+  }, [baseNodes, clearSelection, focusTableId, selectNode]);
+
   const fitIdentity = useMemo(
-    () => (data
+    () => (projected
       ? dataModelFitIdentity({
-          mode: data.mode,
-          focusTable: data.focus_table ?? null,
-          hops: data.erd_hops,
+          mode: projected.mode,
+          focusTable: projected.focus_table ?? recipe.dataFocusTable ?? null,
+          hops: projected.erd_hops,
           nodes: baseNodes,
+          direction,
         })
       : null),
-    [baseNodes, data],
+    [baseNodes, direction, projected, recipe.dataFocusTable],
   );
-  // 「重置布局」= 回到布局坐标 + 回到全图：reset 的既有语义保持不变，只把视口显式带上。
   const resetLayout = interaction.resetLayout;
   const resetLayoutAndFit = useCallback(() => {
     resetLayout();
     setFitRequest((previous) => previous + 1);
   }, [resetLayout]);
 
-  const erd = data?.mode === "erd";
-  const contextPath = data?.focus_table && !noSource ? (
-    <ViewContextChip
-      label="焦点表"
-      value={data.focus_table}
-      clearLabel="清除焦点表"
-      onClear={() => onRecipe({ ...recipe, dataFocusTable: null })}
-    />
+  const focusPosition = focusTableId ? layout.positions[focusTableId] : undefined;
+  const erd = projected?.mode === "erd";
+  const partyCardCount = projected ? mergeDataParties(projected.parties).length : 0;
+  const contextPath = projected ? (
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+      <ViewContextPath
+        items={[
+          { label: erd ? "外键关系图" : "读写所有权", title: "当前数据模型投影方式", current: !focusTable },
+          ...(focusTable ? [{ label: focusTable.label, title: focusTable.id, current: true }] : []),
+        ]}
+      />
+      {focusTable && (
+        <ViewContextChip
+          label={erd ? "焦点表" : "已选表"}
+          value={focusTable.label}
+          clearLabel="清除焦点表"
+          onClear={() => onRecipe({ ...recipe, dataFocusTable: null })}
+        />
+      )}
+    </div>
   ) : undefined;
-  const summaryPill = data && !noSource ? (
+
+  const summaryPill = projected && !noSource ? (
     <MetricsPopover
       title="数据模型摘要"
-      summary={`${data.tables.length}/${data.total_count} 表 · ${data.edges.length} 关系`}
+      summary={erd
+        ? `${projected.tables.length} 表 · ${projected.summary.foreign_key_count} 外键 · ${projected.summary.shared_write_count} 共写`
+        : `${projected.tables.length} 表 · ${partyCardCount} 读写方 · ${projected.summary.shared_write_count} 共写`}
       metrics={[
-        { label: "表总数（过滤后、截断前）", value: data.summary.total_tables, hint: data.mode === "erd" ? "局部 ERD 切片口径" : "读写所有权口径" },
-        { label: "⚠ 多域共写", value: data.summary.shared_write_count, hint: "被 ≥2 个顶层分组写入的表", tone: data.summary.shared_write_count > 0 ? "warn" : "default" },
-        { label: "隐式表", value: data.summary.implicit_count, hint: "代码有读写但无 DDL/ORM 定义" },
-        { label: "单域表", value: data.summary.single_owner_count, hint: "只有一个写入分组" },
-        { label: "只读表", value: data.summary.read_only_count, hint: "只有读取方" },
-        { label: "外键关系", value: data.summary.foreign_key_count, hint: "foreign_key 子表 → 父表" },
-        { label: "当前渲染表 / 关系", value: `${data.tables.length} / ${data.edges.length}`, hint: data.truncated ? `表上限 ${recipe.dataLimit}` : "未截断", tone: data.truncated ? "warn" : "default" },
-        { label: "图活跃节点", value: dataActiveNodeCount(data), hint: "容器 + 读写方 + 表 + 列容器" },
-        { label: "当前焦点表", value: data.focus_table ?? "自动", hint: erd ? `${data.erd_hops} 跳局部 ERD` : "所有权模式可点表展开 ERD" },
+        { label: "当前切片表数", value: projected.tables.length, hint: "与左栏表目录、主画布表格严格同一口径" },
+        { label: "多域共写风险", value: projected.summary.shared_write_count, hint: "被 ≥2 个顶层业务分组写入的表", tone: projected.summary.shared_write_count > 0 ? "warn" : "default" },
+        { label: "隐式表", value: projected.summary.implicit_count, hint: "代码有读写但无 DDL/ORM 定义" },
+        { label: "单域持有表", value: projected.summary.single_owner_count },
+        { label: "只读表", value: projected.summary.read_only_count },
+        { label: "外键关系", value: projected.summary.foreign_key_count, hint: "外键（子表 → 父表），仅统计两端都在切片内的真实外键" },
+        { label: "读写方（合并同函数）", value: partyCardCount, hint: erd ? "ERD 模式不输出读写方卡片" : "同一函数既读又写只算一张卡" },
+        { label: "上游 core 总量（限量前）", value: raw?.summary.total_tables ?? 0, hint: projected.truncated ? `上游表预算上限 ${recipe.dataLimit} 已截断` : "上游未截断", tone: projected.truncated ? "warn" : "default" },
+        { label: "当前焦点表", value: focusTable?.label ?? projected.focus_table ?? "未指定", hint: erd ? `${projected.erd_hops} 跳局部外键邻域` : "点击左栏目录或表卡聚焦" },
+        { label: "图活跃节点", value: dataActiveNodeCount(projected) },
       ]}
     >
-      {data.truncated && (
+      {projected.truncated && (
         <div className="metrics-note">
-          显示 {data.tables.length}/{data.total_count} 表：表按风险/中心度稳定排序后截断。
+          上游投影按表预算截断（当前已展示 {projected.tables.length} 张切片表）；可通过搜索或风险筛选缩小范围。
         </div>
       )}
     </MetricsPopover>
   ) : undefined;
-  const primaryAction = selectedTable ? (
+
+  const primaryAction = focusTable ? (
     <button
       type="button"
       className="view-action"
-      title={`以 ${selectedTable.id} 为震源运行真实影响面查询`}
-      onClick={() => onImpact(selectedTable.id)}
+      title={`以 ${focusTable.label} 为震源运行影响面查询`}
+      onClick={() => onImpact?.(focusTable.id)}
     >影响面</button>
   ) : undefined;
-  const hints = data && !empty ? data.hints : [];
+
+  const hints = projected && !empty ? projected.hints : [];
   const banner = hints.length > 0 ? (
     <div className="view-banner warning" role="status">
       {hints.map((hint, index) => <span key={`${index}-${hint}`}>！{hint}</span>)}
@@ -562,15 +645,15 @@ export function DataModelView({
 
   if (query.error) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型与表读写所有权">
+      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
         <div className="view-message error">数据模型查询失败：{query.error}</div>
       </ViewShell>
     );
   }
-  if (!data || query.loading) {
+  if (!projected || query.loading) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型与表读写所有权">
-        <div className="view-message"><span className="spinner" />正在投影数据表读写所有权…</div>
+      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
+        <div className="view-message"><span className="spinner" />正在投影数据模型…</div>
       </ViewShell>
     );
   }
@@ -578,7 +661,7 @@ export function DataModelView({
   return (
     <ViewShell
       className="data-model-view"
-      ariaLabel="数据模型与表读写所有权"
+      ariaLabel="数据模型"
       {...(contextPath ? { contextPath } : {})}
       {...(summaryPill ? { summaryPill } : {})}
       {...(primaryAction ? { primaryAction } : {})}
@@ -588,76 +671,64 @@ export function DataModelView({
         {gate === "block" ? (
           <div className="view-message error">{assessment?.message}</div>
         ) : gate === "confirm" ? (
-          <BudgetConfirm message={assessment?.message ?? ""} onForce={() => setForcedData(data)} />
+          <BudgetConfirm message={assessment?.message ?? ""} onForce={() => setForcedData(projected)} />
         ) : empty ? (
-          <DataEmptyPanel state={empty} recipe={recipe} onRecipe={onRecipe} onView={onView} />
+          <DataEmptyPanel state={empty} recipe={recipe} onRecipe={onRecipe} />
         ) : layout.loading ? (
-          <div className="view-message"><span className="spinner" />正在布局{erd ? "局部聚合 ERD" : "所有权图"}…</div>
+          <div className="view-message"><span className="spinner" />正在布局{erd ? "局部外键关系图" : "读写所有权图"}…</div>
         ) : layout.error ? (
           <div className="view-message error">ELK 布局失败：{layout.error}</div>
         ) : (
-          <ReactFlow
-            className={spacePan ? SPACE_PAN_CLASS : undefined}
+          <GraphStage<GraphNode, DataFlowEdge>
             nodes={interaction.nodes}
             edges={interaction.edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
-            onNodesChange={interaction.onNodesChange}
-            elevateNodesOnSelect={false}
-            // 不用 `fitView` prop：它在节点量完尺寸前结算，会按半布局边界把 zoom 夹到 1。
-            // 初始适配交给下面的 DataModelFitController（测量完成后按布局身份适配一次）。
-            fitViewOptions={DATA_MODEL_FIT_OPTIONS}
-            minZoom={0.04}
-            maxZoom={1.8}
-            nodesDraggable={!spacePan}
-            nodesConnectable={false}
+            interaction={interaction}
             onPaneClick={() => {
-              interaction.clearSelection();
-              setSelectedTableId(null);
+              if (recipe.dataMode !== "erd" && recipe.dataFocusTable) {
+                onRecipe({ ...recipe, dataFocusTable: null });
+              }
             }}
-            onNodeClick={(_, node) => {
-              interaction.selectNode(node.id);
+            onReset={resetLayoutAndFit}
+            onNodeClick={(node) => {
               const payload = node.data as {
                 table?: DataTableNode;
                 party?: DataPartyNode;
               };
               if (payload.table) {
-                setSelectedTableId(payload.table.id);
+                onRecipe({
+                  ...recipe,
+                  dataFocusTable: payload.table.id,
+                  ...(recipe.dataMode === "erd" ? { dataErdHops: recipe.dataErdHops === 2 ? 2 : 1 } : {}),
+                });
                 onNode(inspectorFromTable(payload.table));
                 return;
               }
               if (payload.party) {
-                setSelectedTableId(null);
-                onNode(inspectorFromDataParty(data, payload.party));
+                onNode(inspectorFromDataParty(projected, payload.party));
               }
             }}
-            onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-            onNodeMouseLeave={() => interaction.hoverNode(null)}
-            onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-            onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-            onEdgeClick={(_, edge) => {
-              interaction.selectEdge(edge.id);
-              setSelectedTableId(null);
+            onEdgeClick={(edge) => {
               const model = edge.data as (DataModelEdge & RoutedEdgeData) | undefined;
-              // 外键边定位 edge.file:line；读写边定位读/写发生处。
               if (model) onEdge(dataEdgeTitle(model), [pathEdgeFromDataEdge(model)]);
             }}
+            legendTitle="数据模型图例"
+            legendItems={DATA_MODEL_LEGEND_ITEMS}
+            layoutDirection={{ direction, onToggle: toggleDirection }}
+            fitIdentity={fitIdentity}
+            fitRequest={fitRequest}
+            fitPadding={0.08}
+            miniMap={baseNodes.length > 6}
+            miniMapLabel="数据模型缩略图"
+            minZoom={0.04}
+            maxZoom={1.8}
           >
-            <Background gap={24} size={1} color="var(--grid-dot)" />
-            <LayoutFitController
-              identity={fitIdentity}
-              nodeCount={baseNodes.length}
-              request={fitRequest}
+            <FocusTableViewport
+              tableId={focusTableId}
+              {...(focusPosition ? { posX: focusPosition.x, posY: focusPosition.y } : {})}
             />
-            <FlowCanvasControlIsland
-              onReset={resetLayoutAndFit}
-              canReset={interaction.canReset}
-              fitPadding={0.08}
-            />
-          </ReactFlow>
-        )}
-        {!empty && data.tables.length > 0 && (
-          <CanvasLegend title="数据模型图例" items={DATA_MODEL_LEGEND_ITEMS} />
+          </GraphStage>
         )}
       </div>
     </ViewShell>

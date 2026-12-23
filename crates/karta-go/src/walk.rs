@@ -33,7 +33,8 @@ use karta_index::{
 };
 use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{
-    Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
+    Tree, TsNode, compact_text, compact_type_text, doc_summary, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins::is_builtin_type;
@@ -199,13 +200,16 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let id = make_symbol_id(self.file, &id_scope, &name);
         let line = line_of(node);
         let signature = signature_of(node, None, self.source, SIGNATURE_CHARS);
-        self.builder.push_symbol(
+        let (doc, deprecated) = go_function_metadata(node, self.source);
+        self.builder.push_symbol_with_meta(
             id.clone(),
             &name,
             NodeKind::Function,
             line,
             end_line_of(node),
             signature,
+            doc,
+            deprecated,
         );
         self.builder
             .push_edge(parent.clone(), id.clone(), Relation::Contains, line);
@@ -248,7 +252,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, SIGNATURE_CHARS);
+        // 仅 Struct 写字段摘要;interface(Trait)与其余(TypeAlias)保持原签名口径。
+        let signature = match kind {
+            NodeKind::Struct => go_struct_summary(declared, self.source),
+            _ => signature_of(node, None, self.source, SIGNATURE_CHARS),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -543,6 +551,108 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let name = normalize_type(&text_of(ty, self.source));
         (!name.is_empty()).then_some(name)
     }
+}
+
+/// Go `struct_type` → `字段: 类型` 摘要;嵌入字段写其类型文本;无字段 → `None`。
+fn go_struct_summary(struct_type: Option<TsNode<'_>>, source: &str) -> Option<String> {
+    let struct_type = struct_type?;
+    let list = named_children(struct_type)
+        .into_iter()
+        .find(|child| child.kind() == "field_declaration_list")?;
+    let mut items = Vec::new();
+    for field in named_children(list) {
+        if field.kind() != "field_declaration" {
+            continue;
+        }
+        let Some(type_node) = field.child_by_field_name("type") else {
+            continue;
+        };
+        // 嵌入指针字段 `*pkg.Embedded` 的 `*` 是类型节点之外的匿名兄弟。
+        let mut stars = 0;
+        let mut cursor = field.walk();
+        for child in field.children(&mut cursor) {
+            if !child.is_named() && child.kind() == "*" {
+                stars += 1;
+            }
+        }
+        let raw_type = format!("{}{}", "*".repeat(stars), text_of(type_node, source));
+        let Some(ty) = compact_type_text(&raw_type) else {
+            continue;
+        };
+        let names: Vec<String> = named_children(field)
+            .into_iter()
+            .filter(|child| child.kind() == "field_identifier")
+            .filter_map(|child| compact_text(&text_of(child, source)))
+            .collect();
+        if names.is_empty() {
+            items.push(ty);
+        } else {
+            for name in names {
+                items.push(format!("{name}: {ty}"));
+            }
+        }
+    }
+    join_summary(&items)
+}
+
+/// 读取 Go 声明紧邻上方的注释首句与标准 `Deprecated:` 标记。
+fn go_function_metadata(node: TsNode<'_>, source: &str) -> (Option<String>, bool) {
+    let start_line = line_of(node);
+    let Some(block) = go_comment_block_above(source, start_line) else {
+        return (None, false);
+    };
+    let deprecated = block
+        .lines()
+        .any(|line| line.trim_start().starts_with("Deprecated:"));
+    (doc_summary(&block), deprecated)
+}
+
+/// 取 `start_line` 正上方紧邻的 Go 注释块(`//` 连续行或 `/* … */`),普通代码/空行返回 `None`。
+fn go_comment_block_above(source: &str, start_line: u32) -> Option<String> {
+    if start_line <= 1 {
+        return None;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let mut index = usize::try_from(start_line - 2).ok()?;
+    let trimmed = lines.get(index)?.trim();
+    if trimmed.starts_with("//") {
+        let mut collected: Vec<String> = Vec::new();
+        while let Some(rest) = lines
+            .get(index)
+            .and_then(|line| line.trim_start().strip_prefix("//"))
+        {
+            collected.push(rest.trim().to_string());
+            if index == 0 {
+                break;
+            }
+            index -= 1;
+        }
+        collected.reverse();
+        return Some(collected.join("\n"));
+    }
+    if trimmed.ends_with("*/") {
+        let end = index;
+        loop {
+            let line = lines.get(index)?.trim();
+            if line.contains("/*") {
+                let block = lines.get(index..=end)?.join("\n");
+                let inner = block.split_once("/*")?.1.rsplit_once("*/")?.0;
+                let cleaned: Vec<String> = inner
+                    .lines()
+                    .map(|line| {
+                        let line = line.trim();
+                        line.strip_prefix('*').map_or(line, str::trim).to_string()
+                    })
+                    .collect();
+                return Some(cleaned.join("\n"));
+            }
+            if index == 0 {
+                return None;
+            }
+            index -= 1;
+        }
+    }
+    None
 }
 
 /// `obj.method()` 里 receiver 能确定到什么程度。

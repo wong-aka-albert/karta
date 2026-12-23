@@ -27,7 +27,8 @@ use std::collections::HashMap;
 use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
 use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
 use karta_treesitter::{
-    Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
+    Tree, TsNode, compact_text, compact_type_text, doc_summary, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins::is_builtin;
@@ -203,7 +204,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
+        // 仅 Struct(class/record)与 Enum 写字段/变体摘要;interface(Trait)保持旧签名口径。
+        let signature = match kind {
+            NodeKind::Struct | NodeKind::Enum => java_type_summary(node, self.source),
+            _ => signature_of(node, None, self.source, Some(SIGNATURE_CHARS)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -238,8 +243,17 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
         let signature = signature_of(node, None, self.source, Some(SIGNATURE_CHARS));
-        self.builder
-            .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
+        let (doc, deprecated) = java_function_metadata(node, self.source);
+        self.builder.push_symbol_with_meta(
+            id.clone(),
+            &name,
+            kind,
+            line,
+            end_line_of(node),
+            signature,
+            doc,
+            deprecated,
+        );
         self.builder
             .push_edge(parent.clone(), id.clone(), Relation::Contains, line);
         self.builder.prescan_type(&name, &id);
@@ -697,6 +711,237 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 None => (String::new(), text.to_string()),
             },
         )
+    }
+}
+
+/// Java 类型摘要:class 取非 static 实例字段,record 取 components,enum 取常量名。
+fn java_type_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    match node.kind() {
+        "class_declaration" => java_class_summary(node, source),
+        "record_declaration" => java_record_summary(node, source),
+        "enum_declaration" => java_enum_summary(node, source),
+        _ => None,
+    }
+}
+
+fn java_enum_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let names: Vec<String> = named_children(body)
+        .into_iter()
+        .filter(|child| child.kind() == "enum_constant")
+        .filter_map(|child| child.child_by_field_name("name"))
+        .filter_map(|name| compact_text(&text_of(name, source)))
+        .collect();
+    join_summary(&names)
+}
+
+fn java_record_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let parameters = node.child_by_field_name("parameters")?;
+    let mut items = Vec::new();
+    for parameter in named_children(parameters) {
+        match parameter.kind() {
+            "formal_parameter" => {
+                let Some(name) = parameter
+                    .child_by_field_name("name")
+                    .and_then(|name| compact_text(&text_of(name, source)))
+                else {
+                    continue;
+                };
+                let Some(type_node) = parameter.child_by_field_name("type") else {
+                    continue;
+                };
+                let mut raw = compact_text(&text_of(type_node, source)).unwrap_or_default();
+                if let Some(dims) = parameter
+                    .child_by_field_name("dimensions")
+                    .and_then(|dims| compact_text(&text_of(dims, source)))
+                {
+                    raw.push_str(&dims);
+                }
+                if let Some(ty) = compact_type_text(&raw) {
+                    items.push(format!("{name}: {ty}"));
+                }
+            }
+            "spread_parameter" => {
+                // 记录组件可变参数 `String... args`:类型文本取类型起点到声明符名字前的原文。
+                let children = named_children(parameter);
+                let Some(declarator) = children
+                    .iter()
+                    .copied()
+                    .find(|child| child.kind() == "variable_declarator")
+                else {
+                    continue;
+                };
+                let Some(name) = declarator
+                    .child_by_field_name("name")
+                    .and_then(|name| compact_text(&text_of(name, source)))
+                else {
+                    continue;
+                };
+                let Some(type_node) = children.iter().copied().find(|child| {
+                    !matches!(
+                        child.kind(),
+                        "variable_declarator" | "modifiers" | "annotation" | "marker_annotation"
+                    )
+                }) else {
+                    continue;
+                };
+                let end = declarator.start_byte().max(type_node.end_byte());
+                let Some(raw) = source.get(type_node.start_byte()..end.min(source.len())) else {
+                    continue;
+                };
+                if let Some(ty) = compact_type_text(raw) {
+                    items.push(format!("{name}: {ty}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    join_summary(&items)
+}
+
+fn java_class_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let mut items = Vec::new();
+    for member in named_children(body) {
+        if member.kind() != "field_declaration" || java_has_static_modifier(member, source) {
+            continue;
+        }
+        let Some(type_node) = member.child_by_field_name("type") else {
+            continue;
+        };
+        let Some(base) = compact_text(&text_of(type_node, source)) else {
+            continue;
+        };
+        let mut cursor = member.walk();
+        let declarators: Vec<TsNode<'_>> = member
+            .children_by_field_name("declarator", &mut cursor)
+            .collect();
+        for declarator in declarators {
+            let Some(name) = declarator
+                .child_by_field_name("name")
+                .and_then(|name| compact_text(&text_of(name, source)))
+            else {
+                continue;
+            };
+            let dims = declarator
+                .child_by_field_name("dimensions")
+                .and_then(|dims| compact_text(&text_of(dims, source)))
+                .unwrap_or_default();
+            let raw = format!("{base}{dims}");
+            if let Some(ty) = compact_type_text(&raw) {
+                items.push(format!("{name}: {ty}"));
+            }
+        }
+    }
+    join_summary(&items)
+}
+
+fn java_has_static_modifier(node: TsNode<'_>, source: &str) -> bool {
+    named_children(node).into_iter().any(|child| {
+        child.kind() == "modifiers"
+            && text_of(child, source)
+                .split_whitespace()
+                .any(|token| token == "static")
+    })
+}
+
+/// 读取 Java 方法的 Javadoc/注释首句与 `@Deprecated` 注解。
+fn java_function_metadata(node: TsNode<'_>, source: &str) -> (Option<String>, bool) {
+    let deprecated = java_has_deprecated_annotation(node, source);
+    let doc = java_comment_block_above(source, line_of(node)).and_then(|block| doc_summary(&block));
+    (doc, deprecated)
+}
+
+/// 方法修饰符里是否有 `@Deprecated`(含 `@java.lang.Deprecated`)。
+fn java_has_deprecated_annotation(node: TsNode<'_>, source: &str) -> bool {
+    for child in named_children(node) {
+        match child.kind() {
+            "marker_annotation" | "annotation" if java_annotation_is_deprecated(child, source) => {
+                return true;
+            }
+            "modifiers"
+                if named_children(child).into_iter().any(|annotation| {
+                    matches!(annotation.kind(), "marker_annotation" | "annotation")
+                        && java_annotation_is_deprecated(annotation, source)
+                }) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 注解节点的名字最后一段是否是 `Deprecated`。
+fn java_annotation_is_deprecated(node: TsNode<'_>, source: &str) -> bool {
+    let text = text_of(node, source);
+    let Some(body) = text.trim().strip_prefix('@') else {
+        return false;
+    };
+    let end = body
+        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.' | '$')))
+        .unwrap_or(body.len());
+    body.get(..end).and_then(|path| path.rsplit('.').next()) == Some("Deprecated")
+}
+
+/// 取 `start_line` 正上方紧邻的 Java 注释块(Javadoc `/** … */` 或连续 `//` 行)。
+///
+/// 若方法声明行前还有简单注解行(`@Override`/`@Deprecated` 等),跳过它们继续找注释;
+/// 空行或普通代码会打断紧邻关系。
+fn java_comment_block_above(source: &str, start_line: u32) -> Option<String> {
+    if start_line <= 1 {
+        return None;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let mut index = usize::try_from(start_line - 2).ok()?;
+    loop {
+        let trimmed = lines.get(index)?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('@') {
+            index = index.checked_sub(1)?;
+            continue;
+        }
+        if trimmed.starts_with("//") {
+            let mut collected: Vec<String> = Vec::new();
+            while let Some(rest) = lines
+                .get(index)
+                .and_then(|line| line.trim_start().strip_prefix("//"))
+            {
+                collected.push(rest.trim().to_string());
+                let Some(previous) = index.checked_sub(1) else {
+                    break;
+                };
+                index = previous;
+            }
+            collected.reverse();
+            return Some(collected.join("\n"));
+        }
+        if trimmed.ends_with("*/") {
+            let end = index;
+            loop {
+                let line = lines.get(index)?.trim();
+                if line.contains("/*") {
+                    let block = lines.get(index..=end)?.join("\n");
+                    let inner = block.split_once("/*")?.1.rsplit_once("*/")?.0;
+                    let cleaned: Vec<String> = inner
+                        .lines()
+                        .map(|line| {
+                            let line = line.trim();
+                            line.strip_prefix('*').map_or(line, str::trim).to_string()
+                        })
+                        .collect();
+                    return Some(cleaned.join("\n"));
+                }
+                if index == 0 {
+                    return None;
+                }
+                index -= 1;
+            }
+        }
+        return None;
     }
 }
 

@@ -17,8 +17,6 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  Handle,
-  Position,
   type Edge,
   type Node,
   type NodeProps,
@@ -40,12 +38,13 @@ import type {
   ViewFilters,
 } from "../../api/types";
 import { MetricsPopover, ViewContextPath, ViewShell } from "../../components/shell/ViewShell";
-import { GraphStage } from "../../components/shell/GraphStage";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { buildDomainEdgeTooltip, buildFileEdgeTooltip } from "../../components/base/dependencyInsight";
 import { NodeMetricChips } from "../../components/base/NodeMetricChips";
 import { fileName, formatCompactCount, formatExactCount, kindIcon, nodeKindLabel, shortPath, type InspectorNode } from "../../shared/ui";
 import { useData } from "../../hooks/useData";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
 import {
   DOMAIN_CONTAINER_ID,
@@ -151,7 +150,6 @@ type DomainFrameData = {
 } & Record<string, unknown>;
 type DomainCardData = {
   domain: DomainGovernanceDomain;
-  direction: "DOWN" | "RIGHT";
   onFocus(): void;
   /** L1 卡片右上角 + / −：原地展开为四角色文件容器，留在全部域画布。 */
   onToggleExpand?(): void;
@@ -166,7 +164,6 @@ type DomainCardData = {
 type DockCardData = {
   group: DomainDockGroup;
   files: DomainFile[];
-  direction: "DOWN" | "RIGHT";
 } & Record<string, unknown>;
 
 type FileCardNode = Node<DomainFileCardData, "domainFile">;
@@ -239,7 +236,8 @@ function DomainFileCard({ data, selected }: NodeProps<FileCardNode>) {
         data.onToggle?.();
       }}
     >
-      <Handle type="target" position={Position.Left} />
+      {/* ELK 负责真实路由；React Flow 仍需要两端 Handle 才会实例化域内文件边。 */}
+      <DirectedHandles />
       <div className="domain-file-head">
         <span className={`domain-role-badge role-${file.boundary_role}`}>
           {DOMAIN_ROLE_LABELS[file.boundary_role]}
@@ -274,8 +272,6 @@ function DomainFileCard({ data, selected }: NodeProps<FileCardNode>) {
         {leak && <span className="domain-leak" title={DOMAIN_LEAK_HINT}>泄露</span>}
         {data.error && <span className="domain-file-expand-error" title={data.error}>展开失败</span>}
       </div>
-      {/* ELK 负责真实路由；React Flow 仍需要两端 Handle 才会实例化域内文件边。 */}
-      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
@@ -303,7 +299,7 @@ function DomainFileContainer({ data, selected }: NodeProps<FileContainerNode>) {
         data.onToggle();
       }}
     >
-      <Handle type="target" position={Position.Left} />
+      <DirectedHandles />
       <div className="domain-file-container-head">
         <div className="domain-file-head">
           <span className={`domain-role-badge role-${file.boundary_role}`}>
@@ -355,18 +351,7 @@ function DomainFileContainer({ data, selected }: NodeProps<FileContainerNode>) {
           title={hiddenHint}
         >其余 {hiddenCount} 个内部符号</div>
       )}
-      <Handle type="source" position={Position.Right} />
     </div>
-  );
-}
-
-/** ELK 已计算内部/跨文件完整正交路径；React Flow 仅需每张子卡片一个默认端口来实例化边。 */
-function SymbolHandles() {
-  return (
-    <>
-      <Handle type="target" position={Position.Left} />
-      <Handle type="source" position={Position.Right} />
-    </>
   );
 }
 
@@ -378,7 +363,8 @@ function DomainTypeRow({ data, selected }: NodeProps<TypeRowNode>) {
       className={`domain-symbol-row domain-type-row role-${node.role}${selected ? " selected" : ""}`}
       title={`${node.label} · ${nodeKindLabel(node.kind)} · ${domainRoleLabel(node.role)}\n${node.file}:${node.line}\n字段 ${node.field_out_count} · 实现 ${node.impl_count} · 方法 ${node.method_count}`}
     >
-      <SymbolHandles />
+      {/* ELK 已计算内部/跨文件完整正交路径；React Flow 仅需每张子卡片一个默认端口来实例化边。 */}
+      <DirectedHandles />
       <div className="domain-type-row-head">
         <span className="domain-type-row-kind">{kindIcon(node.kind)} {nodeKindLabel(node.kind)}</span>
         <span className={`domain-role role-${node.role}`}>{domainRoleLabel(node.role)}</span>
@@ -402,7 +388,7 @@ function DomainEntryRow({ data, selected }: NodeProps<EntryRowNode>) {
       className={`domain-symbol-row domain-entry-row${symbol.is_entry ? " is-entry" : ""}${crossOnly ? " is-cross-file" : ""}${selected ? " selected" : ""}`}
       title={`${nodeKindLabel(symbol.kind)} ${symbol.label}\n${symbol.file}:${symbol.line}${symbol.signature ? `\n${symbol.signature}` : ""}${crossOnly ? "\n参与同域跨文件调用/引用，因此保留在展开容器内" : ""}`}
     >
-      <SymbolHandles />
+      <DirectedHandles />
       <span className="domain-entry-kind" aria-hidden="true">{kindIcon(symbol.kind)}</span>
       <code title={symbol.signature ?? symbol.label}>{symbol.label}</code>
       {symbol.is_entry && <span className="domain-entry-badge">入口</span>}
@@ -425,8 +411,7 @@ function DomainFrame({ data, width, height }: NodeProps<FrameNode>) {
       {data.onCollapse && (
         <>
           {/* 与折叠域卡片同位：L1 域间边仍以 domain:<id> 为端点，需要 React Flow Handle 才能实例化。 */}
-          <Handle type="target" position={Position.Left} isConnectable={false} />
-          <Handle type="source" position={Position.Right} isConnectable={false} />
+          <DirectedHandles isConnectable={false} />
           <div className="domain-card-actions">
             <button
               type="button"
@@ -477,8 +462,6 @@ function DomainFrame({ data, width, height }: NodeProps<FrameNode>) {
 
 function DomainCard({ data, selected }: NodeProps<CardNode>) {
   const domain = data.domain;
-  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
-  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   const leakCount = domain.files.filter((file) => file.encapsulation_leak).length;
   const drillTitle = "展开/聚焦该域的四角色文件边界";
   const expandable = data.onToggleExpand !== undefined && domain.files.length > 0;
@@ -490,7 +473,7 @@ function DomainCard({ data, selected }: NodeProps<CardNode>) {
         data.onFocus();
       }}
     >
-      <Handle type="target" position={targetPos} />
+      <DirectedHandles />
       <div className="card-kicker">
         <span>DOMAIN</span>
         <span className="tabular" title={domainKindHint(domain.kind)}>
@@ -563,18 +546,16 @@ function DomainCard({ data, selected }: NodeProps<CardNode>) {
       {domain.smells.length > 0 && (
         <div className="domain-card-smells" title={domain.smells.join(" / ")}>{domain.smells[0]}</div>
       )}
-      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
 
 function DockCard({ data }: NodeProps<DockNode>) {
   const group = data.group;
-  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
   const loc = group.files.reduce((sum, file) => sum + file.loc, 0);
   return (
     <div className={`dock-card dock-${group.id}`} title={DOMAIN_DOCK_HINT}>
-      <Handle type="target" position={targetPos} />
+      <DirectedHandles source={false} />
       <div className="card-kicker">
         <span title={DOMAIN_DOCK_HINT}>DOCK</span>
         <NodeMetricChips className="dock-metrics" files={group.files.length} loc={loc} />
@@ -595,7 +576,7 @@ function DockCard({ data }: NodeProps<DockNode>) {
   );
 }
 
-const nodeTypes = {
+export const domainNodeTypes = {
   domainFrame: DomainFrame,
   domainFile: DomainFileCard,
   domainFileContainer: DomainFileContainer,
@@ -604,6 +585,7 @@ const nodeTypes = {
   domainCard: DomainCard,
   dockCard: DockCard,
 };
+const nodeTypes = domainNodeTypes;
 const edgeTypes = { elk: ElkOrthogonalEdge };
 
 /** 缩略图节点配色：容器淡灰打底，文件按四角色着色，域卡沿用主视图蓝。 */
@@ -713,12 +695,12 @@ export function DomainGovernanceView({
     () => (view ? displayableDomains(view.domains) : []),
     [view],
   );
-  // 四态叠加 / 共享 Dock / 只看违规是构图投影，统一由 LeftSidebar 改同一个 ViewRecipe。
+  // 四态叠加 / 共享 Dock / 只看违规是构图投影，统一由 DomainControls 改同一个 ViewRecipe。
   const showRules = recipe.domainShowRules;
   const showDock = recipe.domainShowDock;
   const violationsOnly = recipe.domainViolationsOnly;
   const [fitRequest, setFitRequest] = useState(0);
-  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
+  const { direction, toggleDirection } = useGraphDirection("RIGHT");
   // 「生成 arch 草案」弹窗状态：草案来自 core，只读预览/复制/下载，不写磁盘。
   const [draft, setDraft] = useState<ArchDraft | null>(null);
   const [draftBusy, setDraftBusy] = useState(false);
@@ -1030,7 +1012,7 @@ export function DomainGovernanceView({
           position: { x: card.x, y: card.y },
           width: card.width,
           height: card.height,
-          data: { group: card.group, files: card.files, direction },
+          data: { group: card.group, files: card.files },
         });
       }
       return result;
@@ -1105,7 +1087,6 @@ export function DomainGovernanceView({
         height: position.height,
         data: {
           domain,
-          direction,
           onFocus: () => focusDomain(domain.id),
           ...(domain.files.length > 0 ? {
             onToggleExpand: () => {
@@ -1130,11 +1111,11 @@ export function DomainGovernanceView({
         position: { x: position.x, y: position.y },
         width: position.width,
         height: position.height,
-        data: { group, files: dockVisibleFiles(group), direction },
+        data: { group, files: dockVisibleFiles(group) },
       });
     }
     return result;
-  }, [cycleAnalysis, direction, displayedDomains, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overlayEdges, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view, visibleAbsentRules]);
+  }, [cycleAnalysis, displayedDomains, dock, dockPlacement.cards, domainLabels, expandedFiles, expandedOverviewDomain, expandedOverviewDomainId, expandedOverviewFrame, expansionByFile, focused, onNode, onSelectFile, overlayEdges, overviewInnerLayout.positions, overviewLayout.positions, partitionLayout.positions, showRules, toggleExpandedFile, view, visibleAbsentRules]);
 
   const edges = useMemo<FlowEdge[]>(() => {
     if (!view) return [];
@@ -1290,9 +1271,9 @@ export function DomainGovernanceView({
   const interaction = useInteractiveGraph(nodes, edges);
   const fitIdentity = useMemo(
     () => (interaction.nodes.length > 0
-      ? `${focused ? focused.id : "overview"}::${layoutSignature(interaction.nodes)}`
+      ? `${focused ? focused.id : "overview"}:${direction}::${layoutSignature(interaction.nodes)}`
       : null),
-    [focused, interaction.nodes],
+    [direction, focused, interaction.nodes],
   );
 
   const canvas = (
@@ -1376,10 +1357,12 @@ export function DomainGovernanceView({
       legendItems={LEGEND}
       fitIdentity={fitIdentity}
       fitRequest={fitRequest}
-      direction={direction}
-      onToggleDirection={() => {
-        setFitRequest((previous) => previous + 1);
-        setDirection((previous) => (previous === "RIGHT" ? "DOWN" : "RIGHT"));
+      layoutDirection={{
+        direction,
+        onToggle: () => {
+          setFitRequest((previous) => previous + 1);
+          toggleDirection();
+        },
       }}
       miniMap={Boolean(view && !layout.loading && !layout.error && interaction.nodes.length > 0)}
       miniMapLabel="业务域边界缩略图"

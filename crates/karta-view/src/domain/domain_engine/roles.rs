@@ -242,6 +242,8 @@ mod tests {
 
     fn node(path: &str, kind: NodeKind, name: &str) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: if kind == NodeKind::File {
                 format!("file:{path}")
             } else {

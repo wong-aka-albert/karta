@@ -1,12 +1,18 @@
+import ELK from "elkjs/lib/elk.bundled.js";
 import { describe, expect, it } from "vitest";
 import type { EventsView } from "../api/types";
 import {
   EVENT_BUS_ID,
   EVENT_CHANNEL_SIZE,
   EVENT_PARTY_SIZE,
+  EVENTS_LAYOUT_OPTIONS,
   eventsEdgeLinks,
   eventsLayoutGraph,
+  eventsLayoutOptions,
 } from "./eventsLayout";
+import { extractElkLayout } from "./routes";
+import { eventContainerKey, eventPartyKey } from "../shared/eventsShared";
+import type { LayoutPoint, LayoutPosition } from "./types";
 
 const view: EventsView = {
   summary: {
@@ -165,4 +171,109 @@ describe("视图 11 布局输入", () => {
       targets: ["event:kafka:order.created"],
     });
   });
+});
+
+interface EventRect { x: number; y: number; width: number; height: number }
+
+function absoluteRect(positions: Record<string, LayoutPosition>, id: string): EventRect {
+  const position = positions[id];
+  if (!position) throw new Error(`缺少事件布局节点 ${id}`);
+  let x = position.x;
+  let y = position.y;
+  let parent = position.parent;
+  while (parent) {
+    const owner = positions[parent];
+    if (!owner) throw new Error(`缺少事件父容器 ${parent}`);
+    x += owner.x;
+    y += owner.y;
+    parent = owner.parent;
+  }
+  return { x, y, width: position.width, height: position.height };
+}
+
+function distanceToRect(point: LayoutPoint, rect: EventRect): number {
+  const dx = Math.max(rect.x - point.x, 0, point.x - (rect.x + rect.width));
+  const dy = Math.max(rect.y - point.y, 0, point.y - (rect.y + rect.height));
+  return Math.hypot(dx, dy);
+}
+
+function expectNoOverlaps(rects: EventRect[]): void {
+  for (let i = 0; i < rects.length; i += 1) {
+    for (let j = i + 1; j < rects.length; j += 1) {
+      const a = rects[i]!;
+      const b = rects[j]!;
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      expect(overlapX > 0.5 && overlapY > 0.5, `事件卡重叠: ${JSON.stringify([a, b])}`).toBe(false);
+    }
+  }
+}
+
+describe("事件三段方向布局（真实 ELK）", () => {
+  it("eventsLayoutOptions 返回新对象且默认常量保持 RIGHT", () => {
+    const before = { ...EVENTS_LAYOUT_OPTIONS };
+    const options = eventsLayoutOptions("DOWN");
+    expect(options["elk.direction"]).toBe("DOWN");
+    expect(eventsLayoutOptions("RIGHT")["elk.direction"]).toBe("RIGHT");
+    options["elk.spacing.nodeNode"] = "1";
+    expect(EVENTS_LAYOUT_OPTIONS).toEqual(before);
+  });
+
+  for (const direction of ["RIGHT", "DOWN"] as const) {
+    it(`${direction}：发布→总线→消费三段严格按主轴排列，孤立消费组也不串段，真实边端点对齐 Handle`, async () => {
+      const graph = eventsLayoutGraph(view);
+      expect(graph.edges).toHaveLength(2);
+      expect(graph.edges?.every((edge) => edge.sources && edge.targets)).toBe(true);
+      const laidOut = await new ELK().layout(graph, { layoutOptions: eventsLayoutOptions(direction) });
+      const { positions, edges } = extractElkLayout(laidOut);
+
+      const bus = absoluteRect(positions, EVENT_BUS_ID);
+      const pubContainers = view.publisher_groups.map((group) => absoluteRect(positions, eventContainerKey("publisher", group.id)));
+      const conContainers = view.consumer_groups.map((group) => absoluteRect(positions, eventContainerKey("consumer", group.id)));
+      for (const container of pubContainers) {
+        if (direction === "RIGHT") expect(container.x + container.width).toBeLessThanOrEqual(bus.x + 0.5);
+        else expect(container.y + container.height).toBeLessThanOrEqual(bus.y + 0.5);
+      }
+      for (const container of conContainers) {
+        // 包含无边孤立消费组 consumer:crates/c：必须留在第三段，不能被打包到左上。
+        if (direction === "RIGHT") expect(container.x).toBeGreaterThanOrEqual(bus.x + bus.width - 0.5);
+        else expect(container.y).toBeGreaterThanOrEqual(bus.y + bus.height - 0.5);
+      }
+
+      const leafIds = [
+        ...view.parties.map((party) => eventPartyKey(party)),
+        ...view.channels.map((channel) => channel.id),
+      ];
+      expectNoOverlaps(leafIds.map((id) => absoluteRect(positions, id)));
+      expectNoOverlaps([...pubContainers, bus, ...conContainers]);
+      for (const party of view.parties) {
+        const child = absoluteRect(positions, eventPartyKey(party));
+        const parent = absoluteRect(positions, eventContainerKey(party.side, party.container_id));
+        expect(child.x).toBeGreaterThanOrEqual(parent.x - 0.5);
+        expect(child.y).toBeGreaterThanOrEqual(parent.y - 0.5);
+        expect(child.x + child.width).toBeLessThanOrEqual(parent.x + parent.width + 0.5);
+        expect(child.y + child.height).toBeLessThanOrEqual(parent.y + parent.height + 0.5);
+      }
+
+      const links = eventsEdgeLinks(view);
+      expect(Object.keys(edges).sort()).toEqual(links.map((link) => link.id).sort());
+      for (const link of links) {
+        const route = edges[link.id]!;
+        const start = route.points[0]!;
+        const end = route.points.at(-1)!;
+        const source = absoluteRect(positions, link.source);
+        const target = absoluteRect(positions, link.target);
+        expect(route.points.length).toBeGreaterThanOrEqual(2);
+        expect(distanceToRect(start, source)).toBeLessThan(1);
+        expect(distanceToRect(end, target)).toBeLessThan(1);
+        if (direction === "RIGHT") {
+          expect(start.x).toBeCloseTo(source.x + source.width, 0);
+          expect(end.x).toBeCloseTo(target.x, 0);
+        } else {
+          expect(start.y).toBeCloseTo(source.y + source.height, 0);
+          expect(end.y).toBeCloseTo(target.y, 0);
+        }
+      }
+    });
+  }
 });

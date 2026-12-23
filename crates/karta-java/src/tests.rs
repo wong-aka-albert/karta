@@ -608,3 +608,118 @@ fn java_static_keyword_is_not_confused_with_package_names() {
         fragment.unresolved
     );
 }
+
+#[test]
+fn java_javadoc_and_deprecated_annotation_attach_to_methods() {
+    let source = r#"
+package app;
+
+public class UserController {
+    /**
+     * Reads a user. Extra sentence.
+     *
+     * @param id user identifier
+     */
+    @Deprecated
+    public User read(long id) { return null; }
+
+    /** Creates a user. */
+    public User create(String name) { return null; }
+
+    // Plain comment summary. Details are dropped.
+    public void plain() {}
+
+    @java.lang.Deprecated
+    public void qualified(long id) {}
+}
+"#;
+    let fragment = fragment("src/main/java/app/UserController.java", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let read = by_label("read");
+    assert_eq!(read.doc.as_deref(), Some("Reads a user."));
+    assert!(read.deprecated);
+    let create = by_label("create");
+    assert_eq!(create.doc.as_deref(), Some("Creates a user."));
+    assert!(!create.deprecated);
+    let plain = by_label("plain");
+    assert_eq!(plain.doc.as_deref(), Some("Plain comment summary."));
+    assert!(!plain.deprecated);
+    let qualified = by_label("qualified");
+    assert!(qualified.deprecated);
+    assert_eq!(qualified.doc, None);
+}
+
+#[test]
+fn type_signatures_summarize_instance_fields_records_and_enum_constants() {
+    let source = r#"
+package app;
+
+public class Service {
+    private static final Logger LOG = LoggerFactory.getLogger(Service.class);
+    private long id;
+    protected String name, alias;
+    public int[] scores;
+    public String labels[];
+    static int counter;
+    public Service() {}
+    public int bump(int value) { return value + 1; }
+}
+
+record Pair(int left, String right) {}
+record Log(String fmt, Object... args) {}
+record Empty() {}
+
+enum Status {
+    ACTIVE,
+    INACTIVE(1),
+    PENDING { void go() {} };
+    private final int code;
+    Status() { this.code = 0; }
+}
+
+interface Task { void go(); }
+"#;
+    let fragment = fragment("src/main/java/app/Service.java", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let service = by_label("Service");
+    assert_eq!(service.kind, NodeKind::Struct);
+    assert_eq!(
+        service.signature.as_deref(),
+        Some("id: long, name: String, alias: String, scores: int[], labels: String[]")
+    );
+    let pair = by_label("Pair");
+    assert_eq!(pair.kind, NodeKind::Struct);
+    assert_eq!(pair.signature.as_deref(), Some("left: int, right: String"));
+    assert_eq!(
+        by_label("Log").signature.as_deref(),
+        Some("fmt: String, args: Object...")
+    );
+    assert_eq!(by_label("Empty").signature, None);
+    let status = by_label("Status");
+    assert_eq!(status.kind, NodeKind::Enum);
+    assert_eq!(
+        status.signature.as_deref(),
+        Some("ACTIVE, INACTIVE, PENDING")
+    );
+    let task = by_label("Task");
+    assert_eq!(task.kind, NodeKind::Trait);
+    assert!(
+        task.signature
+            .as_deref()
+            .is_some_and(|sig| sig.contains("interface Task")),
+        "interface 签名口径不改: {:?}",
+        task.signature
+    );
+}

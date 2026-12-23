@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  Handle,
-  Position,
   type Edge,
   type Node,
   type NodeProps,
@@ -18,6 +16,7 @@ import { archEdgeVisual, archLayoutOptions, architectureLayoutGraph } from "../.
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { buildDependencyTooltip } from "../../components/base/dependencyInsight";
 import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { auditCount, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "../../shared/overlayStyle";
 import { useElkLayout } from "../../layout/useElkLayout";
 import { kindIcon, semanticCategory, shortPath, formatExactCount, type InspectorNode } from "../../shared/ui";
@@ -37,7 +36,7 @@ import {
   ViewShell,
   type ContextPathItem,
 } from "../../components/shell/ViewShell";
-import { GraphStage } from "../../components/shell/GraphStage";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 
 
 type LodLevel = "macro" | "mid" | "micro";
@@ -94,7 +93,6 @@ export function unitKindLabel(unit: string): string {
 
 type CardNode = Node<{
   arch: ArchNode;
-  direction: "DOWN" | "RIGHT";
   audit: AuditOverlay | null;
   impact: ImpactOverlay | null;
   onToggle(): void;
@@ -111,8 +109,6 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
   const diagnostics = auditCount(data.audit, node.id, node.file ?? null, node.path);
   const flagged = diagnostics > 0;
   const category = node.has_cycle ? "risk" : semanticCategory(node.kind);
-  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
-  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   return (
     <div
       className={`arch-card sem-${category} ${node.has_cycle ? "has-cycle" : ""} ${container ? "is-container" : ""} ${selected ? "selected" : ""} ${impactClass(depth)} ${flagged ? "audit-flag" : ""}`}
@@ -123,7 +119,7 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
         }
       }}
     >
-      <Handle type="target" position={targetPos} />
+      <DirectedHandles />
       <div className="container-header">
         <div className="card-kicker">
           {/* 只保留更具体的物理单元标签（包/目录/文件），不再同时写「▦ 分组」与「包」。 */}
@@ -171,7 +167,6 @@ function ArchCard({ data, selected }: NodeProps<CardNode>) {
           >↘</button>
         </div>
       )}
-      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
@@ -215,7 +210,7 @@ export function ArchView({
   onOpenInDsm,
   onEdge,
 }: Props) {
-  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("DOWN");
+  const { direction, toggleDirection } = useGraphDirection("DOWN");
   const [lod, setLod] = useState<LodLevel>("mid");
   const graph = useMemo(() => data ? architectureLayoutGraph(data) : null, [data]);
   const options = useMemo(() => archLayoutOptions(direction), [direction]);
@@ -251,7 +246,6 @@ export function ArchView({
           zIndex: depth(arch),
           data: {
             arch,
-            direction,
             audit,
             impact,
             onToggle: () => onToggleExpand(arch),
@@ -260,7 +254,7 @@ export function ArchView({
           },
         }];
       });
-  }, [data, layout.positions, direction, onToggleExpand, onEnterScope, audit, impact]);
+  }, [data, layout.positions, onToggleExpand, onEnterScope, audit, impact]);
 
   const baseEdges = useMemo<ArchFlowEdge[]>(() => {
     if (!data) return [];
@@ -405,8 +399,7 @@ export function ArchView({
         legendTitle="架构图例"
         legendItems={ARCH_LEGEND_ITEMS}
         fitIdentity={fitIdentity}
-        direction={direction}
-        onToggleDirection={() => setDirection((prev) => (prev === "DOWN" ? "RIGHT" : "DOWN"))}
+        layoutDirection={{ direction, onToggle: toggleDirection }}
         miniMap={showMiniMap}
         miniMapLabel="分层架构缩略图"
         miniMapNodeColor={(node) => {

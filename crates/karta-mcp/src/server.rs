@@ -158,6 +158,8 @@ mod tests {
         let mut graph = Graph::new();
         graph.add_node(Node::file("src/lib.rs"));
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/lib.rs::run".into(),
             label: "run".into(),
             kind: NodeKind::Function,
@@ -168,6 +170,8 @@ mod tests {
             language: Some("rust".into()),
         });
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "src/lib.rs::main".into(),
             label: "main".into(),
             kind: NodeKind::Function,
@@ -198,6 +202,8 @@ mod tests {
             ("b/src/lib.rs::run", "b/src/lib.rs"),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: "run".into(),
                 kind: NodeKind::Function,

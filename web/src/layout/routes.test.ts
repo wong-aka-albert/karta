@@ -46,6 +46,52 @@ describe("ELK 路由提取", () => {
     expect(result.edges.inner?.labelPos).toEqual({ x: 110, y: 55 });
   });
 
+  it("root.edges 中标记为子容器 container 的边也按已收集的容器原点偏移（含标签）", () => {
+    const layout: ElkNode = {
+      id: "business-root",
+      edges: [{
+        id: "fk-inside-column",
+        container: "inner-box",
+        sources: ["a"],
+        targets: ["b"],
+        labels: [{ id: "lbl", text: "FK", x: 15, y: 4, width: 20, height: 10 }],
+        sections: [{
+          id: "s",
+          startPoint: { x: 30, y: 25 },
+          bendPoints: [{ x: 40, y: 25 }, { x: 40, y: 45 }],
+          endPoint: { x: 50, y: 45 },
+        }],
+      }],
+      children: [{
+        id: "outer-box",
+        x: 100,
+        y: 40,
+        width: 500,
+        height: 300,
+        children: [{
+          id: "inner-box",
+          x: 20,
+          y: 30,
+          width: 300,
+          height: 200,
+          children: [
+            { id: "a", x: 10, y: 10, width: 20, height: 30 },
+            { id: "b", x: 50, y: 30, width: 20, height: 30 },
+          ],
+        }],
+      }],
+    };
+    const result = extractElkLayout(layout);
+    // inner-box 画布原点 = 100 + 20 = 120，y = 40 + 30 = 70。
+    expect(result.edges["fk-inside-column"]?.points).toEqual([
+      { x: 150, y: 95 },
+      { x: 160, y: 95 },
+      { x: 160, y: 115 },
+      { x: 170, y: 115 },
+    ]);
+    expect(result.edges["fk-inside-column"]?.labelPos).toEqual({ x: 145, y: 79 });
+  });
+
   it("标签位置按弧长而不是按拐点个数的 50%", () => {
     expect(routeLabelPosition([
       { x: 0, y: 0 },

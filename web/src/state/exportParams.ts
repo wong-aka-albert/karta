@@ -6,7 +6,7 @@
  * - [`exportParams`] —只带上当前视图真正会用到的参数(避免把无关筛选喂给导出器);
  * - [`markdownFence`] —生成可直接粘进设计文档的 `karta:start … end` 围栏。
  *
- * 约束:视图名与 core `ExportView::as_str` 完全一致(11 个),Phase 2 新增的两个形态按语义映射,不另造别名;
+ * 约束:core `ExportView::as_str` 保持 11 个投影；接口契约、数据模型与异步事件是平级一等视图，直接同名导出;
  * 前端不参与布局/排序,导出内容全部来自 Bridge 返回的 DSL 文本。
  */
 
@@ -46,7 +46,7 @@ export function coreExportView(view: ViewKind): ExportViewKind {
   }
 }
 
-/** recipe 里的视图名与 core `ExportView` 同名；符号关系路径模式映射到 core `path`。 */
+/** 平级视图与 core 同名；仅符号关系路径模式映射到 core `path`。 */
 function viewOf(recipe: ViewRecipe): ExportViewKind {
   if (recipe.view === "butterfly" && recipe.exploreMode === "path") return "path";
   return coreExportView(recipe.view);
@@ -76,7 +76,8 @@ export function exportParams(recipe: ViewRecipe, format: ExportFormat): ExportPa
     case "architecture":
       return { ...base, reduce: recipe.reduce, expand: [...recipe.expanded] };
     case "contracts":
-      return { ...base, scope: recipe.contractScope };
+      // 契约导出不走后端作用域/分组裁剪；分组聚焦只是前端 L2 状态，也不映射成旧 scope。
+      return base;
     case "dsm":
     case "treemap":
       return base;

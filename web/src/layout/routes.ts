@@ -50,9 +50,28 @@ export function extractElkLayout(layout: ElkNode): {
   const edges: Record<string, LayoutEdgeRoute> = {};
   const origins = new Map<string, LayoutPoint>([[layout.id, { x: 0, y: 0 }]]);
 
+  // 第一遍先收集全部容器的绝对原点：ELK 可能把 LCA 为子容器的边放在 root.edges，
+  // 同时标上 edge.container = 子容器 ID；若边收集早于子容器遍历就会漏加子容器偏移。
+  const visitOrigins = (node: ElkNode, parent: string | undefined, parentOrigin: LayoutPoint): void => {
+    const origin = { x: parentOrigin.x + (node.x ?? 0), y: parentOrigin.y + (node.y ?? 0) };
+    origins.set(node.id, origin);
+    positions[node.id] = {
+      x: node.x ?? 0,
+      y: node.y ?? 0,
+      width: node.width ?? 0,
+      height: node.height ?? 0,
+      ...(parent ? { parent } : {}),
+    };
+    for (const child of node.children ?? []) visitOrigins(child, node.id, origin);
+  };
+  for (const child of layout.children ?? []) visitOrigins(child, undefined, { x: 0, y: 0 });
+
   const collectEdges = (node: ElkNode): void => {
     for (const edge of node.edges ?? []) {
-      const offset = origins.get(edge.container ?? "root") ?? { x: 0, y: 0 };
+      const container = edge.container ?? layout.id;
+      const offset = origins.get(container)
+        ?? (container === "root" ? origins.get(layout.id) : undefined)
+        ?? { x: 0, y: 0 };
       for (const section of edge.sections ?? []) {
         const points = addPoints([
           section.startPoint,
@@ -77,23 +96,9 @@ export function extractElkLayout(layout: ElkNode): {
         }
       }
     }
-  };
-
-  const visit = (node: ElkNode, parent: string | undefined, parentOrigin: LayoutPoint): void => {
-    const origin = { x: parentOrigin.x + (node.x ?? 0), y: parentOrigin.y + (node.y ?? 0) };
-    origins.set(node.id, origin);
-    positions[node.id] = {
-      x: node.x ?? 0,
-      y: node.y ?? 0,
-      width: node.width ?? 0,
-      height: node.height ?? 0,
-      ...(parent ? { parent } : {}),
-    };
-    collectEdges(node);
-    for (const child of node.children ?? []) visit(child, node.id, origin);
+    for (const child of node.children ?? []) collectEdges(child);
   };
 
   collectEdges(layout);
-  for (const child of layout.children ?? []) visit(child, undefined, { x: 0, y: 0 });
   return { positions, edges };
 }

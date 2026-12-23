@@ -7,7 +7,7 @@ import {
   defaultRecipe,
   normalizeRecipe,
 } from "./recipe";
-import { archParams, dsmParams } from "./params";
+import { archParams, contractParams, dsmParams } from "./params";
 import { parseRecipe, serializeRecipe } from "./recipeUrl";
 
 describe("v1 默认配方", () => {
@@ -25,6 +25,14 @@ describe("v1 默认配方", () => {
     expect(recipe.filters.hide_tests).toBe(true);
     expect(recipe.archInlineSamples).toBe(false);
     expect(archParams(recipe)).toMatchObject({ tree_mode: "physical", hide_tests: true, inline_samples: false });
+  });
+
+  it("默认是一等分层架构视图；契约/数据/事件为平级视图且配方无二级模式字段", () => {
+    const recipe = defaultRecipe();
+    expect(recipe.view).toBe("architecture");
+    expect(recipe.dataImplicitOnly).toBe(false);
+    expect("boundaryMode" in recipe).toBe(false);
+    expect("boundaryMode" in normalizeRecipe(recipe)).toBe(false);
   });
 
   it("默认 DSM 口径：Lattix 分区 + Direct（不展开传递闭包）", () => {
@@ -47,7 +55,7 @@ describe("v1 默认配方", () => {
     expect(archParams(normalized).tree_mode).toBe("physical");
   });
 
-  it("13 个子形态与新增开关都能在 URL 里完整往返", () => {
+  it("语义字段与新增开关都能在 URL 里完整往返", () => {
     const recipe = defaultRecipe();
     recipe.view = "dsm";
     recipe.dsmGranularity = "package";
@@ -85,5 +93,42 @@ describe("v1 默认配方", () => {
     expect(legacy.archInlineSamples).toBe(false);
     expect(archParams(legacy).tree_mode).toBe("physical");
     expect(serializeRecipe(legacy)).not.toContain("arch_tree_mode");
+  });
+
+  it("契约默认 L2 分组层且按路由文件分组，旧显示值回落 group，contractGroup 不改变后端请求", () => {
+    expect(defaultRecipe().contractDisplay).toBe("group");
+    expect(defaultRecipe().contractGroupBy).toBe("route_file");
+    for (const groupBy of ["domain", "route_file", "path", "table"] as const) {
+      expect(normalizeRecipe({ ...defaultRecipe(), contractGroupBy: groupBy }).contractGroupBy).toBe(groupBy);
+    }
+    expect(normalizeRecipe({
+      ...defaultRecipe(),
+      contractGroupBy: "invalid-grouping",
+    } as unknown as ReturnType<typeof defaultRecipe>).contractGroupBy).toBe("route_file");
+    const missingGroupBy: Record<string, unknown> = { ...defaultRecipe() };
+    delete missingGroupBy.contractGroupBy;
+    expect(normalizeRecipe(missingGroupBy as unknown as ReturnType<typeof defaultRecipe>).contractGroupBy)
+      .toBe("route_file");
+    for (const display of ["overview", "group", "endpoint"] as const) {
+      expect(normalizeRecipe({ ...defaultRecipe(), contractDisplay: display }).contractDisplay).toBe(display);
+    }
+    for (const legacy of ["diagnostics", "topology", "bogus", ""]) {
+      const dirty = normalizeRecipe({
+        ...defaultRecipe(),
+        contractDisplay: legacy,
+      } as unknown as ReturnType<typeof defaultRecipe>);
+      expect(dirty.contractDisplay).toBe("group");
+    }
+
+    const focused = { ...defaultRecipe(), contractGroup: "contract-group:http:/api" };
+    expect(contractParams(focused)).toEqual(contractParams(defaultRecipe()));
+    expect(contractParams(focused).group_by).toBe("route_file");
+    expect(contractParams(focused).group).toBeNull();
+    const explicitDomain = { ...focused, contractGroupBy: "domain" as const };
+    expect(contractParams(explicitDomain).group_by).toBe("domain");
+    expect(contractParams(explicitDomain).group).toBeNull();
+    expect("contractHealth" in defaultRecipe()).toBe(false);
+    expect("contractScope" in defaultRecipe()).toBe(false);
+    expect("contractPathPrefix" in defaultRecipe()).toBe(false);
   });
 });

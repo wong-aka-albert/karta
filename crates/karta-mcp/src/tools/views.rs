@@ -36,9 +36,9 @@ use karta_view::{
     DataModelView, DataPartyNode, DataTableNode, DataViewMode, DomainEngineOptions, EventBroker,
     EventChannelHealth, EventSide, EventsOptions, HierarchyTreeMode, ProposedCheckRequest,
     ProposedVerdict, ReflexionOptions, ReflexionState, architecture_view_with_spec,
-    business_flow_view, check_proposed_dependency, compute_domains_with_spec, contracts_view,
-    contributing_view_with_spec, data_model_view, decision_tree_text, events_view, find_arch_spec,
-    is_business_entry_kind, load_arch_spec, reflexion_view,
+    business_flow_view, check_proposed_dependency, compute_domains_with_spec,
+    contracts_view_with_context, contributing_view_with_spec, data_model_view, decision_tree_text,
+    events_view, find_arch_spec, is_business_entry_kind, load_arch_spec, reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -564,10 +564,16 @@ pub(super) fn query_contracts(qctx: &QueryContext<'_>, args: &Value) -> Result<V
         health: contract_health(args)?,
         scope: optional_text(args, "scope"),
         path_prefix: optional_text(args, "path_prefix"),
+        group_by: Default::default(),
+        signal: None,
+        // MCP 保持既有紧凑契约查询，不新增 Web 目录定位参数。
+        group: None,
         limit: optional_usize(args, "limit", 40).clamp(10, 200),
     };
     let graph = graph(qctx)?;
-    let view = contracts_view(&graph, &options);
+    let spec = current_spec(qctx)?;
+    let effects = graph.flow_index.as_ref().map(|flow| &flow.effect_summary);
+    let view = contracts_view_with_context(&graph, effects, spec.as_ref(), &options);
     // 参与方按 (id, side) 去重;边与参与方都由核心投影给出,工具不再自己扫图。
     let mut parties: BTreeMap<(&str, ContractSide), &ContractPartyNode> = BTreeMap::new();
     for party in &view.parties {
@@ -610,6 +616,14 @@ pub(super) fn query_contracts(qctx: &QueryContext<'_>, args: &Value) -> Result<V
             "line": card.line,
             "caller_count": card.caller_count,
             "handler_count": card.handler_count,
+            "domain_id": card.domain_id,
+            "handler_signatures": card.handler_signatures,
+            "referenced_types": card.referenced_types,
+            "test_caller_count": card.test_caller_count,
+            "effects": card.effects,
+            "signals": card.signals,
+            "deprecated": card.deprecated,
+            "doc": card.doc,
             "callers": callers,
             "handlers": handlers,
         }));

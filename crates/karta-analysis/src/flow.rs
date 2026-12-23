@@ -804,6 +804,8 @@ mod tests {
             end_line: line + 5,
             signature: Some(format!("{}fn {name}()", if public { "pub " } else { "" })),
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
         id
     }
@@ -880,6 +882,8 @@ mod tests {
             end_line: 1,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         for (src, dst, relation) in [
             (&client, &endpoint, Relation::CallsEndpoint),
@@ -923,6 +927,8 @@ mod tests {
             end_line: 1,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         graph.add_edge(Edge {
             src: endpoint.clone(),

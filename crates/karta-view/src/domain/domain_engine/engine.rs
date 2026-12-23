@@ -1512,6 +1512,8 @@ mod tests {
         for file in files {
             graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::run"),
                 label: "run".into(),
                 kind: karta_model::graph::NodeKind::Function,
@@ -2065,6 +2067,8 @@ mod tests {
         );
         // 入口函数 `main` → Entrypoint。
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "order/main.rs::main".into(),
             label: "main".into(),
             kind: karta_model::graph::NodeKind::Function,

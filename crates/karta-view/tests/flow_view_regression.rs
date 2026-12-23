@@ -57,6 +57,8 @@ fn effect(kind: EffectKind, resource: &str) -> FlowEffect {
 
 fn graph_node(graph: &mut Graph, id: &str, kind: NodeKind) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: id.into(),
         kind,

@@ -47,6 +47,8 @@ describe("ViewShell / ViewHeader：13 视图唯一骨架", () => {
     expect(html).toContain("画布");
     // 没有 banner 时槽位完全不渲染 → 0px。
     expect(html).not.toContain("view-banner-slot");
+    // 上下文项可携带布局限制类；默认无额外类，保持其余视图路径原样。
+    expect(renderToStaticMarkup(<ViewContextPath items={[{ label: "routes/attachments.rs", className: "contract-context-group", onClick: noop }]} />)).toContain('class="view-context-item contract-context-group"');
   });
 
   it("banner 有内容时才出现第二行槽位", () => {

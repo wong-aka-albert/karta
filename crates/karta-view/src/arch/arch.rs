@@ -1570,6 +1570,8 @@ mod contributing_tests {
         for file in files {
             nodes.push(Node::file(file));
             nodes.push(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::run"),
                 label: "run".into(),
                 kind: NodeKind::Function,

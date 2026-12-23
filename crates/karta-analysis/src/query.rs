@@ -1606,6 +1606,8 @@ mod tests {
             end_line: line,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         }
     }
 
@@ -1868,6 +1870,8 @@ mod tests {
                 end_line: line,
                 signature: None,
                 language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
             });
         };
         symbol("src/a.rs::run_a", "src/a.rs", 1);
@@ -2355,6 +2359,8 @@ mod tests {
             end_line: 40,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         graph.add_node(Node {
             id: "table:orders".into(),
@@ -2365,6 +2371,8 @@ mod tests {
             end_line: 3,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         graph.add_node(node(
             "src/repo.rs::load",
@@ -2458,6 +2466,8 @@ mod tests {
             end_line: 4,
             signature: Some("publish".into()),
             language: None,
+            doc: None,
+            deprecated: false,
         });
         graph.add_edge(edge(
             "src/publish.rs::send",

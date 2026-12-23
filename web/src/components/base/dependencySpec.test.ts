@@ -25,7 +25,7 @@ describe("§5 依赖边悬停提示与右栏证据明细：静态守门", () => 
   });
 
   it("右栏对象头与证据树按 §5.5 重排：关系胶囊、卡片、固定 58px 列宽、仅突出启发式/测试", () => {
-    const inspector = read("../shell/RightInspector.tsx");
+    const inspector = read("../panels/SourceEvidencePanel.tsx");
     expect(inspector).toContain('role="group" aria-label="按关系类型筛选引用"');
     expect(inspector).toContain("relationFilter === item.relation");
     expect(inspector).toContain('className="evidence-pair-head"');

@@ -6,7 +6,7 @@
  * warn 档默认不出图，点「仍然渲染」后由视图在本组筛选参数内记住选择。
  */
 interface Props {
-  /** dataBudgetAssessment / contractBudgetAssessment 给出的 warn 档说明。 */
+  /** 各视图预算评估给出的 warn 档说明。 */
   message: string;
   onForce(): void;
 }

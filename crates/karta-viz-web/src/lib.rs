@@ -30,8 +30,8 @@ use karta_view::{
     ContributingOptions, DataModelOptions, DomainAssignment, DomainEngineOptions, DomainOptions,
     EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
     HierarchyTreeMode, IncrementalDomainCache, TreemapOptions, arch_init_draft, architecture_view,
-    audit_overlay, business_flow_view, butterfly_view, contracts_view, contributing_view,
-    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
+    audit_overlay, business_flow_view, butterfly_view, contracts_view_with_context,
+    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
     domain_model_view_with_spec, dsm_view, events_view, export_view, human_patch, impact_overlay,
     treemap_view_with_spec,
 };
@@ -205,7 +205,22 @@ impl VizEngine {
     /// 接口契约与跨端通信图;纯内存投影,不读源码或制品。
     pub fn contracts(&self, options_json: &str) -> Result<String, JsValue> {
         let options: ContractOptions = parse_or_default(options_json)?;
-        to_json(contracts_view(&self.graph, &options))
+        let spec = self
+            .domain_cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.spec().cloned());
+        let effects = self
+            .graph
+            .flow_index
+            .as_ref()
+            .map(|flow| &flow.effect_summary);
+        to_json(contracts_view_with_context(
+            &self.graph,
+            effects,
+            spec.as_ref(),
+            &options,
+        ))
     }
 
     /// 数据模型与表读写所有权图;纯内存投影,不读 `.sql`/ORM 文件,也不解析 SQL。
@@ -753,12 +768,93 @@ mod tests {
     }
 
     #[test]
+    fn contracts_reuse_cached_spec_and_same_graph_flow_effects() {
+        use karta_model::{Confidence, Edge, Node};
+        let mut graph = Graph::new();
+        graph.add_node(Node {
+            doc: None,
+            deprecated: false,
+            id: "endpoint:http:GET:/api/orders".into(),
+            label: "GET /api/orders".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: "src/api.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: Some("rust".into()),
+        });
+        graph.add_node(Node {
+            doc: None,
+            deprecated: false,
+            id: "src/api.rs::orders".into(),
+            label: "orders".into(),
+            kind: NodeKind::Function,
+            file: "src/api.rs".into(),
+            line: 2,
+            end_line: 2,
+            signature: Some("fn orders() -> Vec<Order>".into()),
+            language: Some("rust".into()),
+        });
+        graph.add_edge(Edge {
+            src: "endpoint:http:GET:/api/orders".into(),
+            dst: "src/api.rs::orders".into(),
+            relation: Relation::HandledBy,
+            confidence: Confidence::Extracted,
+            file: Some("src/api.rs".into()),
+            line: 1,
+            scope: Default::default(),
+            provenance: Default::default(),
+        });
+        graph.set_flow_index(Some(karta_model::effects::FlowIndex {
+            effect_summary: karta_model::effects::EffectSummaryTable {
+                summaries: std::collections::BTreeMap::from([(
+                    "src/api.rs::orders".into(),
+                    karta_model::effects::CompactEffectSummary {
+                        symbol_id: 0,
+                        must_bits: 1 << karta_model::pipeline::EffectKind::DbRead.bit(),
+                        may_bits: 0,
+                        mutated_params: 0,
+                        tx_flags: 0,
+                        scc_id: 0,
+                        is_pure_utility: false,
+                        resource_range: (0, 1),
+                    },
+                )]),
+                resource_pool: vec!["db_read:orders".into()],
+                resource_modalities: vec![karta_model::effects::EffectModality::Must],
+            },
+            ..Default::default()
+        }));
+        let file = GraphFile::from_graph(&graph, "");
+        let engine = VizEngine::new(&serde_json::to_string(&file).unwrap(), None).unwrap();
+        engine
+            .domains(
+                r#"{"version":2,"mode":"allowlist","domains":[{"id":"api","kind":"closed","include_globs":["src/**"]}]}"#,
+                "",
+            )
+            .unwrap();
+        let view: serde_json::Value = serde_json::from_str(&engine.contracts("").unwrap()).unwrap();
+        assert_eq!(view["endpoints"][0]["domain_id"], "api");
+        assert_eq!(view["groups"][0]["id"], "contract-group:domain:api");
+        assert_eq!(
+            view["endpoints"][0]["effects"]["reads_tables"][0]["resource"],
+            "orders"
+        );
+        assert_eq!(
+            view["endpoints"][0]["handler_signatures"][0],
+            "fn orders() -> Vec<Order>"
+        );
+    }
+
+    #[test]
     fn butterfly_serializes_side_aware_edges_in_memory() {
         use karta_model::{Confidence, Edge, Node, NodeKind, Relation};
 
         let mut graph = Graph::new();
         for id in ["src/lib.rs::focus", "src/lib.rs::shared"] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.to_string(),
                 label: id.to_string(),
                 kind: NodeKind::Function,
@@ -874,6 +970,8 @@ mod tests {
         for path in ["alpha/a.rs", "alpha/b.rs", "alpha/c.rs", "gamma/solo.rs"] {
             graph.add_node(Node::file_with_meta(path, 10, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{path}::run"),
                 label: "run".into(),
                 kind: NodeKind::Function,
@@ -991,6 +1089,8 @@ mod tests {
         ] {
             graph.add_node(Node::file_with_meta(file, 20, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::run"),
                 label: "run".into(),
                 kind: NodeKind::Function,
@@ -1008,6 +1108,8 @@ mod tests {
             ("services/billing.rs", "BillingService", 7),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::{name}"),
                 label: name.into(),
                 kind: NodeKind::Struct,
@@ -1226,6 +1328,8 @@ mod tests {
             ("src/lib.rs::Item", "Item", NodeKind::Struct, 7),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind,
@@ -1292,6 +1396,8 @@ mod tests {
             ("src/main.rs::run", "run", 5),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -1410,6 +1516,8 @@ mod tests {
             ("src/b/two.rs::two", "two", "src/b/two.rs"),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -1488,6 +1596,8 @@ mod tests {
         ];
         for (id, file, line, signature) in endpoints {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: endpoint_label_from_id(id).unwrap_or_default(),
                 kind: NodeKind::ApiEndpoint,
@@ -1508,6 +1618,8 @@ mod tests {
             ("server/api.rs::api", "api", "server/api.rs", 12),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -1605,6 +1717,8 @@ mod tests {
         let mut add_table = |name: &str, file: &str, line: u32, signature: Option<&str>| {
             let id = table_id(name).expect("表 ID");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.clone(),
                 label: name.to_string(),
                 kind: NodeKind::DbTable,
@@ -1655,6 +1769,8 @@ mod tests {
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -1768,6 +1884,8 @@ mod tests {
         ] {
             graph.add_node(Node::file(file));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: id.rsplit("::").next().unwrap_or(id).into(),
                 kind: NodeKind::Function,
@@ -1836,6 +1954,8 @@ mod tests {
         ] {
             graph.add_node(Node::file_with_meta(path, 12, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: name.into(),
                 kind: NodeKind::Function,
@@ -1894,6 +2014,8 @@ mod tests {
             ("src/lib.rs::handle", "src/lib.rs", 9),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: id.rsplit("::").next().unwrap_or(id).into(),
                 kind: NodeKind::Function,
@@ -1905,6 +2027,8 @@ mod tests {
             });
         }
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "event:kafka:order.created".into(),
             label: "kafka:order.created".into(),
             kind: NodeKind::EventChannel,

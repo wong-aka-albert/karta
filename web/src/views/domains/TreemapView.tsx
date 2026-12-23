@@ -64,7 +64,7 @@ interface Props {
   impact: ImpactOverlay | null;
   onNode(node: InspectorNode): void;
   onDrill(node: TreemapNode): void;
-  /** 投影口径由 LeftSidebar 写同一份 ViewRecipe；省略时按视角默认口径。 */
+  /** 投影口径由 TreemapControls 写同一份 ViewRecipe；省略时按视角默认口径。 */
   recipe?: ViewRecipe;
   onRecipe?(recipe: ViewRecipe): void;
 }

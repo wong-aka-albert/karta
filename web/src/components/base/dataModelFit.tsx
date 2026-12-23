@@ -26,6 +26,7 @@ import {
   type Node,
 } from "@xyflow/react";
 import { layoutSignature } from "../../hooks/useInteractiveGraph";
+import type { GraphDirection } from "../../shared/graphDirection";
 
 /**
  * 与 ReactFlow 的 `fitViewOptions` 同一口径。
@@ -52,10 +53,12 @@ export function dataModelFitIdentity(input: {
   focusTable: string | null;
   hops: number;
   nodes: ReadonlyArray<Node>;
+  direction?: GraphDirection;
 }): string | null {
   if (input.nodes.length === 0) return null;
   return [
     input.mode,
+    input.direction ?? "RIGHT",
     input.focusTable ?? "-",
     `h${input.hops}`,
     layoutSignature(input.nodes),
@@ -98,8 +101,10 @@ interface ControllerProps {
   nodeCount: number;
   /** 手动适配序号：变化即在同一身份下强制再适配一次。 */
   request?: number;
-  /** 适配留白；缺省沿用共享口径 0.1，GraphStage 固定传 0.12。 */
+  /** 适配留白；缺省沿用共享口径 0.1，GraphStage 默认传 0.12。 */
   fitPadding?: number;
+  /** 可选的初始适配可读缩放下限；手动 Fit 仍可看全图。 */
+  minZoom?: number;
 }
 
 /**
@@ -109,7 +114,7 @@ interface ControllerProps {
  * 数据模型、事件流、逻辑反射共用同一套口径：身份来自布局坐标签名，
  * hover/选中/overlay/拖拽都不改身份，因此不会重置用户的缩放与平移。
  */
-export function LayoutFitController({ identity, nodeCount, request = 0, fitPadding }: ControllerProps) {
+export function LayoutFitController({ identity, nodeCount, request = 0, fitPadding, minZoom }: ControllerProps) {
   const flow = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const containerReady = useStore((state) => state.width > 0 && state.height > 0);
@@ -129,10 +134,12 @@ export function LayoutFitController({ identity, nodeCount, request = 0, fitPaddi
     if (identity === null || !shouldFitDataModel(gate)) return;
     // 先记账再适配：fitView 是异步（rAF）结算的，重复触发不能排队。
     fitted.current = { identity, request };
-    void flow.fitView(fitPadding === undefined
-      ? DATA_MODEL_FIT_OPTIONS
-      : { ...DATA_MODEL_FIT_OPTIONS, padding: fitPadding });
-  }, [containerReady, fitPadding, flow, identity, nodeCount, nodesInitialized, request, storeNodeCount]);
+    void flow.fitView({
+      ...DATA_MODEL_FIT_OPTIONS,
+      ...(fitPadding === undefined ? {} : { padding: fitPadding }),
+      ...(minZoom === undefined ? {} : { minZoom }),
+    });
+  }, [containerReady, fitPadding, flow, identity, minZoom, nodeCount, nodesInitialized, request, storeNodeCount]);
 
   return null;
 }

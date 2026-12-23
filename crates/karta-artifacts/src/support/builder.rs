@@ -27,7 +27,8 @@ use std::collections::BTreeSet;
 
 use karta_index::route::{RouteTrie, Segments};
 use karta_index::{
-    FileFragment, Mount, UnresolvedRef, canonical_node, http_endpoint_id, normalize_http_method,
+    FileFragment, Mount, UnresolvedRef, canonical_node, canonical_node_with_meta, http_endpoint_id,
+    normalize_http_method,
 };
 use karta_model::{Confidence, Edge, Node, NodeKind, Provenance, Relation};
 
@@ -131,15 +132,30 @@ impl<'a> Builder<'a> {
         });
     }
 
-    /// 产出端点节点;同一 ID 只留第一次(扫描按行序,故保留最早定义行)。
+    /// 产出端点节点;同一 ID 只留第一次(扫描按行序,故保留最早定义行),并透传
+    /// 契约文档摘要与显式废弃标记。
     ///
     /// 返回 `true` 表示本次新加,调用方可以据此决定是否继续补边。
-    pub(crate) fn endpoint(&mut self, id: &str, line: u32, signature: Option<&str>) -> bool {
+    pub(crate) fn endpoint_with_meta(
+        &mut self,
+        id: &str,
+        line: u32,
+        signature: Option<&str>,
+        doc: Option<&str>,
+        deprecated: bool,
+    ) -> bool {
         if !self.endpoints.insert(id.to_string()) {
             return false;
         }
-        let Some(node) = canonical_node(NodeKind::ApiEndpoint, id, self.file, line, signature)
-        else {
+        let Some(node) = canonical_node_with_meta(
+            NodeKind::ApiEndpoint,
+            id,
+            self.file,
+            line,
+            signature,
+            doc,
+            deprecated,
+        ) else {
             self.endpoints.remove(id);
             return false;
         };
@@ -147,17 +163,20 @@ impl<'a> Builder<'a> {
         true
     }
 
-    /// 登记一条 HTTP 路由:端点节点 + 段前缀 Trie 一次性完成。
+    /// 登记一条 HTTP 路由:端点节点 + 段前缀 Trie 一次性完成,并透传路由注册处的
+    /// 显式废弃标记等元数据。
     ///
     /// 返回 `(端点 ID, 是否首次注册)`。归一之后相同的 pattern(`/users/:id` 与
     /// `/users/{userId}`)只留第一次,调用方据此不再补第二条 `handled_by`;
     /// 端点身份仍由 [`karta_index::http_endpoint_id`] 决定:段归一读不全时**只是不参与
     /// 段匹配**,端点本身照常产出(宁漏不猜,但不丢可核实的端点)。
-    pub(crate) fn route(
+    pub(crate) fn route_with_meta(
         &mut self,
         method: &str,
         raw_path: &str,
         line: u32,
+        doc: Option<&str>,
+        deprecated: bool,
     ) -> Option<(String, bool)> {
         let method = normalize_http_method(method)?;
         let id = http_endpoint_id(&method, raw_path)?;
@@ -165,7 +184,7 @@ impl<'a> Builder<'a> {
         // 端点身份仍由 `http_endpoint_id` 决定,可核实的端点照常产出。
         let pattern_new =
             Segments::parse(raw_path).is_none_or(|segments| self.routes.insert(&method, &segments));
-        let first = self.endpoint(&id, line, None) && pattern_new;
+        let first = self.endpoint_with_meta(&id, line, None, doc, deprecated) && pattern_new;
         Some((id, first))
     }
 

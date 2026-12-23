@@ -75,7 +75,7 @@ export function sliceWindow(
 /**
  * 纯浏览器环境的远端源码读取（源站只需支持 CORS，通常是 `raw.githubusercontent.com`）。
  *
- * 两条约束来自 UI 契约（`RightInspector` 的 `loadEarlier` / `loadLater` / 查看完整文件）：
+ * 两条约束来自 UI 契约（`SourceEvidencePanel` 的 `loadEarlier` / `loadLater` / 查看完整文件）：
  * 1. `total_lines` 必须真实——它决定「下方还有没有行」，所以整份读取，不流式掐断；
  * 2. 翻上下文不该重复下载——当前文件全文留一个槽，窗口切换只是字符串切片。
  *

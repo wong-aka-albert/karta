@@ -52,6 +52,8 @@ fn add_symbol(graph: &mut Graph, path: &str, label: &str, kind: NodeKind) -> Str
     }
     let id = format!("{path}::{label}");
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.clone(),
         label: label.into(),
         kind,
@@ -118,6 +120,8 @@ fn layered_fixture(extended: bool) -> Fixture {
         let controller_path = format!("src/controllers/{business}.rs");
         let endpoint = format!("endpoint:http:POST:/api/{business}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: endpoint.clone(),
             label: format!("POST /api/{business}"),
             kind: NodeKind::ApiEndpoint,
@@ -136,6 +140,8 @@ fn layered_fixture(extended: bool) -> Fixture {
         );
         let table = format!("table:{business}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: table.clone(),
             label: business.into(),
             kind: NodeKind::DbTable,
@@ -776,8 +782,8 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
     assert_eq!(spec.version, 2);
     assert_eq!(
         spec.domains.len(),
-        32,
-        "根配置应为 18 个仓级领域 + core/parsers 两个纯容器 + 12 个前端分域领域"
+        33,
+        "根配置应为 18 个仓级领域 + core/parsers 两个纯容器 + 13 个前端分域领域"
     );
 
     // 声明域参照的配置合约：ID 唯一、叶域都有归属规则、纯容器必须有子域、关键真实路径能落到声明域。
@@ -838,6 +844,12 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
         ("web/src/state/navCategories.ts", "web_state"),
         ("web/src/layout/alluvialLayout.ts", "web_layout"),
         ("web/src/components/shell/GraphStage.tsx", "web_shell"),
+        ("web/src/views/contracts/ContractsView.tsx", "web_contracts"),
+        (
+            "web/src/views/data-model/DataModelView.tsx",
+            "web_data_model",
+        ),
+        ("web/src/views/events/EventsView.tsx", "web_events"),
         (
             "web/src/views/domains/DomainGovernanceView.tsx",
             "web_domains",
@@ -882,6 +894,8 @@ fn add_language_symbol(
     }
     let id = format!("{path}::{label}");
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.clone(),
         label: label.into(),
         kind,
@@ -906,6 +920,8 @@ fn add_language_symbol(
 
 fn add_table(graph: &mut Graph, table: &str) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: format!("table:{table}"),
         label: table.into(),
         kind: NodeKind::DbTable,
@@ -1053,6 +1069,8 @@ fn multilang_leak_fixture() -> MultilangFixture {
 
     let endpoint = "endpoint:http:POST:/api/orders".to_string();
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: endpoint.clone(),
         label: "POST /api/orders".into(),
         kind: NodeKind::ApiEndpoint,

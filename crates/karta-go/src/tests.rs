@@ -427,3 +427,95 @@ fn go_major_version_directories_use_the_previous_segment() {
     // 末段不是版本时保持末段,不因为路径里有 v2 目录就退段。
     assert_eq!(go_package_name("example.com/mod/v2/store"), "store");
 }
+
+#[test]
+fn go_doc_and_deprecated_comments_attach_to_functions() {
+    let source = r#"package svc
+
+// ReadUser loads a user. Extra sentence.
+// More detail on next line.
+func ReadUser() {}
+
+// OldAPI is old.
+//
+// Deprecated: use ReadUser instead.
+func OldAPI() {}
+
+// Deprecated: use ReadUser.
+func OnlyDeprecated() {}
+
+/* BlockDoc explains the block API. */
+func BlockDoc() {}
+
+func Plain() {}
+"#;
+    let fragment = fragment("svc/svc.go", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let read = by_label("ReadUser");
+    assert_eq!(read.doc.as_deref(), Some("ReadUser loads a user."));
+    assert!(!read.deprecated);
+    let old = by_label("OldAPI");
+    assert_eq!(old.doc.as_deref(), Some("OldAPI is old."));
+    assert!(old.deprecated);
+    let only = by_label("OnlyDeprecated");
+    assert_eq!(only.doc.as_deref(), Some("Deprecated: use ReadUser."));
+    assert!(only.deprecated);
+    let block = by_label("BlockDoc");
+    assert_eq!(
+        block.doc.as_deref(),
+        Some("BlockDoc explains the block API.")
+    );
+    assert!(!block.deprecated);
+    let plain = by_label("Plain");
+    assert_eq!(plain.doc, None);
+    assert!(!plain.deprecated);
+}
+
+#[test]
+fn struct_type_signature_summarizes_fields_and_embedded_types() {
+    let source = r#"
+package model
+
+type User struct {
+	ID int
+	Name, Alias string `json:"name"`
+	Tags []string
+	Meta map[string]any
+	Base
+	*pkg.Embedded
+}
+
+type Temp int
+type Doer interface { Do() }
+type Empty struct{}
+"#;
+    let fragment = fragment("pkg/model/model.go", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let user = by_label("User");
+    assert_eq!(user.kind, karta_model::NodeKind::Struct);
+    assert_eq!(
+        user.signature.as_deref(),
+        Some(
+            "ID: int, Name: string, Alias: string, Tags: []string, Meta: map[string]any, Base, *pkg.Embedded"
+        )
+    );
+    let temp = by_label("Temp");
+    assert_eq!(temp.kind, karta_model::NodeKind::TypeAlias);
+    assert_eq!(temp.signature.as_deref(), Some("Temp int"));
+    let doer = by_label("Doer");
+    assert_eq!(doer.kind, karta_model::NodeKind::Trait);
+    assert_eq!(doer.signature.as_deref(), Some("Doer interface"));
+    assert_eq!(by_label("Empty").signature, None);
+}

@@ -2,10 +2,9 @@
  * 视图：业务流程与状态（`#v=flow`）——Phase 3 的统一业务流工作台。
  *
  * 本文件包含:
- * - [`FlowView`] —入口选择页（按 HTTP/RPC/MCP/Event/Handler/主程序/公开 API 置顶分组）
- *   与四种互补形态的同源渲染：横泳道 + Outcome Matrix（默认）/ 纵向时序 /
+ * - [`FlowView`] —四种互补形态的同源渲染：横泳道 + Outcome Matrix（默认）/ 纵向时序 /
  *   折叠决策树 / 精简副作用切片;
- * - [`FlowEntryPicker`] —入口候选分组卡片（`BusinessFlowView.candidates` 的唯一消费点）;
+ *   左栏 `FlowControls` 与画布共享同一份候选与流程投影;
  * - [`FlowBanners`] —降级/截断/源码过期横幅（降级绝不静默，ADR-3）。
  *
  * 硬约束:
@@ -14,7 +13,7 @@
  * - 布局仍在 Worker 里，本文件只组装参数、分派形态与转发证据（`file:line`）。
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { flowParams } from "../../state/params";
 import type { BusinessFlowView, DataClient, EntryCandidate, PathEdge } from "../../api/types";
 import { CanvasLegend } from "../../components/base/CanvasLegend";
@@ -35,10 +34,8 @@ import { FlowSideEffectSlice } from "./FlowSideEffectSlice";
 import { FlowSwimlane, visibleFlowSlice, type FlowHighlight } from "./FlowSwimlane";
 import { FlowToPathAction } from "../../components/base/viewActions";
 import {
-  ENTRY_KIND_ORDER,
   analysisModeLabel,
   decisionTreeCount,
-  entryKindIcon,
   entryKindLabel,
   flowBanners,
   inspectorFromFlowNode,
@@ -52,93 +49,15 @@ interface Props {
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
+  /** 与左栏入口选择器共享同一代候选与流程投影。 */
+  onViewData?(view: BusinessFlowView | null): void;
 }
-
-const ENTRY_PAGE_SIZE = 8;
 
 /**
  * 图例只出现在横泳道真画布形态上；CanvasLegend 统一落在右上角，不再占用顶栏。
  */
 export function flowLegendPlacement(mode: FlowRenderMode): "top-right" | null {
   return mode === "swimlane" ? "top-right" : null;
-}
-
-export function FlowEntryPicker({
-  view,
-  loading,
-  error,
-  recipe,
-  onRecipe,
-}: {
-  view: BusinessFlowView | null;
-  loading: boolean;
-  error: string | null;
-  recipe: ViewRecipe;
-  onRecipe(recipe: ViewRecipe): void;
-}) {
-  const entrySummary = view ? (
-    <MetricsPopover
-      title="业务流程入口候选"
-      summary={`${view.candidates.length} 入口候选`}
-      metrics={[
-        { label: "候选总数", value: view.candidates.length, hint: "按 HTTP/RPC/MCP → 事件 → Handler → 主程序 → 公开 API 置顶" },
-        { label: "当前筛选", value: `${recipe.flowDepth} 跳 · ${recipe.flowNodes} 节点上限`, hint: "在左栏「当前筛选 / 高级参数」调整" },
-        { label: "当前形态", value: recipe.flowMode, hint: "在左栏「投影与分组」切换四种形态" },
-      ]}
-    />
-  ) : undefined;
-  return (
-    <ViewShell
-      className="hub-picker entry-picker flow-entry-picker"
-      ariaLabel="业务流程入口候选"
-      {...(entrySummary ? { summaryPill: entrySummary } : {})}
-    >
-      <div className="hub-intro">
-        <span className="eyebrow">从入口开始</span>
-        <h2>从业务入口展开全生命周期</h2>
-        <p>
-          入口按 HTTP/RPC/MCP 端点 → 事件通道 → Handler → 主程序 → 公开 API 确定性置顶；
-          也可以按 Ctrl+K 搜索任意函数作为起点。
-        </p>
-      </div>
-      {loading && <div className="view-message"><span className="spinner" />正在发现业务入口…</div>}
-      {error && <div className="view-message error">入口发现失败：{error}</div>}
-      {view && ENTRY_KIND_ORDER.map((kind) => {
-        const candidates = view.candidates
-          .filter((entry) => entry.entry_kind === kind)
-          .slice(0, ENTRY_PAGE_SIZE);
-        if (candidates.length === 0) return null;
-        return (
-          <section className="entry-group" key={kind}>
-            <h3>
-              <span className="entry-kind-icon">{entryKindIcon(kind)}</span>
-              {entryKindLabel(kind)}
-              <span className="tabular">{view.candidates.filter((entry) => entry.entry_kind === kind).length}</span>
-            </h3>
-            <div className="hub-grid">
-              {candidates.map((entry, index) => (
-                <button
-                  key={entry.id}
-                  className="sem-fn"
-                  title={entry.id}
-                  onClick={() => onRecipe({ ...recipe, view: "flow", focus: entry.id })}
-                >
-                  <span className="hub-rank tabular">{String(index + 1).padStart(2, "0")}</span>
-                  <span className="kind-icon">{entryKindIcon(kind)}</span>
-                  <strong>{entry.label}</strong>
-                  <small title={`${entry.file}:${entry.line}`}>{shortPath(entry.file, 34)}:{entry.line}</small>
-                  <span className="degree-pill tabular">↑{entry.out_degree} · {entry.reachable_groups} 组</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        );
-      })}
-      {view && view.candidates.length === 0 && (
-        <div className="empty-state">没有发现业务入口；请用搜索指定任意函数，或先用 CLI 生成带 `flow_index` 的索引。</div>
-      )}
-    </ViewShell>
-  );
 }
 
 export function FlowBanners({ view }: { view: BusinessFlowView }) {
@@ -173,10 +92,14 @@ export function activeOutcomeId(
   return known(hoveredId) ?? known(lockedId);
 }
 
-export function FlowView({ client, recipe, onRecipe, onNode, onEdge }: Props) {
+export function FlowView({ client, recipe, onRecipe, onNode, onEdge, onViewData }: Props) {
   const params = useMemo(() => flowParams(recipe), [recipe]);
   const query = useData(() => client.flow(params), [client, params]);
   const view = query.data;
+  useEffect(() => {
+    onViewData?.(view ?? null);
+  }, [view, onViewData]);
+  useEffect(() => () => onViewData?.(null), [onViewData]);
   /**
    * Outcome Matrix 的两种联动状态（互相独立）:
    * - `lockedOutcome`：点击锁定，切换入口/行消失前一直有效；
@@ -204,13 +127,23 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge }: Props) {
 
   if (!recipe.focus) {
     return (
-      <FlowEntryPicker
-        view={view}
-        loading={query.loading}
-        error={query.error}
-        recipe={recipe}
-        onRecipe={onRecipe}
-      />
+      <ViewShell
+        className="business-flow-view flow-entry-empty"
+        ariaLabel="业务流程与状态"
+        summaryPill={view ? (
+          <MetricsPopover
+            title="业务流程入口候选"
+            summary={`${view.candidates.length} 入口候选`}
+            metrics={[{ label: "候选总数", value: view.candidates.length, hint: "在左栏搜索并选择真实业务入口" }]}
+          />
+        ) : undefined}
+      >
+        {query.loading && <div className="view-message"><span className="spinner" />正在发现业务入口…</div>}
+        {query.error && <div className="view-message error">入口发现失败：{query.error}</div>}
+        {!query.loading && !query.error && (
+          <div className="view-message">在左栏搜索并选择一个业务入口，主画布将展开其调用、分支终态与副作用。</div>
+        )}
+      </ViewShell>
     );
   }
   const backToEntries = () => onRecipe({ ...recipe, view: "flow", focus: null });

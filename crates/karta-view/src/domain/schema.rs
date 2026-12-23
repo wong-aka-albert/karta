@@ -106,6 +106,21 @@ pub enum EventChannelHealth {
     OrphanConsumer,
 }
 
+/// 跨边界单视图的三种投影模式。
+///
+/// 这里只收束工作台入口与 Recipe 状态，不把三种 core 查询/导出投影压成一张图。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryMode {
+    /// HTTP/RPC/MCP 端点及两端健康态。
+    #[default]
+    Contracts,
+    /// 表读写所有权与局部 ERD；更细的构图模式由 `data_mode` 选择。
+    DataModel,
+    /// 事件通道与发布/订阅双方。
+    Events,
+}
+
 /// 可序列化的视图类型；配方只保存语义状态，不保存屏幕坐标。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,12 +140,8 @@ pub enum ViewKind {
     Dsm,
     /// 文件指标 Treemap。
     Treemap,
-    /// 接口契约与跨端通信。
-    Contracts,
-    /// 数据模型与表读写所有权。
-    DataModel,
-    /// 异步事件流。
-    Events,
+    /// 接口、数据表与事件共享的跨边界工作台。
+    Boundaries,
 }
 
 /// 契约协议(视图 8 的过滤口径)。
@@ -185,6 +196,8 @@ pub enum DataViewMode {
 pub struct ViewRecipe {
     /// 当前视图。
     pub view: ViewKind,
+    /// 跨边界视图的投影模式；独立于数据模型内部的 ownership/erd 模式。
+    pub boundary_mode: BoundaryMode,
     /// 蝴蝶流焦点。
     pub focus: Option<String>,
     /// 路径起终点。
@@ -257,6 +270,7 @@ impl Default for ViewRecipe {
     fn default() -> Self {
         Self {
             view: ViewKind::Architecture,
+            boundary_mode: BoundaryMode::Contracts,
             focus: None,
             from: None,
             to: None,

@@ -30,6 +30,8 @@ const view: ContractsView = {
   },
   client_groups: [],
   server_groups: [],
+  groups: [],
+  group_edges: [],
   endpoints: [],
   parties: [],
   edges: [],
@@ -46,6 +48,9 @@ function params(overrides: Partial<ContractParams> = {}): ContractParams {
     health: ["connected", "dangling_client"],
     scope: "crates/karta-viz-server",
     path_prefix: "/api/",
+    group_by: "path",
+    signal: null,
+    group: null,
     limit: 40,
     ...overrides,
   };
@@ -86,7 +91,7 @@ describe("HttpBridgeClient.contracts", () => {
     });
 
     const client = new HttpBridgeClient();
-    await expect(client.contracts(params())).resolves.toEqual(view);
+    await expect(client.contracts(params({ group: "contract-group:http:/api", signal: "read_write" }))).resolves.toEqual(view);
     expect(urls).toHaveLength(1);
 
     const url = new URL(urls[0]!, "http://localhost");
@@ -95,6 +100,9 @@ describe("HttpBridgeClient.contracts", () => {
     expect(url.searchParams.get("health")).toBe("connected,dangling_client");
     expect(url.searchParams.get("scope")).toBe("crates/karta-viz-server");
     expect(url.searchParams.get("path_prefix")).toBe("/api/");
+    expect(url.searchParams.get("group_by")).toBe("path");
+    expect(url.searchParams.get("signal")).toBe("read_write");
+    expect(url.searchParams.get("group")).toBe("contract-group:http:/api");
     expect(url.searchParams.get("limit")).toBe("40");
     expect(url.searchParams.get("hide_tests")).toBe("false");
     expect(url.searchParams.get("extracted_only")).toBe("true");
@@ -120,12 +128,13 @@ describe("HttpBridgeClient.contracts", () => {
     expect(url.searchParams.has("health")).toBe(false);
     expect(url.searchParams.has("scope")).toBe(false);
     expect(url.searchParams.has("path_prefix")).toBe(false);
+    expect(url.searchParams.has("group")).toBe(false);
     expect(url.searchParams.get("limit")).toBe("100");
   });
 });
 
 describe("WASM ContractOptions 口径", () => {
-  it("组装 core ContractOptions 的 filters/protocols/health/scope/path_prefix/limit", () => {
+  it("组装 core ContractOptions 的 filters/protocols/health/scope/path_prefix/group_by/signal/group/limit", () => {
     const source = params();
     expect(contractOptions(source)).toEqual({
       filters: {
@@ -137,6 +146,9 @@ describe("WASM ContractOptions 口径", () => {
       health: ["connected", "dangling_client"],
       scope: "crates/karta-viz-server",
       path_prefix: "/api/",
+      group_by: "path",
+      signal: null,
+      group: null,
       limit: 40,
     });
   });
@@ -150,11 +162,14 @@ describe("WASM ContractOptions 口径", () => {
     expect(source.health).toEqual(["connected", "dangling_client"]);
     expect(Object.keys(options).sort()).toEqual([
       "filters",
+      "group",
+      "group_by",
       "health",
       "limit",
       "path_prefix",
       "protocols",
       "scope",
+      "signal",
     ]);
   });
 

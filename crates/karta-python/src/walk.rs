@@ -47,7 +47,8 @@ use std::collections::hash_map::Entry;
 use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
 use karta_model::{NodeId, NodeKind, Relation};
 use karta_treesitter::{
-    Tree, TsNode, end_line_of, line_of, named_children, signature_of, text_of, text_opt,
+    Tree, TsNode, compact_text, compact_type_text, doc_summary, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
 };
 
 use crate::builtins::is_builtin;
@@ -161,7 +162,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.builder.file(), self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = signature_of(node, None, self.source, SIGNATURE_LIMIT);
+        let signature = python_class_summary(node, self.source);
         self.builder.push_symbol(
             id.clone(),
             &name,
@@ -209,8 +210,17 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         let id = make_symbol_id(self.builder.file(), &scope, &name);
         let line = line_of(node);
         let signature = signature_of(node, None, self.source, SIGNATURE_LIMIT);
-        self.builder
-            .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
+        let (doc, deprecated) = self.python_function_metadata(node);
+        self.builder.push_symbol_with_meta(
+            id.clone(),
+            &name,
+            kind,
+            line,
+            end_line_of(node),
+            signature,
+            doc,
+            deprecated,
+        );
         self.builder
             .push_edge(parent.clone(), id.clone(), Relation::Contains, line);
         self.note_type(&name, &id);
@@ -246,6 +256,38 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                 bases,
             });
         }
+    }
+
+    // ---- 函数文档与废弃标记 ---------------------------------------------------
+
+    /// 读取 Python 函数的 docstring 首句与显式废弃标记。
+    ///
+    /// - 文档:函数体首个语句若是字符串字面量,取规范化首句;
+    /// - 废弃:`@deprecated` / `@warnings.deprecated` / `@typing_extensions.deprecated`
+    ///   装饰器,或 docstring 首段 `Deprecated:` 标记。
+    fn python_function_metadata(&self, node: TsNode<'tree>) -> (Option<String>, bool) {
+        let mut deprecated = false;
+        if let Some(parent) = node.parent()
+            && parent.kind() == "decorated_definition"
+        {
+            for decorator in named_children(parent) {
+                if decorator.kind() == "decorator"
+                    && python_deprecation_decorator(&text_of(decorator, self.source))
+                {
+                    deprecated = true;
+                }
+            }
+        }
+        let Some(raw) = python_docstring(node, self.source) else {
+            return (None, deprecated);
+        };
+        if raw
+            .lines()
+            .any(|line| line.trim_start().starts_with("Deprecated:"))
+        {
+            deprecated = true;
+        }
+        (doc_summary(&raw), deprecated)
     }
 
     // ---- 字段 ---------------------------------------------------------------
@@ -700,6 +742,42 @@ impl<'a, 'tree> Walker<'a, 'tree> {
     }
 }
 
+/// Python class → 类体直接级属性摘要:`x: T` → `x: T`,`x = ...` → `x`;无属性 → `None`。
+///
+/// 只看类体直接语句里的裸标识符赋值;方法、文档字符串、嵌套类与 `self.x` 都不算。
+fn python_class_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let mut items = Vec::new();
+    for statement in named_children(body) {
+        if statement.kind() != "expression_statement" {
+            continue;
+        }
+        for child in named_children(statement) {
+            if child.kind() != "assignment" {
+                continue;
+            }
+            let Some(left) = child.child_by_field_name("left") else {
+                continue;
+            };
+            if left.kind() != "identifier" {
+                continue;
+            }
+            let Some(name) = compact_text(&text_of(left, source)) else {
+                continue;
+            };
+            let item = match child.child_by_field_name("type") {
+                Some(ty) => match compact_type_text(&text_of(ty, source)) {
+                    Some(ty) => format!("{name}: {ty}"),
+                    None => continue,
+                },
+                None => name,
+            };
+            items.push(item);
+        }
+    }
+    join_summary(&items)
+}
+
 /// 类定义里的直接基类短名(`class Store(Base, mixins.Mixin)` → `["Base", "Mixin"]`)。
 ///
 /// 单文件只可能解析到模块级的类节点:点分基类取最后一段,泛型基类去掉 `[...]`,
@@ -1012,6 +1090,52 @@ fn constructed_type(node: TsNode<'_>, source: &str) -> Option<String> {
         _ => return None,
     };
     short_type_name(&name)
+}
+
+/// 装饰器是否显式声明废弃(仅认标准/常用路径,不猜自定义名字)。
+fn python_deprecation_decorator(text: &str) -> bool {
+    let Some(body) = text.trim().strip_prefix('@') else {
+        return false;
+    };
+    let end = body
+        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.')))
+        .unwrap_or(body.len());
+    matches!(
+        body.get(..end),
+        Some("deprecated" | "warnings.deprecated" | "typing_extensions.deprecated")
+    )
+}
+
+/// 取函数体首条语句的 docstring 内容(去引号与 `r`/`u` 前缀)。
+fn python_docstring(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    for statement in named_children(body) {
+        match statement.kind() {
+            "comment" => continue,
+            "expression_statement" => {
+                let string = named_children(statement)
+                    .into_iter()
+                    .find(|child| child.kind() == "string")?;
+                let raw = text_of(string, source);
+                return python_string_content(&raw);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Python 字符串字面量 → 内容(支持三引号/单双引号与 `r`/`u`/`R`/`U` 前缀)。
+fn python_string_content(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let body = trimmed.trim_start_matches(['r', 'R', 'u', 'U']);
+    for quote in ["\"\"\"", "'''", "\"", "'"] {
+        if let Some(rest) = body.strip_prefix(quote) {
+            let inner = rest.strip_suffix(quote)?;
+            return Some(inner.to_string());
+        }
+    }
+    None
 }
 
 /// 声明里的名字:`name` 字段 → `declarator` 字段 → 第一个标识符。

@@ -213,6 +213,22 @@ impl<'a> FragmentBuilder<'a> {
         end_line: u32,
         signature: Option<String>,
     ) -> NodeId {
+        self.push_symbol_with_meta(id, name, kind, line, end_line, signature, None, false)
+    }
+
+    /// 同 [`Self::push_symbol`],并透传源码文档摘要与显式废弃标记。
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_symbol_with_meta(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        kind: NodeKind,
+        line: u32,
+        end_line: u32,
+        signature: Option<String>,
+        doc: Option<String>,
+        deprecated: bool,
+    ) -> NodeId {
         self.nodes.push(Node {
             id: id.clone(),
             label: name.to_string(),
@@ -222,6 +238,8 @@ impl<'a> FragmentBuilder<'a> {
             end_line: end_line.max(line),
             signature,
             language: Some(self.language.to_string()),
+            doc,
+            deprecated,
         });
         self.known.insert(id.clone());
         self.items.push(DeclaredItem {
@@ -907,5 +925,36 @@ mod tests {
         assert_eq!(fragment.nodes[0].end_line, 7);
         assert_eq!(fragment.nodes[0].language.as_deref(), Some("python"));
         assert!(fragment.nodes[0].signature.is_none());
+    }
+
+    #[test]
+    fn push_symbol_with_meta_passes_doc_and_deprecated() {
+        let mut builder = FragmentBuilder::new("a.rs", "rust");
+        builder.push_symbol_with_meta(
+            "a.rs::old".into(),
+            "old",
+            NodeKind::Function,
+            3,
+            5,
+            Some("fn old()".into()),
+            Some("Old API.".into()),
+            true,
+        );
+        builder.push_symbol("a.rs::new".into(), "new", NodeKind::Function, 7, 9, None);
+        let fragment = builder.finish();
+        let old = fragment
+            .nodes
+            .iter()
+            .find(|node| node.id == "a.rs::old")
+            .expect("old node");
+        assert_eq!(old.doc.as_deref(), Some("Old API."));
+        assert!(old.deprecated);
+        let new = fragment
+            .nodes
+            .iter()
+            .find(|node| node.id == "a.rs::new")
+            .expect("new node");
+        assert_eq!(new.doc, None);
+        assert!(!new.deprecated);
     }
 }

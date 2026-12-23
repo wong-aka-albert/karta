@@ -49,6 +49,8 @@ fn call_edge(src: &str, dst: &str, line: u32) -> Edge {
 
 fn function_node(id: &str) -> Node {
     Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: id.rsplit("::").next().unwrap_or(id).to_string(),
         kind: NodeKind::Function,
@@ -237,6 +239,8 @@ fn flow_graph() -> Graph {
     let mut graph = Graph::new();
     for (id, line) in [("guarded", 1), ("all_exit", 20)] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: id.into(),
             kind: NodeKind::Function,
@@ -365,6 +369,8 @@ fn mount_rewrite_updates_flow_fact_endpoint_ids() {
     let mut fragment = FileFragment {
         nodes: vec![
             Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::router"),
                 label: "router".into(),
                 kind: NodeKind::Function,
@@ -375,6 +381,8 @@ fn mount_rewrite_updates_flow_fact_endpoint_ids() {
                 language: Some("rust".into()),
             },
             Node {
+                doc: None,
+                deprecated: false,
                 id: local.clone(),
                 label: "GET /posts".into(),
                 kind: NodeKind::ApiEndpoint,
@@ -457,6 +465,8 @@ impl Extractor for MarkerExtractor {
         let mut fragment = FileFragment::default();
         let function = format!("{}::router", file.path);
         fragment.nodes.push(Node {
+            doc: None,
+            deprecated: false,
             id: function.clone(),
             label: "router".into(),
             kind: NodeKind::Function,
@@ -472,6 +482,8 @@ impl Extractor for MarkerExtractor {
                 let id = karta_index::http_endpoint_id("GET", path.trim())
                     .unwrap_or_else(|| panic!("非法端点标记: {line}"));
                 fragment.nodes.push(Node {
+                    doc: None,
+                    deprecated: false,
                     id: id.clone(),
                     label: "GET route".into(),
                     kind: NodeKind::ApiEndpoint,
@@ -661,6 +673,8 @@ fn frontend_interceptor_bound_to_a_does_not_leak_to_b() {
     let right = "endpoint:http:GET:/b";
     for id in [left, right] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: id.into(),
             kind: NodeKind::ApiEndpoint,
@@ -672,6 +686,8 @@ fn frontend_interceptor_bound_to_a_does_not_leak_to_b() {
         });
     }
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "web/src/api.ts::caller".into(),
         label: "caller".into(),
         kind: NodeKind::Function,
@@ -725,6 +741,8 @@ fn include_callers_prefix_obeys_max_steps_and_updates_lane_counts() {
     let mut graph = Graph::new();
     let handler = "src/routes.rs::get_user".to_string();
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: handler.clone(),
         label: "get_user".into(),
         kind: NodeKind::Function,
@@ -736,6 +754,8 @@ fn include_callers_prefix_obeys_max_steps_and_updates_lane_counts() {
     });
     let endpoint = "endpoint:http:GET:/api/users".to_string();
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: endpoint.clone(),
         label: "GET /api/users".into(),
         kind: NodeKind::ApiEndpoint,
@@ -759,6 +779,8 @@ fn include_callers_prefix_obeys_max_steps_and_updates_lane_counts() {
         let file = format!("web/src/caller{index}.ts");
         let caller = format!("{file}::call{index}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: caller.clone(),
             label: format!("call{index}"),
             kind: NodeKind::Function,

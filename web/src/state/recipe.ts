@@ -1,6 +1,8 @@
 import type {
-  ContractHealth,
+  ContractDisplay,
+  ContractGroupBy,
   ContractProtocol,
+  ContractSignalFilter,
   DataViewMode,
   DsmGranularity,
   DsmSequencing,
@@ -106,13 +108,15 @@ export interface ViewRecipe {
   flowMode: FlowRenderMode;
   /** 接口契约协议筛选；空数组表示全部。 */
   contractProtocols: ContractProtocol[];
-  /** 契约健康态筛选；空数组表示全部。 */
-  contractHealth: ContractHealth[];
-  /** 作用域前缀（匹配调用方/处理方或端点定义文件）。 */
-  contractScope: string | null;
-  /** 端点路径/名称前缀。 */
-  contractPathPrefix: string | null;
-  /** 端点数预算（10..=200）。 */
+  contractGroupBy: ContractGroupBy;
+  contractSignal: ContractSignalFilter | null;
+  /** 契约三层展示：L1 全景 overview / L2 分组 group（默认）/ L3 端点 endpoint。 */
+  contractDisplay: ContractDisplay;
+  contractSearch: string;
+  contractEndpoint: string | null;
+  /** 当前 L2 聚焦分组 ID（纯前端聚焦，不影响后端请求）；null 表示未聚焦分组。 */
+  contractGroup: string | null;
+  /** 诊断目录输出预算（10..=200），不控制单接口局部图。 */
   contractLimit: number;
   /** 契约视图独立隐藏测试开关；与 core `ContractOptions` 默认一致为 true。 */
   contractHideTests: boolean;
@@ -120,10 +124,14 @@ export interface ViewRecipe {
   dataMode: DataViewMode;
   /** ERD 焦点表（`table:orders` 或裸表名）；为 null 时由 core 确定性自动选。 */
   dataFocusTable: string | null;
+  /** 表目录的纯前端模糊搜索（按表名/列名/读写函数过滤，不改变 core 请求）。 */
+  dataSearch: string;
   /** 数据模型作用域前缀（匹配表定义位置或读/写方位置）。 */
   dataScope: string | null;
   /** 只保留被 2 个及以上顶层分组共写的表。 */
   dataSharedWritesOnly: boolean;
+  /** 只显示无 DDL/ORM 定义的隐式表：纯前端目录/投影切片，UI 上与共写筛选互斥。 */
+  dataImplicitOnly: boolean;
   /** ERD 外键展开跳数（1..=2）。 */
   dataErdHops: number;
   /** 表节点预算（10..=200）。 */
@@ -132,6 +140,10 @@ export interface ViewRecipe {
   dataHideTests: boolean;
   /** Treemap 视角：物理目录分布 / 逻辑域热点。 */
   treemapMode: TreemapMode;
+  /** 事件通道目录的纯前端模糊搜索（不改变 core 请求）。 */
+  eventsSearch: string;
+  /** 当前聚焦的事件通道 ID（纯前端选中，不改变 core 请求）。 */
+  eventChannel: string | null;
   /** 事件流协议家族筛选；空数组表示全部。 */
   eventsBrokers: Array<"kafka" | "amqp" | "nats" | "redis" | "bus">;
   /** 事件通道健康态筛选；空数组表示全部。 */
@@ -237,19 +249,26 @@ export function defaultRecipe(): ViewRecipe {
     flowShowPure: false,
     flowMode: "swimlane",
     contractProtocols: [],
-    contractHealth: [],
-    contractScope: null,
-    contractPathPrefix: null,
-    contractLimit: 100,
+    contractGroupBy: "route_file",
+    contractSignal: null,
+    contractDisplay: "group",
+    contractSearch: "",
+    contractEndpoint: null,
+    contractGroup: null,
+    contractLimit: 200,
     contractHideTests: true,
     dataMode: "ownership",
     dataFocusTable: null,
+    dataSearch: "",
     dataScope: null,
     dataSharedWritesOnly: false,
+    dataImplicitOnly: false,
     dataErdHops: 1,
     dataLimit: 80,
     dataHideTests: true,
     treemapMode: "physical",
+    eventsSearch: "",
+    eventChannel: null,
     eventsBrokers: [],
     eventsHealth: [],
     eventsScope: null,
@@ -358,15 +377,31 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     flowShowPure: recipe.flowShowPure === true,
     flowMode: isFlowRenderMode(recipe.flowMode) ? recipe.flowMode : "swimlane",
     contractProtocols: uniqueSorted(recipe.contractProtocols),
-    contractHealth: uniqueSorted(recipe.contractHealth),
-    contractScope: recipe.contractScope?.trim() || null,
-    contractPathPrefix: recipe.contractPathPrefix?.trim() || null,
+    contractGroupBy: (["domain", "route_file", "path", "table"] as const).includes(recipe.contractGroupBy)
+      ? recipe.contractGroupBy
+      : "route_file",
+    contractSignal: (["dangling", "read_write", "overlap", "cross_domain", "unused", "deprecated"] as const)
+      .includes(recipe.contractSignal as ContractSignalFilter)
+      ? recipe.contractSignal
+      : null,
+    contractDisplay: recipe.contractDisplay === "overview"
+      || recipe.contractDisplay === "group"
+      || recipe.contractDisplay === "endpoint"
+      ? recipe.contractDisplay
+      : "group",
+    contractSearch: recipe.contractSearch,
+    contractEndpoint: recipe.contractEndpoint?.trim() || null,
+    contractGroup: recipe.contractGroup?.trim() || null,
     contractLimit: Math.max(10, Math.min(200, Math.round(recipe.contractLimit))),
     dataFocusTable: recipe.dataFocusTable?.trim() || null,
+    dataSearch: typeof recipe.dataSearch === "string" ? recipe.dataSearch : "",
     dataScope: recipe.dataScope?.trim() || null,
+    dataImplicitOnly: recipe.dataImplicitOnly === true,
     dataErdHops: Math.max(1, Math.min(2, Math.round(recipe.dataErdHops))),
     dataLimit: Math.max(10, Math.min(200, Math.round(recipe.dataLimit))),
     treemapMode: recipe.treemapMode === "logical" ? "logical" : "physical",
+    eventsSearch: typeof recipe.eventsSearch === "string" ? recipe.eventsSearch : "",
+    eventChannel: typeof recipe.eventChannel === "string" ? recipe.eventChannel.trim() || null : null,
     eventsBrokers: uniqueSorted(recipe.eventsBrokers),
     eventsHealth: uniqueSorted(recipe.eventsHealth),
     eventsScope: recipe.eventsScope?.trim() || null,

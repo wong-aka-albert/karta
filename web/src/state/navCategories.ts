@@ -2,17 +2,17 @@
  * 顶栏三大核心工作台、「工作台最近访问形态」记忆与锚定浮层的键盘语义。
  *
  * 本文件包含:
- * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个核心工作台与 10 个子视图的纯数据映射;
+ * - [`ViewCategory`]/[`VIEW_CATEGORIES`]/[`VIEW_LABELS`] —3 个工作台与 10 个平级一等视图的纯数据映射;
  * - [`VIEW_DESCRIPTIONS`]/[`subviewDescription`] —浮层里每个子视图的一句话说明;
  * - [`categoryOfView`]/[`isViewKind`]/[`viewsOfCategory`]/[`targetViewForCategory`] —纯函数派生，
  *   不改 URL 中扁平 `v=` 的语义;
  * - [`menuKeyCommand`] —浮层按键语义（Escape/Tab 关闭，↑↓←→/Home/End 组内移动）;
  * - [`createCategoryMemory`] —最近视图记忆;`localStorage` 不可用或写入失败时退化为内存记忆。
  *
- * 约束（ADR-2，`docs/three-core-views-design.md`）:
- * - 顶栏只有 3 个核心工作台：依赖全景 / 业务领域与治理 / 业务流程与状态；
- * - 10 个子形态全部内化为工作台里的「形态」，顺序即浮层顺序，首项是该工作台的默认形态；
- * - URL 的 `#v=` 取值为**子形态 ID**（`architecture` … `events`）；工作台由
+ * 约束（`docs/workbench-layout-spec.md` L0.2）:
+ * - 顶栏只有 3 个工作台：结构与依赖 / 业务领域与治理 / 业务流程与状态；
+ * - 10 个平级一等视图顺序即浮层顺序，首项是该工作台的默认视图；
+ * - URL 的 `#v=` 取值为**平级视图 ID**（`architecture` … `flow`）；工作台由
  *   [`categoryOfView`] 纯函数派生，URL 里不出现工作台 ID，也不存在别名或平行入口。
  */
 
@@ -39,9 +39,8 @@ export interface ViewCategoryMeta {
 export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
   {
     id: "dependencies",
-    label: "依赖全景",
-    summary: "多粒度复合拓扑、DSM 矩阵，以及契约/数据表/事件通道与符号关系的跨边界下钻",
-    // 图 1：复合拓扑 ↔ DSM ↔ 符号关系（邻域 / 路径）下钻 + 跨边界通道过滤。
+    label: "结构与依赖",
+    summary: "物理分层、依赖矩阵、接口契约、数据模型、异步事件与符号上下游关系",
     views: ["architecture", "dsm", "contracts", "data_model", "events", "butterfly"],
   },
   {
@@ -62,29 +61,29 @@ export const VIEW_CATEGORIES: readonly ViewCategoryMeta[] = [
 
 export const VIEW_LABELS: Record<ViewKind, string> = {
   architecture: "分层架构",
-  dsm: "DSM",
-  treemap: "Treemap",
-  events: "异步事件流",
-  flow: "业务流程",
-  butterfly: "符号关系",
-  domain_governance: "业务域边界",
-  alignment: "物理-逻辑 Alluvial",
+  dsm: "依赖矩阵",
   contracts: "接口契约",
   data_model: "数据模型",
+  events: "异步事件",
+  butterfly: "符号关系",
+  domain_governance: "业务域边界",
+  treemap: "代码体量图",
+  alignment: "物理-逻辑对齐",
+  flow: "业务流程",
 };
 
-/** 浮层条目的一句话说明；纯展示数据，不新增任何分类语义。 */
+/** 浮层条目的一句话说明；纯展示数据，与十个一等视图的职责一一对应。 */
 export const VIEW_DESCRIPTIONS: Record<ViewKind, string> = {
-  architecture: "分层与依赖推断出的模块层级（依赖全景默认形态）",
-  dsm: "模块 × 模块依赖矩阵与环路",
-  treemap: "按代码体积铺排并着色依赖",
-  events: "发布方 → 事件通道 → 消费方的异步消息链路",
-  flow: "从业务入口展开的请求管道、分支终态与副作用（四形态）",
-  butterfly: "单点上下游邻域扇面与两点最短依赖路径",
-  domain_governance: "Entrypoint / ExportedApi / Internal / DataAccess 四角色分区与 Shared Dock（默认）",
-  alignment: "物理目录到逻辑域的流带、错位文件与 V-measure / DoS / DoF",
-  contracts: "HTTP / RPC / MCP 端点与处理方",
-  data_model: "数据表读写所有权与 1–2 跳局部 ERD",
+  architecture: "物理目录与包的依赖分层、循环依赖与模块边界",
+  dsm: "模块或文件依赖矩阵、双向耦合与上三角环路",
+  contracts: "HTTP / RPC / MCP 接口、处理方、数据与事件副作用",
+  data_model: "数据库表读写所有权、多模块共写风险与外键 ERD",
+  events: "异步消息通道、发布方与消费方及孤立通道",
+  butterfly: "单符号上下游邻域扇面与两点最短依赖路径",
+  domain_governance: "业务域四角色分层、规则越界与治理审计",
+  treemap: "按代码体积对比物理目录与业务域的占比和耦合热点",
+  alignment: "物理目录与逻辑业务域的对齐度与错位文件流带",
+  flow: "从业务入口展开的调用步骤、分支终态与副作用",
 };
 
 export function subviewDescription(view: ViewKind): string {
@@ -94,13 +93,13 @@ export function subviewDescription(view: ViewKind): string {
 const ALL_VIEWS: readonly ViewKind[] = VIEW_CATEGORIES.flatMap((category) => [...category.views]);
 const viewSet = new Set<string>(ALL_VIEWS);
 
-/** 扁平 `v=` 值的合法集合：10 个子形态 ID。 */
+/** 扁平 `v=` 值的合法集合：10 个平级一等视图 ID。 */
 export function isViewKind(value: string | null | undefined): value is ViewKind {
   return value !== null && value !== undefined && viewSet.has(value);
 }
 
 /**
- * 形态 → 工作台（10 个子形态全覆盖）。
+ * 视图 → 工作台（10 个平级视图全覆盖）。
  *
  * - `dependencies`：architecture / dsm / contracts / data_model / events / butterfly；
  * - `domains`：domain_governance / treemap / alignment；
@@ -235,7 +234,7 @@ export function browserCategoryStorage(): StorageLike | null {
  * 点击工作台时应该切换到哪个子视图:
  * - 已在该工作台 → 保持当前视图（重复点击不跳走）;
  * - 否则恢复该工作台最近访问视图;
- * - 没有记忆 → 该工作台第一个子视图（依赖全景=分层架构、业务领域=业务域边界、流程=业务流程）。
+ * - 没有记忆 → 该工作台第一个子视图（结构与依赖=分层架构、业务领域=业务域边界、流程=业务流程）。
  */
 export function targetViewForCategory(
   category: ViewCategory,

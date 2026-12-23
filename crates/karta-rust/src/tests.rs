@@ -1010,3 +1010,147 @@ fn multi_level_mod_reexports_point_at_module_mount_files() {
         import_targets(&aliased)
     );
 }
+
+#[test]
+fn rust_doc_and_deprecated_metadata_attach_to_functions() {
+    let source = r#"
+/// Reads a user. Extra sentence is dropped.
+/// Second line detail.
+#[deprecated(note = "use read_user_v2")]
+pub fn read_user() {}
+
+/** Creates a thing.
+ * @param ignored
+ */
+pub fn create_thing() {}
+
+#[allow(deprecated)]
+pub fn allowed_old() {}
+
+// plain comment should not become doc
+pub fn plain() {}
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    let read = node(&fragment, "src/lib.rs::read_user");
+    assert_eq!(read.doc.as_deref(), Some("Reads a user."));
+    assert!(read.deprecated);
+    let create = node(&fragment, "src/lib.rs::create_thing");
+    assert_eq!(create.doc.as_deref(), Some("Creates a thing."));
+    assert!(!create.deprecated);
+    let allowed = node(&fragment, "src/lib.rs::allowed_old");
+    assert_eq!(allowed.doc, None);
+    assert!(!allowed.deprecated, "#[allow(deprecated)] 不是废弃声明");
+    let plain = node(&fragment, "src/lib.rs::plain");
+    assert_eq!(plain.doc, None);
+    assert!(!plain.deprecated);
+}
+
+#[test]
+fn struct_signatures_are_compact_field_summaries() {
+    let source = r#"
+struct User {
+    id: u64,
+    name: String,
+    tags: Vec<String>,
+}
+struct Pair(pub u32, String);
+struct Unit;
+struct Empty {}
+"#;
+    let fragment = fragment("src/model.rs", source);
+    assert_eq!(
+        node(&fragment, "src/model.rs::User").signature.as_deref(),
+        Some("id: u64, name: String, tags: Vec<String>")
+    );
+    assert_eq!(
+        node(&fragment, "src/model.rs::Pair").signature.as_deref(),
+        Some("0: u32, 1: String")
+    );
+    assert_eq!(node(&fragment, "src/model.rs::Unit").signature, None);
+    assert_eq!(node(&fragment, "src/model.rs::Empty").signature, None);
+}
+
+#[test]
+fn enum_signature_lists_variants_with_compact_payloads() {
+    let source = r#"
+struct Config;
+enum Mode {
+    Fast,
+    Custom(Config, u32),
+    Named { config: Config, retries: Option<u8> },
+}
+enum Status { Active, Pending }
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        node(&fragment, "src/lib.rs::Mode").signature.as_deref(),
+        Some("Fast, Custom(Config, u32), Named { config: Config, retries: Option<u8> }")
+    );
+    assert_eq!(
+        node(&fragment, "src/lib.rs::Status").signature.as_deref(),
+        Some("Active, Pending")
+    );
+    assert!(has_edge(
+        &fragment,
+        "src/lib.rs::Mode",
+        Relation::HasField,
+        "src/lib.rs::Config"
+    ));
+}
+
+#[test]
+fn struct_summary_keeps_function_alias_and_const_signature_shapes() {
+    let source = r#"
+struct User { id: u64 }
+type Id = u64;
+const LIMIT: u32 = 4;
+fn load(id: u64) -> User { todo!() }
+"#;
+    let fragment = fragment("src/lib.rs", source);
+    assert_eq!(
+        node(&fragment, "src/lib.rs::User").signature.as_deref(),
+        Some("id: u64")
+    );
+    assert_eq!(
+        node(&fragment, "src/lib.rs::Id").signature.as_deref(),
+        Some("u64")
+    );
+    assert_eq!(
+        node(&fragment, "src/lib.rs::LIMIT").signature.as_deref(),
+        Some("u32")
+    );
+    assert_eq!(
+        node(&fragment, "src/lib.rs::load").signature.as_deref(),
+        Some("fn load(id: u64) -> User")
+    );
+}
+
+#[test]
+fn long_struct_summary_keeps_every_real_field_without_truncation() {
+    let fields: String = (0..40)
+        .map(|index| format!("    field_{index:02}: String,\n"))
+        .collect();
+    let source = format!("struct Big {{\n{fields}}}\n");
+    let big_fragment = fragment("src/big.rs", &source);
+    let signature = node(&big_fragment, "src/big.rs::Big")
+        .signature
+        .clone()
+        .expect("长字段列表应保留完整字段");
+    assert!(!signature.ends_with("..."), "{signature}");
+    let expected: Vec<String> = (0..40)
+        .map(|index| format!("field_{index:02}: String"))
+        .collect();
+    assert_eq!(signature, expected.join(", "));
+
+    let long_type = format!("    blob: Vec<{}>,\n", "String".repeat(30));
+    let typed_source = format!("struct Typed {{\n{long_type}}}\n");
+    let typed_fragment = fragment("src/typed.rs", &typed_source);
+    let typed_signature = node(&typed_fragment, "src/typed.rs::Typed")
+        .signature
+        .clone()
+        .expect("长字段类型应完整保留");
+    assert_eq!(
+        typed_signature,
+        format!("blob: Vec<{}>", "String".repeat(30))
+    );
+}

@@ -1,9 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ImpactOverlay } from "../../api/types";
-import { ImpactPanel, impactFileDepth, impactFileName } from "./BlastPanel";
+import type { DataClient, ImpactOverlay } from "../../api/types";
+import { ImpactPanel, impactFileDepth, impactFileName } from "./ImpactPanel";
 
 const noop = () => {};
+const client = { search: async () => ({ hits: [] }) } as unknown as DataClient;
 
 const overlay: ImpactOverlay = {
   targets: ["table:orders"],
@@ -22,6 +23,7 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
   it("首屏从上到下固定：Diff 基线 → 波及深度 → 汇总计数 → 受影响文件紧凑单行列表", () => {
     const html = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={overlay}
         loading={false}
         error={null}
@@ -59,6 +61,7 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
     // 无节点匹配的文件也保持同样的右对齐口径：`— · 处数`。
     const unmatched = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={{ ...overlay, files: [{ file: "src/unknown.ts", sites: 4 }], nodes: [] }}
         loading={false}
         error={null}
@@ -96,6 +99,7 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
   it("删除内层重复标题/关闭按钮；震源列表默认折叠成 1 行，不渲染胶囊墙", () => {
     const html = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={overlay}
         loading={false}
         error={null}
@@ -125,6 +129,7 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
   it("展开后才出现可编辑震源列表：去掉 file: 前缀、完整路径放 title、可移除", () => {
     const html = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={overlay}
         loading={false}
         error={null}
@@ -141,8 +146,9 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
       />,
     );
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('aria-label="选震源"');
-    expect(html).toContain('placeholder="符号 / 表 / 文件 ID"');
+    expect(html).toContain('aria-label="搜索震源"');
+    expect(html).toContain('placeholder="搜索符号或文件"');
+    expect(html).not.toContain('placeholder="符号 / 表 / 文件 ID"');
     expect(html).toContain('class="impact-target-list"');
     expect(html).toContain('<code>web/src/components/UserProfileLongFile.tsx</code>');
     expect(html).not.toContain("<code>file:web/");
@@ -155,13 +161,13 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
   it("没有震源时给出摘要与列表空态；diff 忙碌/失败/提示均有独立反馈", () => {
     const html = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={null}
         loading={false}
         error="boom"
         targets={[]}
         depth={1}
         onDepth={noop}
-        onClose={noop}
         onUseDiff={noop}
         diffLoading
         diffError="bad range"
@@ -177,6 +183,7 @@ describe("左栏影响面板：首屏层级与紧凑清单", () => {
     // 波及加载态不挤在深度分段控件里：改为极细进度条 + 无障碍状态，不出现文字堆叠。
     const loadingHtml = renderToStaticMarkup(
       <ImpactPanel
+        client={client}
         data={overlay}
         loading
         error={null}

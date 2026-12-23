@@ -6,6 +6,8 @@ import {
   highlightCodeLine,
   initialSourceWindow,
   nodeKindLabel,
+  SOURCE_EXPAND_CHUNK,
+  SOURCE_FULL_WINDOW,
   relationPresentation,
   relationShortLabel,
   semanticCategory,
@@ -123,7 +125,14 @@ describe("关系端点展示", () => {
     expect(nodeKindLabel("domain")).toBe("业务域");
     expect(nodeKindLabel("ribbon")).toBe("对齐流带");
     expect(nodeKindLabel("package")).toBe("物理 Package");
-    expect(nodeKindLabel("quux")).toBe("quux");
+    expect(nodeKindLabel("impl")).toBe("实现块");
+    expect(nodeKindLabel("const")).toBe("常量");
+    expect(nodeKindLabel("static")).toBe("静态变量");
+    expect(nodeKindLabel("unknown")).toBe("未知类型");
+    expect(nodeKindLabel("type_alias")).toBe("类型别名");
+    expect(nodeKindLabel("quux")).toBe("未知类型");
+    expect(nodeKindLabel("future_node_kind")).toBe("未知类型");
+    expect(nodeKindLabel("quux")).not.toContain("quux");
   });
 
   it("长路径执行中间截断并保留 crate 锚点", () => {
@@ -154,45 +163,71 @@ describe("关系端点展示", () => {
     expect(tokens.some((item) => item.text === "// note" && item.token === "comment")).toBe(true);
   });
 
-  it("选中具体符号时聚焦定义片段，点击文件或展开全文时再展示全文", () => {
-    expect(initialSourceWindow({
-      kind: "function",
-      line: 263,
-      endLine: 287,
-      evidenceMode: false,
-      expandedFull: false,
-    })).toEqual({ mode: "snippet", start: 260, end: 290 });
+  it("源码窗口默认/上限 200 行、步长 80，并精确覆盖行首行尾、长符号、evidenceMode 与 expandedFull", () => {
+    expect(SOURCE_FULL_WINDOW).toBe(200);
+    expect(SOURCE_EXPAND_CHUNK).toBe(80);
 
+    // 普通 snippet：以定义行上方 3 行起锚的 200 行窗口（保留 snippet 模式名与 in-range 高亮语义），不再按 endLine+3 缩成 7–9 行。
     expect(initialSourceWindow({
-      kind: "function",
-      line: 263,
-      endLine: 287,
-      evidenceMode: true,
-      expandedFull: false,
-    })).toEqual({ mode: "evidence", start: 259, end: 267 });
+      kind: "function", line: 263, endLine: 287, evidenceMode: false, expandedFull: false,
+    })).toEqual({ mode: "snippet", start: 260, end: 459 });
+    expect(initialSourceWindow({
+      kind: "function", line: 263, endLine: 265, evidenceMode: false, expandedFull: false,
+    })).not.toEqual({ mode: "snippet", start: 260, end: 268 });
 
+    // 超长符号在 snippet 模式也截断到同一 200 行窗口。
+    const longSnippet = initialSourceWindow({
+      kind: "function", line: 10, endLine: 500, evidenceMode: false, expandedFull: false,
+    });
+    expect(longSnippet).toEqual({ mode: "snippet", start: 7, end: 206 });
+    expect(longSnippet.end - longSnippet.start + 1).toBe(200);
     expect(initialSourceWindow({
-      kind: "file",
-      line: 1,
-      endLine: 844,
-      evidenceMode: false,
-      expandedFull: false,
-    })).toEqual({ mode: "full", start: 1, end: 2000 });
+      kind: "function", line: 1, endLine: 1, evidenceMode: false, expandedFull: false,
+    })).toEqual({ mode: "snippet", start: 1, end: 200 });
 
+    // evidence：保留 evidence 模式名，但以 line-80 起锚的 200 行窗口，不再是 line±4 的 9 行小窗。
     expect(initialSourceWindow({
-      kind: "function",
-      line: 263,
-      endLine: 287,
-      evidenceMode: false,
-      expandedFull: true,
-    })).toEqual({ mode: "full", start: 1, end: 2000 });
+      kind: "function", line: 263, endLine: 287, evidenceMode: true, expandedFull: false,
+    })).toEqual({ mode: "evidence", start: 183, end: 382 });
+    expect(initialSourceWindow({
+      kind: "function", line: 263, endLine: 287, evidenceMode: true, expandedFull: false,
+    })).not.toEqual({ mode: "evidence", start: 259, end: 267 });
+    expect(initialSourceWindow({
+      kind: "function", line: 1, endLine: 1, evidenceMode: true, expandedFull: false,
+    })).toEqual({ mode: "evidence", start: 1, end: 200 });
+    expect(initialSourceWindow({
+      kind: "function", line: 80, endLine: 80, evidenceMode: true, expandedFull: false,
+    })).toEqual({ mode: "evidence", start: 1, end: 200 });
 
+    // full 模式（文件节点或 expandedFull=true）固定最多 200 行窗口，目标行始终在窗口内。
     expect(initialSourceWindow({
-      kind: "function",
-      line: 2200,
-      endLine: 2250,
-      evidenceMode: false,
-      expandedFull: true,
-    })).toEqual({ mode: "full", start: 2000, end: 3999 });
+      kind: "file", line: 1, endLine: 844, evidenceMode: false, expandedFull: false,
+    })).toEqual({ mode: "full", start: 1, end: 200 });
+    expect(initialSourceWindow({
+      kind: "function", line: 263, endLine: 287, evidenceMode: false, expandedFull: true,
+    })).toEqual({ mode: "full", start: 183, end: 382 });
+    expect(initialSourceWindow({
+      kind: "function", line: 2200, endLine: 2250, evidenceMode: false, expandedFull: true,
+    })).toEqual({ mode: "full", start: 2120, end: 2319 });
+    // evidenceMode + expandedFull=true 开启默认展开后走 full 200 行而非 evidence 9 行。
+    expect(initialSourceWindow({
+      kind: "function", line: 80, endLine: 90, evidenceMode: true, expandedFull: true,
+    })).toEqual({ mode: "full", start: 1, end: 200 });
+    expect(initialSourceWindow({
+      kind: "function", line: 81, endLine: 90, evidenceMode: false, expandedFull: true,
+    })).toEqual({ mode: "full", start: 1, end: 200 });
+
+    for (const line of [0, 1, 2, 80, 81, 200, 263, 1999, 2200, 10000]) {
+      for (const evidenceMode of [false, true]) {
+        for (const expandedFull of [false, true]) {
+          for (const kind of ["function", "file", null]) {
+            const win = initialSourceWindow({ kind, line, endLine: line + 400, evidenceMode, expandedFull });
+            expect(win.start).toBeGreaterThanOrEqual(1);
+            expect(win.end - win.start + 1).toBe(200);
+            if (line > 0) expect(line >= win.start && line <= win.end).toBe(true);
+          }
+        }
+      }
+    }
   });
 });

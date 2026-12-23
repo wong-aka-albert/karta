@@ -16,7 +16,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DataClient, ViewKind } from "../../api/types";
-import type { InspectorNode } from "../../shared/ui";
 import type { ViewRecipe } from "../../state/recipe";
 import {
   VIEW_CATEGORIES,
@@ -40,14 +39,8 @@ interface Props {
   onView(view: ViewKind): void;
   onCategory(category: ViewCategory): void;
   onSearch(): void;
-  /** 以下旧回调已随 `● 图健康` / `⋯` 更多菜单移除；保留可选声明只为兼容旧调用方。 */
-  onGitDiffImpact?(): void;
-  onCopyRecipe?(): void;
-  onImportRecipe?(): void;
-  stale?: { changed: number; removed: number; sample: string[] } | null;
-  onDismissStale?(): void;
-  onHealthNode?(node: InspectorNode): void;
-  onHealthSource?(file: string, line: number): void;
+  /** 已由视图扫描确认的资产数；真实 0 在菜单标灰，未知不标记。 */
+  assetCounts?: Partial<Record<ViewKind, number>> | undefined;
 }
 
 interface SplitProps {
@@ -264,6 +257,7 @@ export function TopBar(props: Props) {
             current={recipe.view}
             top={categoryMenu.top}
             left={categoryMenu.left}
+            assetCounts={props.assetCounts}
             onPick={(view) => {
               closeCategory(true);
               props.onView(view);

@@ -1,28 +1,29 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientFromLocation } from "./api/client";
 import { archParams } from "./state/params";
 import type {
   AbsentRule,
-  AlignmentRibbon,
   ArchEdge,
   ArchNode,
+  ContractsView as ContractsProjection,
   ContributingView,
   DataClient,
+  DataModelView as DataModelProjection,
+  EventsView as EventsProjection,
+  BusinessFlowView,
   DomainAlignmentView as DomainAlignmentProjection,
-  DomainFile,
   DomainFileEdge,
   DomainGovernanceDomain,
   DomainGovernanceEdge,
   DomainGovernanceView as DomainGovernanceProjection,
   GitDiffQuery,
   SymbolHit,
-  ViewFilters,
   ViewKind,
 } from "./api/types";
-import { ImpactPanel } from "./components/panels/BlastPanel";
+import { ImpactPanel } from "./components/panels/ImpactPanel";
 import { canImpactNode, canImpactTargetId } from "./components/base/inspectorContext";
-import { LeftSidebar, type SidebarPanel } from "./components/shell/LeftSidebar";
-import { RightInspector } from "./components/shell/RightInspector";
+import { LeftShell, type SidebarPanel } from "./components/shell/LeftShell";
+import { RightShell } from "./components/shell/RightShell";
 import { SearchPalette } from "./components/shell/SearchPalette";
 import { TopBar } from "./components/shell/TopBar";
 import { ImpactStatusProvider } from "./components/shell/ViewShell";
@@ -38,51 +39,78 @@ import {
 } from "./state/navCategories";
 import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
-import { ArchView, inspectorFromArch, pickAutoExpandGroup, type PendingExpansion } from "./views/arch/ArchView";
-import { ButterflyView } from "./views/explore/ButterflyView";
-import { DsmView } from "./views/dsm/DsmView";
-import { TreemapView } from "./views/domains/TreemapView";
+import { pickAutoExpandGroup, type PendingExpansion } from "./views/arch/ArchView";
+import { VIEW_MODULES, type ContractL2DisplayPayload } from "./views/registry";
 import { assessExpansion, collapseWithDescendants } from "./shared/expansion";
 import { commonDirectory } from "./shared/dsmDrill";
 import { initialImpactTargets } from "./shared/overlayStyle";
 import {
   focusedDomain,
   inspectorFromAbsentRule,
-  inspectorFromAlignmentRibbon,
-  inspectorFromDock,
-  inspectorFromDomain,
-  inspectorFromDomainFile,
   type DomainEdgeContext,
 } from "./shared/domainGovernanceShared";
 
 const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
 const THEME_STORAGE_KEY = "karta.theme.v1";
+
+/** 契约共享悬停的所属层级/目标范围；搜索或筛选变化不改此键。 */
+export function contractHoverScopeKey(
+  recipe: Pick<ViewRecipe, "view" | "contractDisplay" | "contractGroup" | "contractEndpoint">,
+): string {
+  return JSON.stringify([
+    recipe.view,
+    recipe.contractDisplay,
+    recipe.contractGroup ?? null,
+    recipe.contractEndpoint ?? null,
+  ]);
+}
+
+export type ContractPinKind = "endpoint" | "downstream";
+
+export type ContractPinAction =
+  | { type: "pin"; id: string; kind: ContractPinKind }
+  | { type: "clear" }
+  | { type: "scope-reset" };
+
+/**
+ * L2 锁定态对右栏 Tab 的纯决策：pin 接口只拉 Tab 1（档案），pin 下游不抢随后证据 token，
+ * 用户主动 clear 回 Tab 1；切层/切组 scope 清理不额外递增 token。
+ */
+export function planContractPinAction(action: ContractPinAction): {
+  pinnedNodeId: string | null | undefined;
+  bumpAudit: boolean;
+  bumpEvidence: boolean;
+  clearHover: boolean;
+} {
+  switch (action.type) {
+    case "pin":
+      return {
+        pinnedNodeId: action.id,
+        bumpAudit: action.kind === "endpoint",
+        bumpEvidence: false,
+        clearHover: false,
+      };
+    case "clear":
+      return { pinnedNodeId: null, bumpAudit: true, bumpEvidence: false, clearHover: true };
+    case "scope-reset":
+      return { pinnedNodeId: null, bumpAudit: false, bumpEvidence: false, clearHover: true };
+  }
+}
+
+/** L2 派生分组数据只在 contracts/group 且组焦点未变时保留；返回原引用时 React 不触发额外渲染。 */
+export function reconcileContractL2GroupData(
+  current: ContractL2DisplayPayload | null,
+  recipe: Pick<ViewRecipe, "view" | "contractDisplay" | "contractGroup">,
+): ContractL2DisplayPayload | null {
+  if (recipe.view !== "contracts" || recipe.contractDisplay !== "group") return null;
+  if (current && current.group.id !== recipe.contractGroup) return null;
+  return current;
+}
 /** Activity Bar 固定宽；左栏可拖拽的是面板内容区（220–420px）。 */
 const LEFT_ACTIVITY_WIDTH = 44;
 const LEFT_PANEL_DEFAULT_WIDTH = 260;
 const LEFT_PANEL_MIN_WIDTH = 220;
 const LEFT_PANEL_MAX_WIDTH = 420;
-
-const FlowView = lazy(() => import("./views/flow/FlowView").then((module) => ({ default: module.FlowView })));
-/** `views/domains` 只通过主视图门面暴露给装配层：视图、大纲与审计队列共享同一动态 chunk。 */
-const loadDomainFeature = () => import("./views/domains/DomainGovernanceView");
-const DomainGovernanceView = lazy(() =>
-  loadDomainFeature().then((module) => ({ default: module.DomainGovernanceView })));
-const DomainAuditQueue = lazy(() =>
-  loadDomainFeature().then((module) => ({ default: module.DomainAuditQueue })));
-const DomainOutline = lazy(() =>
-  loadDomainFeature().then((module) => ({ default: module.DomainOutline })));
-const loadAlignmentFeature = () => import("./views/domains/DomainAlignmentView");
-const DomainAlignmentView = lazy(() =>
-  loadAlignmentFeature().then((module) => ({ default: module.DomainAlignmentView })));
-const AlignmentMisplacedPanel = lazy(() =>
-  loadAlignmentFeature().then((module) => ({ default: module.AlignmentMisplacedPanel })));
-const ContractsView = lazy(() =>
-  import("./views/contracts/ContractsView").then((module) => ({ default: module.ContractsView })));
-const DataModelView = lazy(() =>
-  import("./views/data-model/DataModelView").then((module) => ({ default: module.DataModelView })));
-const EventsView = lazy(() =>
-  import("./views/contracts/EventsView").then((module) => ({ default: module.EventsView })));
 
 function loadInitialRecipe(): ViewRecipe {
   if (window.location.hash.length > 1) return parseRecipe(window.location.hash);
@@ -160,7 +188,7 @@ function Workbench({ client }: { client: DataClient }) {
     initialRecipe.expanded.length > 0 || window.location.hash.includes("expanded="),
   );
   // 当前业务视图是否「仓库里根本没有这类数据」：由视图自己上报，左栏据此收起无效筛选。
-  const [businessEmpty, setBusinessEmpty] = useState(false);
+  const [, setBusinessEmpty] = useState(false);
   useEffect(() => {
     setBusinessEmpty(false);
   }, [recipe.view]);
@@ -173,11 +201,93 @@ function Workbench({ client }: { client: DataClient }) {
   const [domainProjection, setDomainProjection] = useState<DomainGovernanceProjection | null>(null);
   /** Alluvial 当前作用域投影：上报后右侧检视器「错放明细」标签复用，避免重复请求。 */
   const [alignmentProjection, setAlignmentProjection] = useState<DomainAlignmentProjection | null>(null);
-  /** 递增后请求右侧检视器从「错放明细」切回「证据与源码」展示画布选中的对象。 */
+  /** 接口契约当前投影：上报后左栏目录树与右栏「接口档案」共用同一份数据。 */
+  const [contractsProjection, setContractsProjection] = useState<ContractsProjection | null>(null);
+  /** L2 画布与右栏分组档案共用的唯一悬停节点状态。 */
+  const [contractHoverNodeId, setContractHoverNodeId] = useState<string | null>(null);
+  /** L2 单击锁定节点（接口或下游资源）；hover 仅临时覆盖它。 */
+  const [contractPinnedNodeId, setContractPinnedNodeId] = useState<string | null>(null);
+  /** 当前 L2 分组的派生展示数据：只作瞬时桥接，不合并进主 contractsProjection。 */
+  const [contractL2GroupData, setContractL2GroupData] = useState<ContractL2DisplayPayload | null>(null);
+  const [dataProjection, setDataProjection] = useState<DataModelProjection | null>(null);
+  const [eventsProjection, setEventsProjection] = useState<EventsProjection | null>(null);
+  const [flowProjection, setFlowProjection] = useState<BusinessFlowView | null>(null);
+  const contractProtocolsAvailable = useMemo(
+    () => contractsProjection
+      ? [...new Set(contractsProjection.endpoints.map((endpoint) => endpoint.protocol))]
+      : undefined,
+    [contractsProjection],
+  );
+  const assetCounts = useMemo(() => {
+    const counts: Partial<Record<ViewKind, number>> = {};
+    if (contractsProjection) counts.contracts = contractsProjection.endpoints.length;
+    if (dataProjection) counts.data_model = dataProjection.tables.length;
+    if (eventsProjection) counts.events = eventsProjection.channels.length;
+    if (domainProjection) counts.domain_governance = domainProjection.domains.length;
+    return counts;
+  }, [contractsProjection, dataProjection, domainProjection, eventsProjection]);
+  /** 递增后请求右侧检视器从第二主标签切回「证据与源码」展示画布选中的对象。 */
   const [inspectorEvidenceFocus, setInspectorEvidenceFocus] = useState(0);
+  /** 递增后请求右侧检视器切到第二主标签（如「接口档案」）。 */
+  const [inspectorAuditFocus, setInspectorAuditFocus] = useState(0);
+  const applyContractPinAction = useCallback((action: ContractPinAction) => {
+    const plan = planContractPinAction(action);
+    if (plan.pinnedNodeId !== undefined) setContractPinnedNodeId(plan.pinnedNodeId);
+    if (plan.clearHover) setContractHoverNodeId(null);
+    if (plan.bumpAudit) setInspectorAuditFocus((value) => value + 1);
+    if (plan.bumpEvidence) setInspectorEvidenceFocus((value) => value + 1);
+  }, []);
+  const contractsAutoOpenedRef = useRef(false);
   useEffect(() => {
     if (recipe.view !== "alignment") setAlignmentProjection(null);
   }, [recipe.view]);
+  useEffect(() => {
+    if (recipe.view !== "contracts") {
+      setContractsProjection(null);
+      contractsAutoOpenedRef.current = false;
+    }
+    if (recipe.view !== "data_model") setDataProjection(null);
+    if (recipe.view !== "events") setEventsProjection(null);
+    if (recipe.view !== "flow") setFlowProjection(null);
+  }, [recipe.view]);
+  useEffect(() => {
+    if (
+      recipe.view !== "contracts"
+      || !contractsProjection
+      || contractsProjection.endpoints.length === 0
+      || contractsAutoOpenedRef.current
+    ) {
+      return;
+    }
+    contractsAutoOpenedRef.current = true;
+    setRightOpen(true);
+    setInspectorAuditFocus((value) => value + 1);
+  }, [contractsProjection, recipe.view]);
+  const contractHoverScope = contractHoverScopeKey(recipe);
+  const contractHoverScopeRef = useRef(contractHoverScope);
+  useEffect(() => {
+    if (contractHoverScopeRef.current === contractHoverScope) return;
+    contractHoverScopeRef.current = contractHoverScope;
+    applyContractPinAction({ type: "scope-reset" });
+  }, [applyContractPinAction, contractHoverScope]);
+  useEffect(() => {
+    setContractL2GroupData((previous) => reconcileContractL2GroupData(previous, {
+      view: recipe.view,
+      contractDisplay: recipe.contractDisplay,
+      contractGroup: recipe.contractGroup,
+    }));
+  }, [recipe.view, recipe.contractDisplay, recipe.contractGroup]);
+  useEffect(() => {
+    const projection = recipe.view === "data_model"
+      ? dataProjection
+      : recipe.view === "events"
+        ? eventsProjection
+        : null;
+    if (!projection || contractsAutoOpenedRef.current) return;
+    contractsAutoOpenedRef.current = true;
+    setRightOpen(true);
+    setInspectorAuditFocus((value) => value + 1);
+  }, [dataProjection, eventsProjection, recipe.view]);
   const [auditFile, setAuditFile] = useState<string | null>(null);
   /** 写回 karta.arch.toml 成功后递增：视图与审计队列一起重新拉投影。 */
   const [domainRefresh, setDomainRefresh] = useState(0);
@@ -187,7 +297,6 @@ function Workbench({ client }: { client: DataClient }) {
     () => (domainProjection ? focusedDomain(recipe, domainProjection.domains)?.id ?? null : null),
     [domainProjection, recipe],
   );
-  const activeDomainExpanded = activeDomainId ? (domainExpandedByDomain[activeDomainId] ?? []) : [];
   const toggleDomainFile = useCallback((file: string) => {
     if (!activeDomainId) return;
     setDomainExpandedByDomain((previous) => {
@@ -203,7 +312,7 @@ function Workbench({ client }: { client: DataClient }) {
     document.documentElement.dataset.theme = theme;
     const themeColor = document.querySelector('meta[name="theme-color"]');
     if (themeColor) {
-      themeColor.setAttribute("content", theme === "dark" ? "#0B0C0F" : "#FAF9F7");
+      themeColor.setAttribute("content", theme === "dark" ? "#0E0E10" : "#FFFFFF");
     }
   }, [theme]);
 
@@ -301,7 +410,7 @@ function Workbench({ client }: { client: DataClient }) {
   const chooseCategory = (category: ViewCategory) => {
     chooseView(targetViewForCategory(category, recipe.view, categoryMemory));
   };
-  const chooseNode = (node: InspectorNode) => {
+  const chooseNode = useCallback((node: InspectorNode) => {
     setInspector({ type: "node", node });
     setSourceRequest(null);
     openInspector();
@@ -310,7 +419,17 @@ function Workbench({ client }: { client: DataClient }) {
     if (recipe.impact && canImpactNode(node)) {
       setImpactTargets([node.id]);
     }
-  };
+  }, [openInspector, recipe.impact]);
+  const onContractPinNode = useCallback((id: string, kind: ContractPinKind) => {
+    applyContractPinAction({ type: "pin", id, kind });
+  }, [applyContractPinAction]);
+  const onClearContractPinnedNode = useCallback(() => {
+    applyContractPinAction({ type: "clear" });
+  }, [applyContractPinAction]);
+  /** 静默写入 Inspector（供 L2 锁定接口后切 Tab 2 即可看源码），不递增证据 Tab token。 */
+  const onContractInspectNode = useCallback((node: InspectorNode) => {
+    chooseNode(node);
+  }, [chooseNode]);
   const chooseEdge = (title: string, links: import("./api/types").PathEdge[]) => {
     setInspector({ type: "edge", title, links });
     const evidence = links.find((link) => link.file);
@@ -450,6 +569,16 @@ function Workbench({ client }: { client: DataClient }) {
       dsmScope: scopePath,
       dsmGranularity: hasSubdirs ? "directory" : "file",
       dsmLimit: 0,
+    });
+  };
+  const openInArch = (paths: string[]) => {
+    setPendingExpansion(null);
+    autoExpandedRef.current = false;
+    commit({
+      ...recipe,
+      view: "architecture",
+      archScope: commonDirectory(paths),
+      expanded: [],
     });
   };
   const runGitDiffImpact = useCallback((request: GitDiffQuery = {}) => {
@@ -613,10 +742,89 @@ function Workbench({ client }: { client: DataClient }) {
   const gridStyle = {
     gridTemplateColumns: [
       leftOpen ? `${leftWidth + LEFT_ACTIVITY_WIDTH}px` : "",
-      "minmax(320px, 1fr)",
+      "minmax(200px, 1fr)",
       rightOpen ? `${rightWidth}px` : "",
     ].filter(Boolean).join(" "),
   };
+
+  const slots = VIEW_MODULES[recipe.view]({
+    client,
+    theme,
+    recipe,
+    onRecipe: commit,
+    onFilters: (filters) => commit({ ...recipe, filters }),
+    architecture: architecture.data,
+    architectureLoading: architecture.loading,
+    architectureError: architecture.error,
+    pendingExpansion,
+    audit: audit.data,
+    impact: impact.data,
+    contractsProjection,
+    contractL2GroupData,
+    onContractL2GroupData: setContractL2GroupData,
+    contractHoverNodeId,
+    onContractHoverNode: setContractHoverNodeId,
+    contractPinnedNodeId,
+    onContractPinNode,
+    onClearContractPinnedNode,
+    onContractInspectNode,
+    dataProjection,
+    eventsProjection,
+    flowProjection,
+    domainProjection,
+    alignmentProjection,
+    contractProtocolsAvailable,
+    domainRefresh,
+    domainExpandedByDomain,
+    onToggleDomainFile: toggleDomainFile,
+    auditFile,
+    onAuditFile: setAuditFile,
+    onNode: (node) => {
+      setInspectorEvidenceFocus((value) => value + 1);
+      chooseNode(node);
+    },
+    onOpenInspector: openInspector,
+    onEdge: (title, links) => {
+      setInspectorEvidenceFocus((value) => value + 1);
+      chooseEdge(title, links);
+    },
+    onArchEdge: (edge) => {
+      setInspectorEvidenceFocus((value) => value + 1);
+      chooseArchEdge(edge);
+    },
+    onEvidence: (title, view) => {
+      setInspectorEvidenceFocus((value) => value + 1);
+      chooseEvidence(title, view);
+    },
+    onSource: (file, line) => {
+      setInspectorEvidenceFocus((value) => value + 1);
+      setSourceRequest({ file, line });
+      openInspector();
+    },
+    onImpact: blastTarget,
+    onBusinessEmpty: setBusinessEmpty,
+    onContractsData: setContractsProjection,
+    onDataData: setDataProjection,
+    onEventsData: setEventsProjection,
+    onFlowData: setFlowProjection,
+    onDomainData: (projection) => {
+      setDomainProjection(projection);
+      if (projection && auditFile && !projection.audit_queue.some((item) => item.file === auditFile)) {
+        setAuditFile(null);
+      }
+    },
+    onAlignmentData: setAlignmentProjection,
+    onDomainRefresh: () => setDomainRefresh((value) => value + 1),
+    onToggleExpand: toggleExpand,
+    onEnterScope: enterScope,
+    onForceExpand: forceExpand,
+    onDismissExpansion: () => setPendingExpansion(null),
+    onOpenInDsm: openInDsm,
+    onOpenInArch: openInArch,
+    onDomainEdge: chooseDomainEdge,
+    onAbsentRule: chooseAbsentRule,
+    onDomainFileEdge: chooseDomainFileEdge,
+  });
 
   return (
     <div className="workbench-shell">
@@ -627,6 +835,7 @@ function Workbench({ client }: { client: DataClient }) {
         theme={theme}
         leftOpen={leftOpen}
         rightOpen={rightOpen}
+        assetCounts={assetCounts}
         onToggleLeft={() => setLeftOpen((value) => !value)}
         onToggleRight={() => setRightOpen((value) => {
           const next = !value;
@@ -641,24 +850,19 @@ function Workbench({ client }: { client: DataClient }) {
       <div className="workbench-grid" style={gridStyle}>
         {leftOpen && (
           <>
-            <LeftSidebar
+            <LeftShell
               client={client}
-              architecture={architecture.data}
-              recipe={recipe}
-              filters={recipe.filters}
-              businessEmpty={businessEmpty}
               activePanel={activeLeftPanel}
-              onSelectPanel={selectLeftPanel}
-              impactCount={impactTargets.length}
+              explorer={slots.left}
               impactPanel={(
                 <ImpactPanel
+                  client={client}
                   data={impact.data}
                   loading={impact.loading}
                   error={impact.error}
                   targets={impactTargets}
                   depth={impactDepthLimit}
                   onDepth={setImpactDepthLimit}
-                  onClose={closeImpact}
                   onUseDiff={runGitDiffImpact}
                   onAddTarget={addImpactTarget}
                   onRemoveTarget={removeImpactTarget}
@@ -673,43 +877,15 @@ function Workbench({ client }: { client: DataClient }) {
                   }}
                 />
               )}
+              impactCount={impactTargets.length}
               stale={visibleStale}
-              domainOutline={(
-                <Suspense fallback={null}>
-                  <DomainOutline
-                    view={domainProjection ?? null}
-                    focus={recipe.focus}
-                    onSelectDomain={(domain) => chooseNode(inspectorFromDomain(domain))}
-                    onFocusDomain={(domain) => {
-                      const active = (recipe.focus ?? "").replace(/^domain:/, "") === domain.id;
-                      if (!active) commit({ ...recipe, view: "domain_governance", focus: domain.id });
-                    }}
-                    onSelectFile={(file: DomainFile) => {
-                      setAuditFile(file.file);
-                      chooseNode(inspectorFromDomainFile(file));
-                    }}
-                    onSelectDockGroup={(group) => chooseNode(inspectorFromDock(group))}
-                    {...(activeDomainId !== null ? {
-                      expandedFiles: activeDomainExpanded,
-                      onToggleFile: toggleDomainFile,
-                    } : {})}
-                  />
-                </Suspense>
-              )}
+              onSelectPanel={selectLeftPanel}
               onDismissStale={() => setDismissedStale(staleKey)}
               onHealthNode={chooseNode}
               onHealthSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();
               }}
-              onRecipe={commit}
-              reduce={recipe.reduce}
-              expandCross={recipe.expandCross}
-              onFilters={(filters: ViewFilters) => commit({ ...recipe, filters })}
-              onReduce={() => commit({ ...recipe, reduce: !recipe.reduce })}
-              onExpandCross={() => commit({ ...recipe, expandCross: !recipe.expandCross })}
-              onSelect={(node) => chooseNode(inspectorFromArch(node))}
-              onToggleExpand={toggleExpand}
               onClose={() => setLeftOpen(false)}
             />
             <div
@@ -737,178 +913,7 @@ function Workbench({ client }: { client: DataClient }) {
               onExit: closeImpact,
             }}
           >
-            <div className="stage-viewport">
-            {recipe.view === "architecture" && (
-              <ArchView
-                data={architecture.data}
-                loading={architecture.loading}
-                error={architecture.error}
-                recipe={recipe}
-                onRecipe={commit}
-                scope={recipe.archScope}
-                pendingExpansion={pendingExpansion}
-                audit={audit.data}
-                impact={impact.data}
-                onNode={chooseNode}
-                onToggleExpand={toggleExpand}
-                onEnterScope={enterScope}
-                onForceExpand={forceExpand}
-                onDismissExpansion={() => setPendingExpansion(null)}
-                onOpenInDsm={openInDsm}
-                onEdge={chooseArchEdge}
-              />
-            )}
-            {recipe.view === "flow" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载执行流…</div>}>
-                <FlowView
-                  client={client}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "contracts" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载接口契约…</div>}>
-                <ContractsView
-                  client={client}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                  onImpact={blastTarget}
-                  onBusinessEmpty={setBusinessEmpty}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "data_model" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载数据模型…</div>}>
-                <DataModelView
-                  client={client}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                  onImpact={blastTarget}
-                  onView={chooseView}
-                  onBusinessEmpty={setBusinessEmpty}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "events" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载异步事件流…</div>}>
-                <EventsView
-                  client={client}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseEdge}
-                  onImpact={blastTarget}
-                  onBusinessEmpty={setBusinessEmpty}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "butterfly" && (
-              <ButterflyView
-                client={client}
-                recipe={recipe}
-                audit={audit.data}
-                impact={impact.data}
-                onRecipe={commit}
-                onNode={chooseNode}
-                onEdge={chooseEdge}
-              />
-            )}
-
-            {recipe.view === "dsm" && (
-              <DsmView
-                client={client}
-                theme={theme}
-                recipe={recipe}
-                onRecipe={commit}
-                audit={audit.data}
-                impact={impact.data}
-                onEvidence={chooseEvidence}
-                onSource={(file, line) => {
-                  setSourceRequest({ file, line });
-                  openInspector();
-                }}
-                onOpenInArch={(paths) => {
-                  // 直接切到两条耦合路径的最深共同目录：逐级展开下，
-                  // 「展开若干祖先」既啰嗦又可能被预算拦住，聚焦目录一定找得到节点。
-                  setPendingExpansion(null);
-                  autoExpandedRef.current = false;
-                  commit({
-                    ...recipe,
-                    view: "architecture",
-                    archScope: commonDirectory(paths),
-                    expanded: [],
-                  });
-                }}
-              />
-            )}
-            {recipe.view === "domain_governance" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载四角色域边界…</div>}>
-                <DomainGovernanceView
-                  client={client}
-                  recipe={recipe}
-                  filters={recipe.filters}
-                  onRecipe={commit}
-                  onNode={chooseNode}
-                  onEdge={chooseDomainEdge}
-                  onAbsentRule={chooseAbsentRule}
-                  onFileEdge={chooseDomainFileEdge}
-                  onSelectFile={(file) => {
-                    setAuditFile(file);
-                    openInspector();
-                  }}
-                  onBusinessEmpty={setBusinessEmpty}
-                  onViewData={(projection) => {
-                    setDomainProjection(projection);
-                    if (projection && auditFile && !projection.audit_queue.some((item) => item.file === auditFile)) {
-                      setAuditFile(null);
-                    }
-                  }}
-                  refreshToken={domainRefresh}
-                  expandedFiles={activeDomainExpanded}
-                  onToggleExpandedFile={toggleDomainFile}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "alignment" && (
-              <Suspense fallback={<div className="view-message"><span className="spinner" />正在计算物理-逻辑对齐…</div>}>
-                <DomainAlignmentView
-                  client={client}
-                  filters={recipe.filters}
-                  recipe={recipe}
-                  onRecipe={commit}
-                  onNode={(node) => {
-                    setInspectorEvidenceFocus((value) => value + 1);
-                    chooseNode(node);
-                  }}
-                  onBusinessEmpty={setBusinessEmpty}
-                  onViewData={setAlignmentProjection}
-                  refreshToken={domainRefresh}
-                />
-              </Suspense>
-            )}
-            {recipe.view === "treemap" && (
-              <TreemapView
-                client={client}
-                theme={theme}
-                filters={recipe.filters}
-                mode={recipe.treemapMode}
-                onMode={(mode) => commit({ ...recipe, treemapMode: mode })}
-                recipe={recipe}
-                onRecipe={commit}
-                audit={audit.data}
-                impact={impact.data}
-                onNode={chooseNode}
-                onDrill={(node) => commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: node.id })}
-              />
-            )}
-            </div>
+            <div className="stage-viewport">{slots.canvas}</div>
           </ImpactStatusProvider>
         </main>
         {rightOpen && (
@@ -926,64 +931,14 @@ function Workbench({ client }: { client: DataClient }) {
               }}
               onDoubleClick={() => setRightWidth(360)}
             />
-            <RightInspector
+            <RightShell
               client={client}
               root={status.data?.root ?? ""}
               value={inspector}
               sourceRequest={sourceRequest}
-              auditLabel={recipe.view === "alignment" ? "错放明细" : "域审计"}
+              detail={slots.right}
               evidenceFocusToken={inspectorEvidenceFocus}
-              auditPanel={
-                recipe.view === "domain_governance" && domainProjection ? (
-                  <Suspense fallback={null}>
-                    <DomainAuditQueue
-                      client={client}
-                      view={domainProjection}
-                      filters={recipe.filters}
-                      selectedFile={auditFile}
-                      onSelectFile={setAuditFile}
-                      onSource={(file, line) => {
-                        setSourceRequest({ file, line });
-                        openInspector();
-                      }}
-                      onNode={chooseNode}
-                      onApplied={() => setDomainRefresh((value) => value + 1)}
-                    />
-                  </Suspense>
-                ) : recipe.view === "alignment" && alignmentProjection ? (
-                  <Suspense fallback={<div className="view-message"><span className="spinner" />正在加载错放明细…</div>}>
-                    <AlignmentMisplacedPanel
-                      view={alignmentProjection}
-                      selectedRibbon={recipe.alignmentSelected}
-                      onPick={(ribbon: AlignmentRibbon) => {
-                        const index = alignmentProjection.ribbons.indexOf(ribbon);
-                        const ribbonId = index >= 0 ? `r${index}` : null;
-                        // 再点一次已选条目即取消高亮；不需要额外的「清除选中」按钮。
-                        const nextSelected = ribbonId !== null && recipe.alignmentSelected === ribbonId
-                          ? null
-                          : ribbonId;
-                        commit(normalizeRecipe({
-                          ...recipe,
-                          alignmentSelected: nextSelected,
-                        }));
-                        chooseNode(inspectorFromAlignmentRibbon(
-                          {
-                            left_id: ribbon.left_id,
-                            right_id: ribbon.right_id,
-                            file_count: ribbon.file_count,
-                            loc: ribbon.loc,
-                            is_misplaced: ribbon.is_misplaced,
-                            misplaced_file_count: ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0),
-                            sample_files: ribbon.sample_files,
-                          },
-                          alignmentProjection.left_nodes.find((node) => node.id === ribbon.left_id),
-                          alignmentProjection.right_nodes.find((node) => node.id === ribbon.right_id),
-                        ));
-                      }}
-                    />
-                  </Suspense>
-                ) : undefined
-              }
+              detailFocusToken={inspectorAuditFocus}
               onSource={(file, line) => {
                 setSourceRequest({ file, line });
                 openInspector();

@@ -49,8 +49,21 @@ fn emit(
     line: u32,
     handler: Handler<'_>,
 ) {
+    emit_marked(builder, prefix, raw_path, method, line, handler, false);
+}
+
+/// 同 [`emit`],并透传路由注册处可静态确认的废弃标记。
+fn emit_marked(
+    builder: &mut Builder<'_>,
+    prefix: &str,
+    raw_path: &str,
+    method: &str,
+    line: u32,
+    handler: Handler<'_>,
+    deprecated: bool,
+) {
     let full = join_path(prefix, raw_path);
-    let Some((id, first)) = builder.route(method, &full, line) else {
+    let Some((id, first)) = builder.route_with_meta(method, &full, line, None, deprecated) else {
         return;
     };
     if first {
@@ -67,8 +80,21 @@ fn emit_with_expr(
     line: u32,
     expression: &str,
 ) {
+    emit_with_expr_marked(builder, prefix, raw_path, method, line, expression, false);
+}
+
+/// 同 [`emit_with_expr`],并透传路由注册处的废弃标记。
+fn emit_with_expr_marked(
+    builder: &mut Builder<'_>,
+    prefix: &str,
+    raw_path: &str,
+    method: &str,
+    line: u32,
+    expression: &str,
+    deprecated: bool,
+) {
     let full = join_path(prefix, raw_path);
-    let Some((id, first)) = builder.route(method, &full, line) else {
+    let Some((id, first)) = builder.route_with_meta(method, &full, line, None, deprecated) else {
         return;
     };
     if !first {
@@ -338,11 +364,15 @@ struct PendingRoute {
     line: u32,
     raw_path: String,
     methods: Vec<String>,
+    deprecated: bool,
 }
 
 /// Rust Actix 属性宏:`#[get("/x")]` / `#[route("/x", method = "GET")]`。
+///
+/// 同一属性块里显式出现 `#[deprecated…]` 时标记该路由注册的端点;不猜其他属性。
 fn scan_actix(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
     let mut pending: Vec<PendingRoute> = Vec::new();
+    let mut pending_deprecated = false;
     let mut idle = 0u32;
     for (line, text_line) in text::lines(file.source) {
         let trimmed = text_line.trim_start();
@@ -351,6 +381,7 @@ fn scan_actix(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 idle = idle.saturating_add(1);
                 if idle > 8 {
                     pending.clear();
+                    pending_deprecated = false;
                 }
             }
             continue;
@@ -361,18 +392,23 @@ fn scan_actix(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                     line,
                     raw_path,
                     methods,
+                    deprecated: pending_deprecated,
                 });
+            } else if rust_deprecated_attribute(trimmed) {
+                pending_deprecated = true;
             }
             idle = 0;
             continue;
         }
         if pending.is_empty() {
+            pending_deprecated = false;
             continue;
         }
         if let Some(name) = rust_fn_name(text_line) {
             for route in pending.drain(..) {
+                let deprecated = route.deprecated || pending_deprecated;
                 for method in &route.methods {
-                    emit(
+                    emit_marked(
                         builder,
                         "",
                         &route.raw_path,
@@ -382,14 +418,30 @@ fn scan_actix(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                             qualifier: "",
                             name: &name,
                         },
+                        deprecated,
                     );
                 }
             }
+            pending_deprecated = false;
             idle = 0;
         } else {
             pending.clear();
+            pending_deprecated = false;
         }
     }
+}
+
+/// 是否是独立成行的 `#[deprecated]` / `#[deprecated(…)]`(排除 `#[allow(deprecated)]`)。
+fn rust_deprecated_attribute(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("#[") else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("deprecated") else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_none_or(|ch| matches!(ch, '(' | '=' | ']') || ch.is_whitespace())
 }
 
 /// 解析一行 Actix 属性;非 HTTP 方法属性返回 `None`。
@@ -523,6 +575,7 @@ struct JsRoute {
     method: String,
     expression: String,
     var: String,
+    deprecated: bool,
 }
 
 /// JS/TS:Express/Fastify `app.get("/x", handler)` + `app.use("/api", router)` 前缀。
@@ -577,12 +630,14 @@ fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 .get(handler_arg.0..handler_arg.1)
                 .unwrap_or("")
                 .to_string();
+            let deprecated = js_route_deprecated(&line_text, &args);
             routes.push(JsRoute {
                 line,
                 raw_path,
                 method: method.to_string(),
                 expression,
                 var: receiver,
+                deprecated,
             });
         }
     }
@@ -590,15 +645,76 @@ fn scan_js(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
         let Some(prefix) = prefix_of(&prefixes, &route.var) else {
             continue;
         };
-        emit_with_expr(
+        emit_with_expr_marked(
             builder,
             &prefix,
             &route.raw_path,
             &route.method,
             route.line,
             &route.expression,
+            route.deprecated,
         );
     }
+}
+
+/// JS/TS 路由注册参数里是否显式写了 `deprecated: true`(Fastify schema 或路由选项)。
+///
+/// 只检查路径与 handler 之间的选项参数,不扫描 handler 函数体;字符串里的文本不算。
+fn js_route_deprecated(line_text: &str, args: &[(usize, usize)]) -> bool {
+    if args.len() < 3 {
+        return false;
+    }
+    let last = args.len().saturating_sub(1);
+    args[1..last].iter().any(|span| {
+        line_text
+            .get(span.0..span.1)
+            .is_some_and(|options| has_true_property(options, "deprecated"))
+    })
+}
+
+/// 文本里是否出现顶层/嵌套属性 `deprecated: true`(键可带引号,值为裸 `true`)。
+fn has_true_property(text: &str, key: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if matches!(byte, b'"' | b'\'' | b'`') {
+            let Some(literal) = text::read_string_literal(text, index) else {
+                index += 1;
+                continue;
+            };
+            if literal.value == key && property_value_is_true(text, literal.end) {
+                return true;
+            }
+            index = literal.end;
+            continue;
+        }
+        if byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$') {
+            let (ident, end) = text::read_ident(text, index).unwrap_or(("", index + 1));
+            if ident == key && property_value_is_true(text, end) {
+                return true;
+            }
+            index = end;
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// `from` 处跳过空白后是否为 `: true`(且 `true` 是完整单词)。
+fn property_value_is_true(text: &str, from: usize) -> bool {
+    let mut index = text::skip_trivia(text, from);
+    if text.as_bytes().get(index) != Some(&b':') {
+        return false;
+    }
+    index = text::skip_trivia(text, index + 1);
+    let Some(rest) = text.get(index..).and_then(|rest| rest.strip_prefix("true")) else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_none_or(|ch| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
 }
 
 // ---------------------------------------------------------------------------
@@ -611,12 +727,14 @@ struct PendingPython {
     raw_path: String,
     methods: Vec<String>,
     receiver: String,
+    deprecated: bool,
 }
 
 /// Python:FastAPI/Flask 装饰器 + `APIRouter(prefix=)`/`include_router(prefix=)` 前缀。
 fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
     let mut prefixes = Prefixes::default();
     let mut pending: Vec<PendingPython> = Vec::new();
+    let mut pending_deprecated = false;
     let mut idle = 0u32;
     for (base, line_text) in text::logical_lines(file.source) {
         let trimmed = line_text.trim_start();
@@ -646,8 +764,11 @@ fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
             prefixes.set_direct(&var, prefix);
         }
         if trimmed.starts_with('@') {
-            if let Some(route) = python_decorator(&line_text, base) {
+            if let Some(mut route) = python_decorator(&line_text, base) {
+                route.deprecated |= pending_deprecated;
                 pending.push(route);
+            } else if python_deprecation_decorator(trimmed) {
+                pending_deprecated = true;
             }
             idle = 0;
             continue;
@@ -657,6 +778,7 @@ fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 idle = idle.saturating_add(1);
                 if idle > 8 {
                     pending.clear();
+                    pending_deprecated = false;
                 }
             }
             continue;
@@ -666,8 +788,9 @@ fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 let Some(prefix) = prefix_of(&prefixes, &route.receiver) else {
                     continue;
                 };
+                let deprecated = route.deprecated || pending_deprecated;
                 for method in &route.methods {
-                    emit(
+                    emit_marked(
                         builder,
                         &prefix,
                         &route.raw_path,
@@ -677,15 +800,32 @@ fn scan_python(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                             qualifier: "",
                             name: &name,
                         },
+                        deprecated,
                     );
                 }
             }
+            pending_deprecated = false;
             idle = 0;
             continue;
         }
         pending.clear();
+        pending_deprecated = false;
         idle = 0;
     }
+}
+
+/// 装饰器是否显式废弃:`@deprecated` / `@warnings.deprecated` / `@typing_extensions.deprecated`。
+fn python_deprecation_decorator(trimmed: &str) -> bool {
+    let Some(body) = trimmed.strip_prefix('@') else {
+        return false;
+    };
+    let end = body
+        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.')))
+        .unwrap_or(body.len());
+    matches!(
+        body.get(..end),
+        Some("deprecated" | "warnings.deprecated" | "typing_extensions.deprecated")
+    )
 }
 
 /// `def name(` / `async def name(`。
@@ -775,6 +915,23 @@ fn python_decorator(line_text: &str, base: u32) -> Option<PendingPython> {
         raw_path: literal.value,
         methods,
         receiver,
+        deprecated: python_route_deprecated(body, open),
+    })
+}
+
+/// 路由装饰器参数里是否显式写了 `deprecated=True`(FastAPI 静态开关)。
+fn python_route_deprecated(body: &str, open: usize) -> bool {
+    let Some(args) = text::split_args(body, open) else {
+        return false;
+    };
+    args.iter().any(|span| {
+        let Some(arg) = body.get(span.0..span.1) else {
+            return false;
+        };
+        let Some((key, value)) = arg.split_once('=') else {
+            return false;
+        };
+        key.trim() == "deprecated" && value.trim() == "True"
     })
 }
 
@@ -964,11 +1121,17 @@ struct JavaMapping {
     methods: Vec<String>,
     /// 是否显式写了 `method = …`;没有则可能是类级 `@RequestMapping`。
     explicit_methods: bool,
+    /// 解析该映射时同一注解块里已出现 `@Deprecated`。
+    deprecated: bool,
 }
 
 /// Java:Spring `@GetMapping`/`@RequestMapping`(类级前缀 + 方法级路径)。
+///
+/// 方法(或类)上的显式 `@Deprecated` 注解透传给路由注册的端点;不猜注释或其他注解。
 fn scan_java(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
     let mut class_prefix = Prefix::Static(String::new());
+    let mut class_deprecated = false;
+    let mut pending_deprecated = false;
     let mut pending: Vec<JavaMapping> = Vec::new();
     let mut idle = 0u32;
     for (line, text_line) in text::lines(file.source) {
@@ -982,18 +1145,24 @@ fn scan_java(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 idle = idle.saturating_add(1);
                 if idle > 6 {
                     pending.clear();
+                    pending_deprecated = false;
                 }
             }
             continue;
         }
         if trimmed.starts_with('@') {
-            if let Some(mapping) = java_mapping(trimmed, line) {
+            if java_deprecated_annotation(trimmed) {
+                pending_deprecated = true;
+            }
+            if let Some(mut mapping) = java_mapping(trimmed, line) {
+                mapping.deprecated = pending_deprecated;
                 pending.push(mapping);
             }
             idle = 0;
             continue;
         }
         if is_java_class_line(trimmed) {
+            class_deprecated = pending_deprecated;
             if let Some(class_level) = pending
                 .iter()
                 .position(|mapping| !mapping.explicit_methods && mapping.methods.is_empty())
@@ -1007,20 +1176,23 @@ fn scan_java(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                 class_prefix = Prefix::Static(String::new());
             }
             pending.clear();
+            pending_deprecated = false;
             idle = 0;
             continue;
         }
         if let Some(name) = java_method_name(trimmed) {
             let Some(prefix) = class_prefix.value().map(str::to_string) else {
                 pending.clear();
+                pending_deprecated = false;
                 continue;
             };
             for mapping in pending.drain(..) {
                 let Some(raw_path) = mapping.raw_path.as_deref() else {
                     continue;
                 };
+                let deprecated = mapping.deprecated || pending_deprecated || class_deprecated;
                 for method in &mapping.methods {
-                    emit(
+                    emit_marked(
                         builder,
                         &prefix,
                         raw_path,
@@ -1030,15 +1202,29 @@ fn scan_java(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
                             qualifier: "",
                             name: &name,
                         },
+                        deprecated,
                     );
                 }
             }
+            pending_deprecated = false;
             idle = 0;
             continue;
         }
         pending.clear();
+        pending_deprecated = false;
         idle = 0;
     }
+}
+
+/// 注解行是否是 `@Deprecated`(含 `@java.lang.Deprecated` 等限定名)。
+fn java_deprecated_annotation(trimmed: &str) -> bool {
+    let Some(body) = trimmed.strip_prefix('@') else {
+        return false;
+    };
+    let end = body
+        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.' | '$')))
+        .unwrap_or(body.len());
+    body.get(..end).and_then(|path| path.rsplit('.').next()) == Some("Deprecated")
 }
 
 /// 解析一行 Spring 映射注解;其他注解返回 `None`。
@@ -1070,6 +1256,7 @@ fn java_mapping(trimmed: &str, line: u32) -> Option<JavaMapping> {
         raw_path,
         methods,
         explicit_methods,
+        deprecated: false,
     })
 }
 

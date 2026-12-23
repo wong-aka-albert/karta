@@ -450,3 +450,77 @@ int main() {
         fragment.unresolved
     );
 }
+
+#[test]
+fn class_struct_union_and_enum_signatures_are_compact_summaries() {
+    let source = r#"
+class Service {
+public:
+    int id;
+    std::string name, alias;
+    const char* data;
+    int& ref;
+    int scores[10];
+    static int count;
+    void run();
+    int calc(int x) const;
+    using Alias = int;
+    struct Inner { int z; };
+    Service() {}
+private:
+    bool ready = false;
+};
+
+struct Point { int x; int y; };
+struct Empty {};
+union Value { int as_int; float as_float; };
+enum Color { Red, Green = 2, Blue };
+enum class Mode : int { Fast, Slow };
+template <typename T> struct Box { T value; };
+namespace api { struct Wrapper { long id; }; }
+"#;
+    let fragment = fragment("src/types.hpp", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let service = by_label("Service");
+    assert_eq!(service.kind, NodeKind::Struct);
+    assert_eq!(
+        service.signature.as_deref(),
+        Some(
+            "id: int, name: std::string, alias: std::string, data: const char*, ref: int&, scores: int[10], ready: bool"
+        )
+    );
+    assert_eq!(
+        by_label("Point").signature.as_deref(),
+        Some("x: int, y: int")
+    );
+    assert_eq!(by_label("Empty").signature, None);
+    assert_eq!(by_label("Value").kind, NodeKind::Struct);
+    assert_eq!(
+        by_label("Value").signature.as_deref(),
+        Some("as_int: int, as_float: float")
+    );
+    assert_eq!(by_label("Color").kind, NodeKind::Enum);
+    assert_eq!(
+        by_label("Color").signature.as_deref(),
+        Some("Red, Green, Blue")
+    );
+    assert_eq!(by_label("Mode").kind, NodeKind::Enum);
+    assert_eq!(by_label("Mode").signature.as_deref(), Some("Fast, Slow"));
+    assert_eq!(by_label("Box").signature.as_deref(), Some("value: T"));
+    assert_eq!(by_label("api").kind, NodeKind::Module);
+    assert!(
+        by_label("api")
+            .signature
+            .as_deref()
+            .is_some_and(|sig| sig.contains("namespace api")),
+        "namespace 签名口径不改: {:?}",
+        by_label("api").signature
+    );
+    assert_eq!(by_label("Wrapper").signature.as_deref(), Some("id: long"));
+}

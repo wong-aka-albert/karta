@@ -653,6 +653,8 @@ mod tests {
             end_line: line,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         }
     }
 
@@ -1069,6 +1071,8 @@ mod tests {
             end_line: line,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         }
     }
 

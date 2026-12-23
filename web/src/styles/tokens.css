@@ -2,105 +2,122 @@
 [data-theme="light"] {
   font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
   color-scheme: light;
-  --bg-canvas: #FAF9F7;
-  --bg-shell: #F5F4F0;
+  /* L3.5 零色偏纯白中性灰阶（Zinc）：画布/卡片 #FFFFFF，壳 #FAFAFA，细灰边 #E6E6E8 */
+  --bg-canvas: #FFFFFF;
+  --bg-shell: #FAFAFA;
   --bg-card: #FFFFFF;
-  --bg-hover: #ECEAE3;
-  --bg-container: #F2F0EB;
-  --border-subtle: #E6E3DC;
-  --border-hi: #D1CDC4;
-  --text-primary: #181715;
-  --text-secondary: #52504B;
-  --text-muted: #7D7A72;
-  --accent: #2563EB;
-  --accent-bg: #EFF5FF;
+  --bg-hover: #F2F2F4;
+  --bg-container: #F7F7F8;
+  --border-subtle: #E6E6E8;
+  --border-hi: #D4D4D8;
+  --text-primary: #0A0A0C;
+  --text-secondary: #52525B;
+  --text-muted: #71717A;
+  /* 四支中低饱和语义强调色：主交互蓝 / 健康绿 / 警示与写入琥珀 / 风险赤红 */
+  --accent: #2F75C3;
+  --accent-bg: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 35%, transparent);
   --accent-contrast: #FFFFFF;
-  --scroll-thumb: rgba(24, 23, 21, 0.22);
-  --scroll-thumb-hover: rgba(24, 23, 21, 0.4);
-  --card-shadow: 0 1px 2px rgba(24, 23, 21, 0.05), 0 1px 1px rgba(24, 23, 21, 0.03);
-  --backdrop-scrim: rgba(24, 23, 21, 0.24);
-  --sem-struct: #2563EB;
-  --sem-trait: #0F766E;
-  --sem-fn: #B45309;
-  --sem-mod: #9D3673;
-  --sem-risk: #C83226;
-  --sem-external: #78756E;
-  --impact-0: #C83226;
-  --impact-1: #D95F18;
-  --impact-2: #B45309;
-  --impact-3: #2563EB;
-  --edge-default: #78756E;
-  --edge-ref: #A8A49B;
-  --grid-dot: #DFDCD4;
-  --minimap-mask: rgba(250, 249, 247, 0.78);
-  --dsm-cycle: #FEE4E2;
-  --dsm-cycle-hi: #FCA5A5;
-  --dsm-crosshair: rgba(24, 23, 21, 0.045);
-  --data-read: #0E7490;
-  --data-write: #C83226;
-  --data-fk: #0F766E;
-  --sem-manifest: #7C3AED;
-  --mfas-break: #D97706;
-  --dsm-blue: #2563EB;
-  --dsm-green: #0F766E;
-  --dsm-mutual: #181715;
-  --tok-kw: #9D3673;
-  --tok-str: #0F766E;
-  --tok-cmt: #8B877E;
-  --tok-type: #1D4ED8;
-  --tok-num: #B45309;
+  --sem-trait-bg: color-mix(in srgb, var(--sem-trait) 13%, transparent);
+  --sem-trait-border: color-mix(in srgb, var(--sem-trait) 35%, transparent);
+  --sem-fn-bg: color-mix(in srgb, var(--sem-fn) 13%, transparent);
+  --sem-fn-border: color-mix(in srgb, var(--sem-fn) 35%, transparent);
+  --sem-risk-bg: color-mix(in srgb, var(--sem-risk) 13%, transparent);
+  --sem-risk-border: color-mix(in srgb, var(--sem-risk) 35%, transparent);
+  --scroll-thumb: rgba(10, 10, 12, 0.18);
+  --scroll-thumb-hover: rgba(10, 10, 12, 0.34);
+  --card-shadow: 0 1px 2px rgba(10, 10, 12, 0.04), 0 1px 1px rgba(10, 10, 12, 0.02);
+  --backdrop-scrim: rgba(10, 10, 12, 0.24);
+  --sem-struct: #2F75C3;
+  --sem-trait: #4D8F3B;
+  --sem-fn: #C2781F;
+  --sem-mod: #2F75C3;
+  --sem-risk: #D94646;
+  --sem-external: #71717A;
+  --impact-0: #D94646;
+  --impact-1: #C2781F;
+  --impact-2: #2F75C3;
+  --impact-3: #4D8F3B;
+  --edge-default: #71717A;
+  --edge-ref: #A1A1AA;
+  --grid-dot: #CFCFD4;
+  --minimap-mask: rgba(255, 255, 255, 0.78);
+  /* DSM Canvas 用 globalAlpha 叠加，单元格填充保持不透明 color-mix 避免双重衰减 */
+  --dsm-cycle: color-mix(in srgb, var(--sem-risk) 13%, var(--bg-card));
+  --dsm-cycle-hi: color-mix(in srgb, var(--sem-risk) 35%, var(--bg-card));
+  --dsm-crosshair: rgba(10, 10, 12, 0.045);
+  --data-read: #2F75C3;
+  --data-write: #C2781F;
+  --data-fk: #4D8F3B;
+  --sem-manifest: #52525B;
+  --mfas-break: #C2781F;
+  --dsm-blue: #2F75C3;
+  --dsm-green: #4D8F3B;
+  --dsm-mutual: #0A0A0C;
+  --tok-kw: #2F75C3;
+  --tok-str: #4D8F3B;
+  --tok-cmt: #71717A;
+  --tok-type: #245FA0;
+  --tok-num: #C2781F;
   --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #0B0C0F;
-  --bg-shell: #111316;
-  --bg-card: #26272B;
-  --bg-hover: #303238;
-  --bg-container: #14171B;
-  --border-subtle: #454850;
-  --border-hi: #60646E;
-  --text-primary: #E8E9EC;
-  --text-secondary: #B9BCC1;
-  --text-muted: #9B9FA5;
-  --accent: #6CCEFE;
-  --accent-bg: #12283A;
-  --accent-contrast: #0B0C0F;
-  --scroll-thumb: rgba(232, 233, 236, 0.22);
-  --scroll-thumb-hover: rgba(232, 233, 236, 0.4);
+  --bg-canvas: #0E0E10;
+  --bg-shell: #141417;
+  --bg-card: #1C1C20;
+  --bg-hover: #26262B;
+  --bg-container: #18181B;
+  --border-subtle: #27272A;
+  --border-hi: #3F3F46;
+  --text-primary: #F4F4F5;
+  --text-secondary: #D4D4D8;
+  --text-muted: #A1A1AA;
+  --accent: #6EA8E5;
+  --accent-bg: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 35%, transparent);
+  --accent-contrast: #0E0E10;
+  --sem-trait-bg: color-mix(in srgb, var(--sem-trait) 13%, transparent);
+  --sem-trait-border: color-mix(in srgb, var(--sem-trait) 35%, transparent);
+  --sem-fn-bg: color-mix(in srgb, var(--sem-fn) 13%, transparent);
+  --sem-fn-border: color-mix(in srgb, var(--sem-fn) 35%, transparent);
+  --sem-risk-bg: color-mix(in srgb, var(--sem-risk) 13%, transparent);
+  --sem-risk-border: color-mix(in srgb, var(--sem-risk) 35%, transparent);
+  --scroll-thumb: rgba(244, 244, 245, 0.22);
+  --scroll-thumb-hover: rgba(244, 244, 245, 0.38);
   --card-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  --backdrop-scrim: rgba(0, 0, 0, 0.52);
-  --sem-struct: #6CCEFE;
-  --sem-trait: #47BD91;
-  --sem-fn: #FBC456;
-  --sem-mod: #E383BB;
-  --sem-risk: #F9725A;
-  --sem-external: #969CA3;
-  --impact-0: #F9725A;
-  --impact-1: #FD9149;
-  --impact-2: #FBC456;
-  --impact-3: #6CCEFE;
-  --edge-default: #6C788A;
-  --edge-ref: #535E6E;
-  --grid-dot: #20242B;
-  --minimap-mask: rgba(11, 12, 15, 0.72);
-  --dsm-cycle: #57180D;
-  --dsm-cycle-hi: #8B2919;
-  --dsm-crosshair: rgba(232, 233, 236, 0.08);
-  --data-read: #22D3EE;
-  --data-write: #F9725A;
-  --data-fk: #47BD91;
-  --sem-manifest: #C4A2FF;
-  --mfas-break: #FDBA74;
-  --dsm-blue: #6CCEFE;
-  --dsm-green: #47BD91;
-  --dsm-mutual: #E8E9EC;
-  --tok-kw: #E383BB;
-  --tok-str: #47BD91;
-  --tok-cmt: #7E8590;
-  --tok-type: #6CCEFE;
-  --tok-num: #FBC456;
+  --backdrop-scrim: rgba(0, 0, 0, 0.56);
+  --sem-struct: #6EA8E5;
+  --sem-trait: #6EC058;
+  --sem-fn: #E5A94C;
+  --sem-mod: #6EA8E5;
+  --sem-risk: #F26B6B;
+  --sem-external: #A1A1AA;
+  --impact-0: #F26B6B;
+  --impact-1: #E5A94C;
+  --impact-2: #6EA8E5;
+  --impact-3: #6EC058;
+  --edge-default: #71717A;
+  --edge-ref: #52525B;
+  --grid-dot: #2E2E34;
+  --minimap-mask: rgba(14, 14, 16, 0.74);
+  --dsm-cycle: color-mix(in srgb, var(--sem-risk) 14%, var(--bg-card));
+  --dsm-cycle-hi: color-mix(in srgb, var(--sem-risk) 35%, var(--bg-card));
+  --dsm-crosshair: rgba(244, 244, 245, 0.08);
+  --data-read: #6EA8E5;
+  --data-write: #E5A94C;
+  --data-fk: #6EC058;
+  --sem-manifest: #A1A1AA;
+  --mfas-break: #E5A94C;
+  --dsm-blue: #6EA8E5;
+  --dsm-green: #6EC058;
+  --dsm-mutual: #E4E4E7;
+  --tok-kw: #6EA8E5;
+  --tok-str: #6EC058;
+  --tok-cmt: #A1A1AA;
+  --tok-type: #6EA8E5;
+  --tok-num: #E5A94C;
 }
 
 * { box-sizing: border-box; }
@@ -118,7 +135,7 @@ button { color: inherit; }
 .ui-button:hover:not(:disabled) { border-color: var(--border-hi); background: var(--bg-hover); color: var(--text-primary); }
 .ui-button-primary { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 .ui-button-primary:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
-.ui-button.is-sm { height: 26px; padding: 0 8px; font-size: 10.5px; }
+.ui-button.is-sm { height: 26px; padding: 0 8px; font-size: 12px; }
 
 /* 唯一图标按钮模板：关闭 / 退出 / 收起共用同一尺寸、同一居中和同一 hover。 */
 .ui-icon-button {
@@ -152,6 +169,6 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
 @supports not selector(::-webkit-scrollbar) {
   * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
 }
-kbd { border: 1px solid var(--border-subtle); border-radius: 4px; padding: 1px 5px; color: var(--text-secondary); background: var(--bg-card); font-family: var(--mono); font-size: 11px; }
+kbd { border: 1px solid var(--border-subtle); border-radius: 4px; padding: 1px 5px; color: var(--text-secondary); background: var(--bg-card); font-family: var(--mono); font-size: 12px; }
 .tabular { font-variant-numeric: tabular-nums slashed-zero; }
 

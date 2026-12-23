@@ -1,0 +1,2498 @@
+/* 契约三层专用视图样式：由 contractsDiagnostic barrel 加载，类名与当前 TSX 一一对应。 */
+
+/* ── 舞台公共骨架 ─────────────────────────────────────────────────── */
+.contracts-controls {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px 12px;
+  overflow-x: hidden;
+}
+
+.contracts-canvas {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+.contracts-canvas .graph-stage {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+}
+
+/* ── L1 全景：耦合总览条 + 目录/域聚簇 195px 自适应卡片网格 ───────────── */
+.contracts-overview {
+  position: relative;
+  container-type: inline-size;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 12px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--bg-canvas);
+  font-size: 12px;
+}
+
+.contract-coupling-strip {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-card);
+  font-size: 12px;
+}
+
+.contract-coupling-segment {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px 6px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--bg-shell);
+  color: var(--text-secondary);
+  line-height: 1.45;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.contract-coupling-segment.is-current {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.contract-coupling-segment > span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.contract-coupling-segment strong {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.contract-coupling-segment.is-current strong.tabular {
+  color: var(--accent);
+}
+
+.contract-coupling-arrow {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* 按中栏容器实际宽度收口（单行三段+双箭头实测外宽下限约 665px，1440 容器内容宽约 734px，1280 约 574px）：
+   窄到需要换行时隐藏流向箭头，避免第二支箭头留在上一行尾指向空白；宽容器仍完整保留 ──▶。 */
+@container (max-width: 680px) {
+  .contract-coupling-strip .contract-coupling-arrow {
+    display: none;
+  }
+}
+
+.contract-overview-clusters {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-overview-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-overview-cluster > h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.contract-overview-cluster > h2 > .tabular {
+  flex: none;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.contract-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-group-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 10px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-card);
+  box-shadow: var(--card-shadow);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
+}
+
+.contract-group-card:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-shell);
+}
+
+.contract-group-card:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.contract-group-card.has-dangling {
+  border-color: var(--sem-risk-border);
+}
+
+.contract-group-card.has-dangling:hover {
+  border-color: var(--sem-risk);
+}
+
+.contract-group-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-group-card-top > .tabular {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.contract-group-card > strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.contract-group-card > small {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.contract-group-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-group-card-badges:empty {
+  display: none;
+}
+
+/* ── L2 分组共享下游：纯画布舞台、Method 接口卡、柔边共享卡与全链路 BFS ───── */
+.contracts-group-graph {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  font-size: 12px;
+}
+
+.contract-group-stage-canvas {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  position: relative;
+  overflow: hidden;
+}
+
+.contract-group-stage-canvas > .graph-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.contracts-group-graph .view-message {
+  flex: 1 1 auto;
+  min-height: 0;
+  font-size: 12px;
+}
+
+.contract-group-node {
+  border-radius: 8px;
+  box-shadow: var(--card-shadow);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.contract-group-node.is-shared {
+  border-color: var(--accent-border);
+  border-left-color: var(--accent);
+  background: linear-gradient(0deg, var(--accent-bg), var(--accent-bg)), var(--bg-card);
+}
+
+.contracts-group-graph .contract-group-node.contract-endpoint-node {
+  gap: 3px;
+  padding: 8px 10px;
+  border-color: var(--border-subtle);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+
+.contracts-group-graph .contract-group-node.contract-endpoint-node:hover {
+  border-color: var(--accent-border);
+  border-left-color: var(--accent);
+}
+
+.contracts-group-graph .contract-endpoint-card-top {
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 20px;
+  overflow: hidden;
+}
+
+.contracts-group-graph .contract-endpoint-card-top > span.contract-method-tag {
+  flex: none;
+  min-width: 0;
+  max-width: 65%;
+  box-sizing: border-box;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: .02em;
+}
+
+.contracts-group-graph .contract-endpoint-alert-badge {
+  flex: none;
+  min-width: 0;
+  max-width: 62%;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contracts-group-graph .contract-endpoint-card-title {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.contract-group-node .contract-flow-role {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+.contract-group-node .contract-flow-role > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contract-shared-label {
+  display: inline-block;
+  flex: none;
+  max-width: 100%;
+  padding: 0 4px;
+  letter-spacing: 0;
+  border: 1px solid var(--accent-border);
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.contract-group-node .contract-flow-title,
+.contract-group-node .contract-flow-sub {
+  flex: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+/* BFS 整链高亮与非链路淡化：类移除或 inline opacity 还原后即恢复全亮。 */
+.contracts-canvas .react-flow__node {
+  transition: opacity .16s ease;
+}
+
+.contracts-canvas .react-flow__edge {
+  transition: opacity .16s ease;
+}
+
+.contracts-canvas .react-flow__node.is-outside-chain {
+  opacity: 0.22;
+}
+
+.contracts-canvas .react-flow__node.is-outside-chain .contract-group-node {
+  filter: saturate(0.45);
+}
+
+.contracts-canvas .react-flow__node.is-in-chain {
+  opacity: 1;
+}
+
+.contracts-canvas .react-flow__node.is-in-chain .contract-group-node {
+  border-top-color: var(--accent-border);
+  border-right-color: var(--accent-border);
+  border-bottom-color: var(--accent-border);
+}
+
+.contracts-canvas .react-flow__node.is-pinned-node .contract-group-node {
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
+.contracts-canvas .react-flow__node.is-chain-focus .contract-group-node {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+/* 契约三层不使用「依赖方/被依赖方」上下游方向伪标签污染接口/服务语义。 */
+.contracts-canvas .react-flow__node.edge-source::after,
+.contracts-canvas .react-flow__node.edge-target::after {
+  content: none !important;
+  display: none !important;
+}
+
+.contracts-canvas .react-flow__node.edge-source .contract-group-node,
+.contracts-canvas .react-flow__node.edge-target .contract-group-node {
+  border-top-color: var(--border-subtle);
+  border-right-color: var(--border-subtle);
+  border-bottom-color: var(--border-subtle);
+}
+
+.contracts-canvas .react-flow__node.edge-source.is-chain-focus .contract-group-node,
+.contracts-canvas .react-flow__node.edge-target.is-chain-focus .contract-group-node,
+.contracts-canvas .react-flow__node.edge-source.is-in-chain .contract-group-node,
+.contracts-canvas .react-flow__node.edge-target.is-in-chain .contract-group-node {
+  border-color: var(--accent-border);
+}
+
+.contracts-canvas .react-flow__node.edge-source.is-chain-focus .contract-group-node,
+.contracts-canvas .react-flow__node.edge-target.is-chain-focus .contract-group-node {
+  border-color: var(--accent);
+}
+
+/* ── L3 单接口流向：角色语义色 + 选中/聚焦清晰 + 红色只给悬空 ─────────── */
+.contracts-canvas > .contracts-local-graph,
+.contracts-local-graph {
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  background: var(--bg-canvas);
+}
+
+.contract-local-graph-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.contract-local-graph-canvas > .graph-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.contract-local-graph-canvas > .view-message {
+  font-size: 12px;
+}
+
+.contract-flow-node {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+
+.contract-flow-node.selected,
+.contracts-canvas .react-flow__node.selected .contract-flow-node,
+.contracts-canvas .react-flow__node:focus-visible .contract-flow-node,
+.contract-flow-node:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+.contracts-canvas .elk-edge-label.contract-flow-edge-label {
+  font-size: 12px;
+  border-color: var(--border-subtle);
+}
+
+.contracts-canvas .elk-edge-label.contract-flow-edge-label.is-dangling {
+  color: var(--sem-risk);
+  border-color: var(--sem-risk-border);
+  background: var(--sem-risk-bg);
+}
+
+/* ── 左栏：搜索+分组、芯片、解析选项独立卡片、双按钮单行目录 ─────────── */
+.contracts-controls .contracts-outline {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  gap: 8px;
+}
+
+.contracts-controls .contracts-outline-tools {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-controls .contracts-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+}
+
+.contracts-group-by,
+.contracts-groupby-select {
+  flex: 0 0 78px;
+  width: 78px;
+  height: 28px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.contracts-controls .contracts-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-controls .contract-signal-chip {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 解析选项：芯片与目录之间的独立白底（bg-card token）圆角卡片，默认由原生 details 折叠。 */
+.contracts-parse-options {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.contracts-controls .contracts-filter-section.contracts-parse-options {
+  padding: 0;
+}
+
+.contracts-parse-options > .advanced-section,
+.contracts-controls .contracts-filter-section.contracts-parse-options > .advanced-section {
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+
+.contracts-parse-options > .advanced-section > summary {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  list-style-position: inside;
+  user-select: none;
+}
+
+.contracts-parse-options > .advanced-section > summary:hover {
+  background: var(--bg-shell);
+}
+
+.contracts-parse-options > .advanced-section[open] > summary {
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.contracts-parse-options .advanced-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-parse-options .contract-protocols {
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 2px;
+  min-width: 0;
+}
+
+.contracts-parse-options .toggle-row {
+  min-height: 24px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.contracts-parse-options .contracts-parse-reset {
+  align-self: flex-end;
+  margin-top: 2px;
+  margin-left: auto;
+}
+
+.contracts-controls .contracts-parse-options .contracts-parse-reset {
+  align-self: flex-end;
+  margin-top: 2px;
+}
+
+.contracts-outline-tree {
+  gap: 4px;
+  max-width: 100%;
+}
+
+.contracts-outline-tree > .contract-fact {
+  padding: 4px 2px;
+}
+
+.contract-tree-head {
+  gap: 4px;
+  width: 100%;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: default;
+}
+
+.contract-tree-head.is-active-group {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.contract-dir-fold {
+  flex: 0 0 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.contract-dir-fold:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+button.contract-tree-group-link {
+  cursor: pointer;
+}
+
+.contract-tree-group-link {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  overflow: hidden;
+}
+
+button.contract-tree-group-link:hover {
+  background: var(--bg-hover);
+}
+
+.contract-tree-group-link.is-active-group .contract-tree-label {
+  color: var(--accent);
+}
+
+.contract-tree-group-link .contract-tree-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.contract-tree-group > .contract-tree-row {
+  width: calc(100% - 16px);
+  height: 26px;
+  box-sizing: border-box;
+  margin-left: 16px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.contract-tree-row.is-selected {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.contract-tree-row.is-danger.is-selected {
+  background: var(--sem-risk-bg);
+  box-shadow: inset 0 0 0 1px var(--sem-risk-border);
+}
+
+.contract-tree-row .contract-method-tag {
+  flex: none;
+}
+
+.contract-tree-row .contract-tree-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.contract-catalog-truncated {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+/* ── 右栏：12px 文档流、长路径/签名/资源名折行、窄栏零横向溢出 ─────────── */
+.contract-dossier {
+  overflow-x: hidden;
+  font-size: 12px;
+}
+
+.contract-dossier-title {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-dossier-title > strong,
+.contract-dossier-title > code {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-dossier-meta {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.contract-dossier-meta > *,
+.contract-dossier p,
+.contract-dossier code,
+.contract-dossier small,
+.contract-dossier strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-dossier .contract-link {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* 右栏对象头防裁切硬约束：动作容器可换行、状态标签与按钮不收缩、箭头与文字完整。 */
+.contract-dossier .contract-dossier-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-dossier .contract-dossier-actions > .contract-health-tag {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.contract-dossier .contract-expand-flow {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  max-width: 100%;
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: visible;
+  font-size: 12px;
+}
+
+.contract-dossier .contract-section {
+  flex: none;
+  max-width: 100%;
+}
+
+.contract-section-title {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.contract-dossier-section {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.contract-dossier-section:last-child {
+  border-bottom: 0;
+}
+
+.contract-dossier-section > h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.contract-dossier-section > h3 > .tabular {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.contract-signature {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-type-list,
+.contract-effect-items,
+.contract-effect-row,
+.contract-effect-groups {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-type-chip,
+.contract-effect-item {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-effect-items {
+  flex: 1 1 auto;
+}
+
+button.contract-effect-item.is-link {
+  white-space: normal;
+}
+
+.contract-caller {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.contract-caller strong {
+  flex: 1 1 40%;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-caller small {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-similar-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-similar-head {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.contract-similar-path {
+  flex: 1 1 120px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contract-back-group {
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: 12px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.contract-back-group:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.contract-locked-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.contract-locked-actions button {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: visible;
+  cursor: pointer;
+}
+
+.contract-locked-actions .contract-locked-back {
+  flex: 0 0 auto;
+}
+
+.contract-locked-actions .contract-locked-back:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--bg-shell);
+}
+
+.contract-locked-actions .contract-locked-flow {
+  flex: 0 0 auto;
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.contract-locked-actions .contract-locked-flow:hover {
+  border-color: var(--accent);
+}
+
+.contract-locked-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 右栏 L1 全景摘要列表 */
+.contract-overview-health {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.contract-overview-health > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 6px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  font-size: 12px;
+}
+
+.contract-overview-health > div > span {
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.contract-overview-health > div > strong {
+  flex: none;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.contract-overview-health .tone-danger {
+  color: var(--sem-risk);
+}
+
+.contract-overview-health .tone-good {
+  color: var(--sem-trait);
+}
+
+.contract-overview-alerts,
+.contract-group-resource-list,
+.contract-group-endpoint-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-overview-alerts button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 7px;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.contract-overview-alerts button:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-shell);
+}
+
+.contract-overview-alerts button {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.contract-overview-alerts button > strong,
+.contract-overview-alerts button > small,
+.contract-overview-alerts button > span {
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.contract-overview-alerts button > small,
+.contract-overview-alerts button > span {
+  color: var(--text-muted);
+}
+
+/* 右栏 L2 分组档案列表 */
+.contract-deviation {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-shell);
+  font-size: 12px;
+}
+
+.contract-deviation p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.contract-deviation-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-group-resource-list button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.contract-group-resource-list button:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-shell);
+}
+
+.contract-group-resource-ratio {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.contract-group-resource-list button > strong {
+  flex: 1 1 40%;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.contract-group-resource-list button > small {
+  flex: 1 1 100%;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.contract-group-endpoint-item {
+  display: flex;
+  flex: none;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-main:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-shell);
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-main:focus-visible,
+.contract-group-endpoint-list .contract-group-endpoint-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-main.is-pinned {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.contract-group-endpoint-main .contract-method-tag {
+  flex: none;
+}
+
+.contract-group-endpoint-main > code {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.contract-group-endpoint-main > .contract-signal-dot {
+  flex: none;
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-open {
+  flex: 0 0 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  min-width: 26px;
+  max-width: 26px;
+  min-height: 30px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.contract-group-endpoint-list .contract-group-endpoint-open:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+/* ── L3 单接口契约定义图：接口契约端口面板 / 角色化 Schema 表 / 语义边胶囊 ─────────
+   仅作用于 `.contracts-local-graph`（L3）内部，不污染 L2 `.contract-group-node` 的紧凑单行卡片。 */
+.contracts-local-graph .contract-flow-node {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px 10px;
+  gap: 2px;
+  overflow: visible;
+  cursor: pointer;
+}
+
+.contracts-local-graph .contract-flow-node .contract-flow-role {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 18px;
+  overflow: visible;
+  white-space: normal;
+  line-height: 18px;
+  letter-spacing: 0;
+}
+
+.contracts-local-graph .contract-flow-node .contract-flow-title {
+  flex: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 18px;
+  color: var(--text-primary);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.contracts-local-graph .contract-flow-node .contract-flow-sub {
+  flex: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 15px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* 角色语义只染左侧细条与徽标，卡片主体保持中性，悬空是唯一红色告警。 */
+.contracts-local-graph .contract-flow-node.role-endpoint {
+  padding: 12px 14px;
+  gap: 4px;
+  border: 1px solid var(--border-hi);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .contract-flow-node.role-endpoint.is-dangling {
+  border-color: var(--sem-risk-border);
+  border-left-color: var(--sem-risk);
+}
+
+.contracts-local-graph .contract-flow-node.role-endpoint.is-deprecated {
+  border-left-color: var(--sem-external);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto,
+.contracts-local-graph .contract-flow-node.role-table {
+  padding: 10px 12px;
+  gap: 5px;
+  border-color: var(--border-subtle);
+  border-left-width: 3px;
+  border-radius: 9px;
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto {
+  border-left-color: var(--sem-external);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto.dto-role-request {
+  border-left-color: var(--accent);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto.dto-role-response {
+  border-left-color: var(--sem-trait);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto.dto-role-error {
+  border-left-color: var(--sem-fn);
+}
+
+.contracts-local-graph .contract-flow-node.role-dto.dto-role-reference {
+  border-left-color: var(--sem-external);
+}
+
+.contracts-local-graph .contract-flow-node.role-table {
+  border-left-color: var(--data-read);
+}
+
+.contracts-local-graph .contract-flow-node.selected,
+.contracts-local-graph .react-flow__node.selected .contract-flow-node,
+.contracts-local-graph .react-flow__node:focus-visible .contract-flow-node,
+.contracts-local-graph .contract-flow-node:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+/* ── 主卡：品牌化头部 + handler 端口面板 ─────────────────────────────── */
+
+.contracts-local-graph .contract-endpoint-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-local-graph .contract-endpoint-card-top {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-height: 20px;
+  overflow: visible;
+}
+
+.contracts-local-graph .contract-endpoint-card-top > .contract-method-tag {
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: .02em;
+}
+
+.contracts-local-graph .contract-endpoint-role-label {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-endpoint-eyebrow-zh {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: .04em;
+}
+
+.contracts-local-graph .contract-endpoint-eyebrow-en {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: .08em;
+}
+
+.contracts-local-graph .contract-endpoint-alert-badge {
+  flex: none;
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.contracts-local-graph .contract-flow-node .contract-endpoint-main-path {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: .01em;
+}
+
+.contracts-local-graph .contract-endpoint-doc {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-handler-block {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.contracts-local-graph .contract-io-group,
+.contracts-local-graph .contract-io-outputs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-local-graph .contract-io-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  min-height: 16px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-io-label {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-io-hint {
+  min-width: 0;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 16px;
+  letter-spacing: .08em;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-io-none {
+  min-width: 0;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* 端口轨道：竖线 + 圆点 + 逐端口左强调条 */
+.contracts-local-graph .contract-io-ports {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 0 0 10px;
+  list-style: none;
+}
+
+.contracts-local-graph .contract-io-ports::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--border-hi);
+}
+
+.contracts-local-graph .contract-io-ports.is-injected {
+  gap: 3px;
+}
+
+.contracts-local-graph .contract-io-ports.is-injected::before {
+  background: var(--border-subtle);
+}
+
+.contracts-local-graph .contract-io-port {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent);
+  border-radius: 5px;
+  background: var(--bg-card);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-io-port::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .contract-io-port.extractor-path {
+  border-left-color: var(--accent);
+}
+
+.contracts-local-graph .contract-io-port.extractor-query {
+  border-left-color: var(--sem-trait);
+}
+
+.contracts-local-graph .contract-io-port.extractor-json,
+.contracts-local-graph .contract-io-port.extractor-form,
+.contracts-local-graph .contract-io-port.extractor-multipart {
+  border-left-color: var(--sem-fn);
+}
+
+.contracts-local-graph .contract-io-port.extractor-header {
+  border-left-color: var(--sem-external);
+}
+
+.contracts-local-graph .contract-io-port.extractor-param,
+.contracts-local-graph .contract-io-port.extractor-other {
+  border-left-color: var(--border-hi);
+}
+
+.contracts-local-graph .contract-io-port.is-request.extractor-path::before {
+  border-color: var(--accent);
+}
+
+.contracts-local-graph .contract-io-port.extractor-query::before {
+  border-color: var(--sem-trait);
+}
+
+.contracts-local-graph .contract-io-port.extractor-json::before,
+.contracts-local-graph .contract-io-port.extractor-form::before,
+.contracts-local-graph .contract-io-port.extractor-multipart::before {
+  border-color: var(--sem-fn);
+}
+
+.contracts-local-graph .contract-io-port.extractor-param::before,
+.contracts-local-graph .contract-io-port.extractor-other::before {
+  border-color: var(--border-hi);
+}
+
+.contracts-local-graph .contract-port-extractor {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 14px;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-io-port.extractor-path .contract-port-extractor {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.contracts-local-graph .contract-io-port.extractor-query .contract-port-extractor {
+  color: var(--sem-trait);
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .contract-io-port.extractor-json .contract-port-extractor,
+.contracts-local-graph .contract-io-port.extractor-form .contract-port-extractor,
+.contracts-local-graph .contract-io-port.extractor-multipart .contract-port-extractor {
+  color: var(--sem-fn);
+  border-color: var(--sem-fn-border);
+  background: var(--sem-fn-bg);
+}
+
+.contracts-local-graph .contract-io-port.extractor-param .contract-port-extractor {
+  color: var(--text-primary);
+  border-color: var(--border-hi);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-port-binding {
+  flex: none;
+  max-width: 45%;
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-port-binding.is-missing {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.contracts-local-graph .contract-port-arrow {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-port-type {
+  flex: 1 1 72px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-io-port.is-injected {
+  border-left-color: var(--border-hi);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-io-port.is-injected::before {
+  border-color: var(--border-hi);
+}
+
+.contracts-local-graph .contract-io-port.is-injected .contract-port-extractor {
+  color: var(--text-muted);
+  border-color: var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .contract-io-port.is-injected .contract-port-binding,
+.contracts-local-graph .contract-io-port.is-injected .contract-port-type {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.contracts-local-graph .contract-io-port.has-dto-link .contract-port-type,
+.contracts-local-graph .contract-output-port.has-dto-link .contract-port-type {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.contracts-local-graph .contract-io-group.is-injected {
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+/* 输出区：成功（绿）/ 错误（暖琥珀，非告警红）与入参端口视觉分离 */
+.contracts-local-graph .contract-io-outputs {
+  gap: 3px;
+}
+
+.contracts-local-graph .contract-output-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-local-graph .contract-output-row > .contract-io-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-output-row.is-return > .contract-io-label {
+  color: var(--sem-trait);
+}
+
+.contracts-local-graph .contract-output-row.is-error > .contract-io-label {
+  color: var(--sem-fn);
+}
+
+.contracts-local-graph .contract-output-row > .contract-io-none {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+
+.contracts-local-graph .contract-output-port {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-card);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-output-port .contract-port-type {
+  flex: 1 1 60px;
+}
+
+.contracts-local-graph .contract-output-port.is-response {
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .contract-output-port.is-response .contract-port-extractor {
+  color: var(--sem-trait);
+  border-color: var(--sem-trait-border);
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .contract-output-port.is-error {
+  border-color: var(--sem-fn-border);
+  background: var(--sem-fn-bg);
+}
+
+.contracts-local-graph .contract-output-port.is-error .contract-port-type {
+  color: var(--sem-fn);
+  font-weight: 700;
+}
+
+.contracts-local-graph .contract-output-port.is-error.has-dto-link .contract-port-type {
+  color: var(--sem-fn);
+}
+
+.contracts-local-graph .contract-handler-raw {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-local-graph .contract-raw-signature {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* ── DTO / 枚举 / 表卡：角色徽标 + Schema 表 / 变体胶囊 ──────────────── */
+
+.contracts-local-graph .contract-digest-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contracts-local-graph .contract-flow-node .contract-dto-badges {
+  gap: 3px 4px;
+  align-items: center;
+  min-height: 20px;
+}
+
+.contracts-local-graph .contract-dto-role-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-dto-role-code {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 16px;
+  letter-spacing: .06em;
+}
+
+.contracts-local-graph .contract-dto-role-label {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-dto-role-badge.dto-role-request {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.contracts-local-graph .contract-dto-role-badge.dto-role-response {
+  color: var(--sem-trait);
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .contract-dto-role-badge.dto-role-error {
+  color: var(--sem-fn);
+  border-color: var(--sem-fn-border);
+  background: var(--sem-fn-bg);
+}
+
+.contracts-local-graph .contract-dto-role-badge.dto-role-reference {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-dto-role-badge.dto-role-data {
+  color: var(--data-read);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.contracts-local-graph .contract-nested-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px dashed var(--border-hi);
+  border-radius: 4px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-dto-count {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-kind-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-kind-badge.kind-struct {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.contracts-local-graph .contract-kind-badge.kind-enum {
+  color: var(--sem-trait);
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .contract-kind-badge.kind-type_alias {
+  color: var(--sem-external);
+  border-color: var(--border-subtle);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-kind-badge.kind-table {
+  color: var(--data-read);
+  border-color: var(--border-subtle);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-schema-table {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.contracts-local-graph .contract-schema-head,
+.contracts-local-graph .contract-schema-row {
+  display: grid;
+  grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+  column-gap: 8px;
+  align-items: start;
+  box-sizing: border-box;
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.contracts-local-graph .contract-schema-head {
+  padding-top: 3px;
+  padding-bottom: 3px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  letter-spacing: .06em;
+}
+
+.contracts-local-graph .contract-schema-row {
+  min-height: 24px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.contracts-local-graph .contract-schema-table > .contract-schema-row:nth-child(odd) {
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .contract-schema-col-name,
+.contracts-local-graph .contract-schema-col-type {
+  min-width: 0;
+}
+
+.contracts-local-graph .contract-schema-name {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 700;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-schema-type {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-schema-type-empty {
+  color: var(--text-muted);
+}
+
+.contracts-local-graph .contract-schema-type-link {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.contracts-local-graph .contract-enum-variants {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contracts-local-graph .contract-enum-variant {
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-hover);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-enum-variant.has-payload {
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .contract-enum-variant-name {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.contracts-local-graph .contract-enum-variant-payload {
+  margin-left: 4px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.contracts-local-graph .contract-flow-empty,
+.contracts-local-graph .contract-flow-truncated {
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.contracts-local-graph .contract-flow-truncated {
+  color: var(--text-secondary);
+}
+
+.contracts-local-graph .contract-node-role-label {
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .contract-node-role-label.is-test {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  letter-spacing: 0;
+}
+
+.contracts-local-graph .contract-flow-node.role-caller.is-test-caller {
+  border-left-color: var(--sem-external);
+  background: var(--bg-card);
+}
+
+/* ── L3 语义边胶囊：角色色彩克制，悬空 calls_endpoint 仍是唯一红 ───────── */
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label {
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.role-edge-request {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.role-edge-response {
+  color: var(--sem-trait);
+  border-color: var(--sem-trait-border);
+  background: var(--sem-trait-bg);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.role-edge-error {
+  color: var(--sem-fn);
+  border-color: var(--sem-fn-border);
+  background: var(--sem-fn-bg);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.role-edge-reference {
+  color: var(--sem-external);
+  border-color: var(--border-hi);
+  background: var(--bg-hover);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.sem-calls {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.sem-effect {
+  color: var(--data-read);
+  border-color: var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.is-has-field {
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+  border-style: dashed;
+  background: var(--bg-card);
+  font-family: var(--mono);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.is-has-field.has-field-named {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--bg-card);
+}
+
+.contracts-local-graph .elk-edge-label.contract-flow-edge-label.is-dangling {
+  color: var(--sem-risk);
+  border-color: var(--sem-risk-border);
+  border-style: solid;
+  background: var(--sem-risk-bg);
+}
+
+/* ── 右栏接口档案：DTO 角色分组、测试引用与生产调用方分区（不溢出、不告警红） ── */
+.contract-type-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-type-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-type-group-label {
+  align-self: flex-start;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.contract-type-group.role-request .contract-type-group-label {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.contract-type-group.role-response .contract-type-group-label {
+  background: var(--sem-trait-bg);
+  color: var(--sem-trait);
+}
+
+.contract-type-group.role-error .contract-type-group-label {
+  background: var(--sem-fn-bg);
+  color: var(--sem-fn);
+}
+
+.contract-type-groups .contract-type-chip {
+  flex-wrap: wrap;
+  text-align: left;
+}
+
+.contract-type-summary {
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.contract-caller-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.contract-caller-group + .contract-caller-group {
+  margin-top: 4px;
+}
+
+.contract-caller-group-title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.contract-caller-group.is-test-group .contract-caller-group-title {
+  color: var(--text-muted);
+}
+
+.contract-dossier .contract-caller.is-test-caller .contract-test-tag {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+/* L3 面包屑：中间分组段先限宽省略，把宽度优先留给末端当前接口路径；title 保留完整组名。 */
+.contracts-view .view-context-path .view-context-item.contract-context-group {
+  /* 收缩优先级远高于末端当前路径：空间不足时先压缩中间组名，当前接口优先完整显示。 */
+  flex: 0 100 auto;
+  min-width: 0;
+  max-width: clamp(60px, 9vw, 132px);
+  overflow: hidden;
+}
+.contracts-view .contract-context-group .view-context-link {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 13px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contracts-view .view-context-path .view-context-item:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 极窄中栏下连「契约全景」也可让位；收缩权重：中间分组 100 > 返回全景 20 > 当前接口 1。 */
+.contracts-view .view-context-path .view-context-item:first-child {
+  flex: 0 20 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.contracts-view .view-context-path .view-context-item:first-child .view-context-link {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

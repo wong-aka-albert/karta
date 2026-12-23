@@ -411,6 +411,8 @@ mod tests {
 
     fn symbol(id: &str, kind: NodeKind) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: id.to_string(),
             label: id.to_string(),
             kind,

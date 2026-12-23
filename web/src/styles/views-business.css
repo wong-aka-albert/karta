@@ -1,45 +1,27 @@
 
-/* 视图 8：接口契约三段图 */
+/* 跨边界共享布局、左栏筛选与契约协议徽标 */
 .contracts-view { height: 100%; display: flex; flex-direction: column; }
-.contracts-toolbar {
-  /* 右侧检视器把画布压窄时换行，而不是把「重置筛选/展开执行流」推出视口且不给滚动条。 */
-  flex-wrap: wrap; gap: 6px; row-gap: 4px; white-space: nowrap;
-}
-.contracts-toolbar > * { flex: none; }
-.contracts-toolbar .business-focus { flex: 1 1 auto; min-width: 120px; overflow: hidden; }
-.contract-summary { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; }
-.contract-summary .connected { color: var(--sem-trait); }
-.contract-summary .dangling_client { color: var(--sem-risk); }
-.contract-summary .orphan_server { color: var(--text-muted); }
-.contract-summary .muted { color: var(--text-secondary); }
 .contract-protocols { display: flex; gap: 3px; }
 .contract-protocols button {
   border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-card);
-  color: var(--text-muted); padding: 3px 7px; font-size: 10.5px; font-weight: 600;
+  color: var(--text-muted); padding: 3px 7px; font-size: 12px; font-weight: 600;
   letter-spacing: .03em; cursor: pointer; white-space: nowrap;
 }
 .contract-protocols button.active { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
-.contract-field { display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.contract-field { display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .contract-field input {
   width: 118px; min-width: 0; border: 1px solid var(--border-subtle); border-radius: 5px;
-  background: var(--bg-card); color: var(--text-primary); padding: 3px 6px; font-size: 11px;
+  background: var(--bg-card); color: var(--text-primary); padding: 3px 6px; font-size: 12px;
 }
 .contract-field input[type="number"] { width: 64px; }
 .field-input { display: inline-flex; align-items: center; gap: 3px; }
 .field-clear {
   border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-card);
   color: var(--text-muted); width: 18px; height: 18px; line-height: 1; padding: 0;
-  font-size: 11px; cursor: pointer;
+  font-size: 12px; cursor: pointer;
 }
 .field-clear:hover { border-color: var(--sem-risk); color: var(--sem-risk); }
-.contracts-legend {
-  flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 14px;
-  padding: 4px 12px; border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-canvas); color: var(--text-muted); font-size: 10.5px;
-}
-.contracts-legend .calls { color: var(--sem-fn); }
-.contracts-legend .handled { color: var(--sem-trait); }
-.contracts-canvas { flex: 1; min-height: 0; position: relative; }
+.contracts-canvas { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 
 /* 数据模型/契约共用的柔性护栏确认条（架构画布同款：画布内普通按钮，绝不用原生 confirm）。 */
 .budget-confirm { flex-wrap: wrap; padding: 16px 24px; text-align: center; }
@@ -49,66 +31,20 @@
   background: var(--bg-hover);
   color: var(--text-primary);
   padding: 3px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
 .budget-confirm button:hover { border-color: var(--accent); color: var(--accent); }
 
-.contract-container.side-client { border-left: 3px solid var(--sem-fn); border-radius: 14px 6px 6px 14px; }
-.contract-container.side-server { border-left: 3px solid var(--sem-trait); border-radius: 14px 6px 6px 14px; }
-.contract-bus-card { border-left: 3px solid var(--accent); border-radius: 14px; background: var(--bg-container); }
-.contract-bus-card strong { color: var(--accent); }
-.contract-bus-card span { color: var(--text-secondary); font-family: var(--mono); }
-
-.contract-party-card {
-  position: relative; width: 100%; height: 100%; padding: 8px 11px;
-  border: 1px solid var(--border-subtle); border-left-width: 3px; border-radius: 6px;
-  background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text-primary);
-}
-.contract-party-card.side-client { border-left-color: var(--sem-fn); }
-.contract-party-card.side-server { border-left-color: var(--sem-trait); }
-.contract-party-card.selected { border-color: var(--accent); }
-.contract-party-role { color: var(--text-muted); font-size: 9.5px; font-weight: 700; letter-spacing: .05em; }
-
-.contract-endpoint-card {
-  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 3px;
-  padding: 8px 11px; border: 1px solid var(--border-subtle); border-left-width: 4px;
-  border-radius: 8px; background: var(--bg-card); box-shadow: var(--card-shadow);
-  color: var(--text-primary); overflow: hidden;
-}
-.contract-endpoint-card.health-connected { border-left-color: var(--sem-trait); }
-.contract-endpoint-card.health-dangling_client { border-left-color: var(--sem-risk); }
-.contract-endpoint-card.health-orphan_server { border-left-color: var(--text-muted); }
-.contract-endpoint-card.selected { border-color: var(--accent); }
-.contract-endpoint-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .contract-protocol {
   padding: 1px 5px; border: 1px solid currentColor; border-radius: 3px;
-  font-size: 9px; font-weight: 700; letter-spacing: .05em;
+  font-size: 12px; font-weight: 700; letter-spacing: .05em;
 }
 .contract-protocol.protocol-http { color: var(--accent); }
-.contract-protocol.protocol-rpc { color: #7c3aed; }
+.contract-protocol.protocol-rpc { color: var(--accent); }
 .contract-protocol.protocol-mcp { color: var(--sem-fn); }
-.contract-method { color: var(--text-secondary); font-family: var(--mono); font-size: 10px; }
-.contract-health { margin-left: auto; flex: none; font-size: 10px; font-weight: 600; }
-.contract-health.connected { color: var(--sem-trait); }
-.contract-health.dangling_client { color: var(--sem-risk); }
-.contract-health.orphan_server { color: var(--text-muted); }
-.contract-endpoint-path {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-primary); font-family: var(--mono); font-size: 12px;
-}
-.contract-endpoint-meta { display: flex; gap: 10px; overflow: hidden; color: var(--text-muted); font-family: var(--mono); font-size: 10px; white-space: nowrap; }
-.contract-endpoint-meta > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.contract-blast {
-  align-self: flex-start; margin-top: 1px; border: 1px solid var(--sem-risk); border-radius: 4px;
-  background: var(--bg-shell); color: var(--sem-risk); padding: 1px 6px;
-  font-size: 9.5px; font-weight: 600; cursor: pointer;
-}
-.contract-blast:hover { background: var(--bg-hover); }
-.contract-endpoint-card .react-flow__handle,
-.contract-party-card .react-flow__handle { opacity: 0; }
-
+.contract-method { color: var(--text-secondary); font-family: var(--mono); font-size: 12px; }
 /* 视图 9：数据模型（表读写所有权 / 局部聚合 ERD） */
 .data-model-view { height: 100%; display: flex; flex-direction: column; }
 .data-model-toolbar {
@@ -116,10 +52,10 @@
 }
 .data-model-toolbar > * { flex: none; }
 .data-model-toolbar .business-focus { flex: 1 1 auto; min-width: 128px; overflow: hidden; }
-.data-hops { display: flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: 11px; }
+.data-hops { display: flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: 12px; }
 .data-hops button, .data-filters button {
   border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-card);
-  color: var(--text-muted); padding: 3px 7px; font-size: 10.5px; font-weight: 600;
+  color: var(--text-muted); padding: 3px 7px; font-size: 12px; font-weight: 600;
   letter-spacing: .03em; cursor: pointer; white-space: nowrap;
 }
 .data-hops button.active, .data-filters button.active {
@@ -127,7 +63,7 @@
 }
 .data-hops button:disabled { opacity: .45; cursor: default; }
 .data-filters { display: flex; gap: 3px; }
-.data-summary { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; }
+.data-summary { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; }
 .data-summary .muted { color: var(--text-secondary); }
 .data-summary .shared { color: var(--sem-risk); }
 .data-summary .implicit { color: var(--sem-fn); }
@@ -137,12 +73,12 @@
 .data-hints {
   flex: none; display: flex; flex-direction: column; gap: 2px;
   padding: 5px 12px; border-bottom: 1px solid var(--sem-fn);
-  background: var(--bg-shell); color: var(--sem-fn); font-size: 11px; line-height: 1.5;
+  background: var(--bg-shell); color: var(--sem-fn); font-size: 12px; line-height: 1.5;
 }
 .data-model-legend {
   flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 14px;
   padding: 4px 12px; border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-canvas); color: var(--text-muted); font-size: 10.5px;
+  background: var(--bg-canvas); color: var(--text-muted); font-size: 12px;
 }
 .data-model-legend .writes { color: var(--data-write); font-weight: 600; }
 .data-model-legend .reads { color: var(--data-read); font-weight: 600; }
@@ -163,7 +99,7 @@
 .data-party-card.side-reader { border-left-color: var(--data-read); }
 .data-party-card.side-writer { border-left-color: var(--data-write); }
 .data-party-card.selected { border-color: var(--accent); }
-.data-party-role { font-size: 9.5px; font-weight: 700; letter-spacing: .05em; }
+.data-party-role { font-size: 12px; font-weight: 700; letter-spacing: .05em; }
 .data-party-role.side-reader { color: var(--data-read); }
 .data-party-role.side-writer { color: var(--data-write); }
 .data-party-card .react-flow__handle { opacity: 0; }
@@ -189,7 +125,7 @@
 }
 .data-ownership {
   flex: none; padding: 1px 5px; border: 1px solid currentColor; border-radius: 3px;
-  font-size: 9px; font-weight: 700; letter-spacing: .04em;
+  font-size: 12px; font-weight: 700; letter-spacing: .04em;
 }
 .data-ownership.status-single_owner { color: var(--sem-trait); }
 .data-ownership.status-read_only { color: var(--text-muted); }
@@ -197,35 +133,35 @@
 .data-ownership.status-implicit_only { color: var(--sem-fn); }
 .data-hop-badge {
   align-self: flex-start; padding: 0 5px; border-radius: 3px;
-  background: var(--accent-bg); color: var(--accent); font-size: 9px; font-weight: 700;
+  background: var(--accent-bg); color: var(--accent); font-size: 12px; font-weight: 700;
 }
 .data-risks { display: flex; flex-wrap: wrap; gap: 4px; }
 .data-badge {
-  padding: 1px 5px; border-radius: 3px; font-size: 9.5px; font-weight: 600; white-space: nowrap;
+  padding: 1px 5px; border-radius: 3px; font-size: 12px; font-weight: 600; white-space: nowrap;
 }
 .data-badge.risk-shared_write { border: 1px solid var(--sem-risk); color: var(--sem-risk); }
 .data-badge.risk-implicit { border: 1px dashed var(--sem-fn); color: var(--sem-fn); }
 .data-badge.risk-definition_only { border: 1px solid var(--border-subtle); color: var(--text-muted); }
 .data-columns {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-family: var(--mono); font-size: 10px; color: var(--text-secondary);
+  font-family: var(--mono); font-size: 12px; color: var(--text-secondary);
 }
 .data-columns.muted { color: var(--text-muted); }
 .data-table-meta {
   display: flex; gap: 9px; overflow: hidden; white-space: nowrap;
-  color: var(--text-muted); font-family: var(--mono); font-size: 10px;
+  color: var(--text-muted); font-family: var(--mono); font-size: 12px;
 }
 .data-table-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto;
 }
 .data-table-src {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-muted); font-family: var(--mono); font-size: 9.5px;
+  color: var(--text-muted); font-family: var(--mono); font-size: 12px;
 }
 .data-table-actions { display: flex; flex: none; gap: 4px; }
 .data-expand {
   border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-shell);
-  color: var(--accent); padding: 1px 5px; font-size: 9px; font-weight: 600;
+  color: var(--accent); padding: 1px 5px; font-size: 12px; font-weight: 600;
   white-space: nowrap; cursor: pointer;
 }
 .data-expand:hover { border-color: var(--accent); background: var(--bg-hover); }
@@ -286,12 +222,12 @@
 }
 .draft-dialog-body {
   flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 12px 14px;
-  font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--text-secondary);
+  font-family: var(--mono); font-size: 12px; line-height: 1.6; color: var(--text-secondary);
   white-space: pre; tab-size: 2;
 }
 .draft-dialog-actions {
   display: flex; align-items: center; gap: 8px; padding: 8px 14px;
-  border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 11px;
+  border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 12px;
 }
 
 /* ---------- 视图 11：异步事件流 ---------- */
@@ -307,7 +243,7 @@
 .events-canvas > .view-message { margin: auto; }
 .events-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 720px; text-align: center; }
 .events-empty strong { color: var(--text-primary); font-size: 13px; }
-.events-empty span { color: var(--text-secondary); font-size: 11.5px; line-height: 1.6; }
+.events-empty span { color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 .events-empty .muted { color: var(--text-muted); }
 
 .event-container {
@@ -320,10 +256,10 @@
 .event-container-head {
   display: flex; align-items: baseline; gap: 6px; padding: 7px 12px;
   border-bottom: 1px solid var(--border-subtle); color: var(--text-muted);
-  font-size: 10px; font-weight: 700; letter-spacing: .05em;
+  font-size: 12px; font-weight: 700; letter-spacing: .05em;
 }
 .event-container-head strong {
-  color: var(--text-primary); font-size: 11.5px; font-weight: 600; letter-spacing: 0;
+  color: var(--text-primary); font-size: 12px; font-weight: 600; letter-spacing: 0;
   max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .event-container-head .tabular { margin-left: auto; font-weight: 400; letter-spacing: 0; }
@@ -353,7 +289,7 @@
 .event-health.health-connected { color: var(--sem-trait); }
 .event-health.health-unconsumed { color: var(--sem-risk); }
 .event-health.health-orphan_consumer { color: var(--sem-external); }
-.event-channel-metrics { display: flex; gap: 8px; color: var(--text-secondary); font-size: 10.5px; }
+.event-channel-metrics { display: flex; gap: 8px; color: var(--text-secondary); font-size: 12px; }
 .event-channel-metrics .muted { color: var(--text-muted); }
 .event-channel-card .data-expand { margin-top: auto; align-self: flex-start; }
 
@@ -372,7 +308,7 @@
 .export-menu { position: relative; display: flex; align-items: center; gap: 6px; }
 .export-menu > button {
   height: 26px; padding: 0 9px; border: 1px solid var(--border-subtle); border-radius: 5px;
-  background: var(--bg-card); color: var(--text-secondary); font-size: 11px; cursor: pointer;
+  background: var(--bg-card); color: var(--text-secondary); font-size: 12px; cursor: pointer;
 }
 .export-menu > button:hover, .export-menu > button.active { border-color: var(--accent); color: var(--text-primary); }
 /* 顶栏是 `overflow-x: auto` 的滚动容器(会顺带裁切 overflow-y),所以浮层必须 fixed:
@@ -384,13 +320,329 @@
   background: var(--bg-card); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
 }
 .export-row { display: flex; align-items: center; gap: 6px; }
-.export-name { flex: 1; color: var(--text-primary); font-size: 11.5px; }
+.export-name { flex: 1; color: var(--text-primary); font-size: 12px; }
 .export-row button, .export-fence {
   height: 23px; padding: 0 8px; border: 1px solid var(--border-subtle); border-radius: 4px;
-  background: var(--bg-card); color: var(--text-secondary); font-size: 10.5px; cursor: pointer;
+  background: var(--bg-card); color: var(--text-secondary); font-size: 12px; cursor: pointer;
 }
 .export-row button:hover, .export-fence:hover { border-color: var(--accent); color: var(--text-primary); }
 .export-row button[disabled], .export-fence[disabled] { opacity: .5; cursor: default; }
 .export-fence { width: 100%; margin-top: 2px; }
-.export-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 10px; line-height: 1.5; }
-.export-status { color: var(--text-muted); font-size: 10.5px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.export-status { color: var(--text-muted); font-size: 12px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ==========================================================================
+   接口契约 v2：真三栏原生归位
+   - 左栏（LeftSidebar）：ContractsOutline 单行分组目录树 + 极简搜索/分组下拉
+   - 中间主舞台（ContractsPane）：100% 纯画布（调用流向 GraphStage / 模块拓扑）
+   - 右栏（RightInspector）：「接口档案 | 证据与源码」双 Tab，扁平文档流、空维度隐藏
+   ========================================================================== */
+
+.contract-protocol.protocol-mixed { color: var(--text-muted); }
+
+/* ── 画布头右侧：分段切换 + 诊断摘要 ─────────────────────────────────── */
+.contracts-header-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.contracts-display-switch { flex: none; }
+.contracts-display-switch button { padding: 2px 9px; font-size: 12px; white-space: nowrap; }
+
+/* ── 左栏：契约筛选折叠区 + 导航目录树 ──────────────────────────────── */
+.contracts-filter-section { padding-top: 6px; padding-bottom: 6px; }
+.contracts-filter-section .advanced-section { margin-top: 0; padding-top: 0; border-top: 0; }
+.contracts-filter-section .advanced-section > summary {
+  outline: none; border-radius: 4px; padding: 2px 4px;
+}
+.contracts-filter-section .advanced-section > summary:focus-visible { outline: 1px solid var(--accent); }
+.contracts-filter-section .filter-body > .section-title { display: none; }
+.contracts-outline { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.contracts-outline-tools { display: flex; flex-direction: column; gap: 6px; }
+.contracts-outline-bar { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.contracts-search {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-card);
+  padding: 3px 7px; color: var(--text-muted);
+}
+.contracts-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.contracts-search-icon { flex: none; font-size: 12px; color: var(--text-muted); }
+.contracts-search-input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: var(--text-primary); font-size: 12px; padding: 1px 0;
+}
+.contracts-search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.contracts-search-input::placeholder { color: var(--text-muted); }
+.contracts-search-clear {
+  flex: none; border: 0; background: transparent; color: var(--text-muted);
+  cursor: pointer; font-size: 12px; line-height: 1; padding: 0 2px;
+}
+.contracts-search-clear:hover { color: var(--text-primary); }
+.contracts-groupby-select {
+  flex: none; height: 26px; max-width: 82px; padding: 0 5px;
+  border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-card);
+  color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.contracts-signals { display: flex; flex-wrap: wrap; gap: 4px; }
+.contract-signal-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-card);
+  color: var(--text-secondary); padding: 1px 7px; font-size: 12px; line-height: 1.5;
+  cursor: pointer; white-space: nowrap;
+}
+.contract-signal-chip:hover { border-color: var(--border-hi); color: var(--text-primary); }
+.contract-signal-chip.active { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); font-weight: 600; }
+.contract-signal-count { font-size: 12px; color: var(--text-muted); }
+.contract-signal-chip.active .contract-signal-count { color: var(--accent); }
+
+.contracts-outline-tree { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.contract-tree-group { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.contract-tree-head {
+  display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; min-height: 26px;
+  border: 0; border-radius: 5px; background: transparent; padding: 2px 5px;
+  text-align: left; cursor: pointer; color: var(--text-primary);
+}
+.contract-tree-head:hover { background: var(--bg-hover); }
+.contract-dir-chevron { flex: none; width: 10px; color: var(--text-muted); font-size: 12px; text-align: center; }
+.contract-tree-label {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--text-secondary);
+}
+.contract-tree-danger {
+  flex: none; padding: 0 5px; border-radius: 999px;
+  background: var(--sem-risk-bg); color: var(--sem-risk);
+  font-family: var(--mono); font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.contract-dir-count { flex: none; color: var(--text-muted); font-family: var(--mono); font-size: 12px; }
+.contract-tree-rows { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 4px 10px; min-width: 0; }
+.contract-tree-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: 26px;
+  border: 0; border-radius: 4px;
+  background: transparent; padding: 0 6px; text-align: left; cursor: pointer;
+  color: var(--text-primary);
+}
+.contract-tree-row:hover { background: var(--bg-hover); }
+.contract-tree-row.selected, .contract-tree-row.is-selected { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.contract-tree-row.is-danger.selected, .contract-tree-row.is-danger.is-selected { background: var(--sem-risk-bg); box-shadow: inset 0 0 0 1px var(--sem-risk-border); }
+.contract-tree-path {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 12px; color: var(--text-primary);
+}
+.contract-signal-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); }
+.contract-signal-dot.tone-danger { background: var(--sem-risk); }
+.contract-signal-dot.tone-warn { background: var(--sem-fn); }
+.contract-signal-dot.tone-info { background: var(--accent); }
+.contract-dir-empty { padding: 8px 6px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.contract-catalog-truncated {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 4px; padding: 6px 6px 2px; border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted); font-size: 12px;
+}
+
+.contract-method-tag {
+  flex: none; min-width: 34px; padding: 1px 4px; border-radius: 3px; text-align: center;
+  font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: .03em; line-height: 1.4;
+  background: var(--bg-hover); color: var(--text-secondary);
+}
+.contract-method-tag.method-get { color: var(--accent); background: var(--accent-bg); }
+.contract-method-tag.method-post { color: var(--sem-trait); background: var(--sem-trait-bg); }
+.contract-method-tag.method-put { color: var(--sem-fn); background: var(--sem-fn-bg); }
+.contract-method-tag.method-delete { color: var(--sem-risk); background: var(--sem-risk-bg); }
+.contract-method-tag.proto-rpc { color: var(--accent); background: var(--accent-bg); }
+.contract-method-tag.proto-mcp { color: var(--sem-fn); background: var(--sem-fn-bg); }
+
+/* ── 右栏：接口档案扁平文档流（RightInspector Tab）────────────────────── */
+.contract-dossier-empty { padding: 18px 14px; color: var(--text-muted); font-size: 12px; text-align: center; }
+.contract-dossier {
+  display: flex; flex-direction: column; width: 100%; min-width: 0; max-width: 100%;
+  overflow-x: hidden; box-sizing: border-box; padding: 0 14px 20px; font-size: 12px;
+}
+.contract-detail-head {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 12px 0; border-bottom: 1px solid var(--border-subtle);
+}
+.contract-dossier-title { display: flex; align-items: flex-start; gap: 7px; min-width: 0; max-width: 100%; }
+.contract-dossier-title > code {
+  flex: 1 1 0; min-width: 0; word-break: break-word; overflow-wrap: anywhere;
+  color: var(--text-primary); font-family: var(--mono); font-size: 13px; font-weight: 600; line-height: 1.4;
+}
+.contract-dossier-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; max-width: 100%; }
+.contract-dossier-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  color: var(--text-muted); font-family: var(--mono); font-size: 12px; line-height: 1.5;
+}
+.contract-health-tag {
+  flex: none; padding: 1px 7px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; line-height: 1.5;
+}
+.contract-health-tag.tone-good { color: var(--sem-trait); background: var(--sem-trait-bg); box-shadow: inset 0 0 0 1px var(--sem-trait-border); }
+.contract-health-tag.tone-danger { color: var(--sem-risk); background: var(--sem-risk-bg); box-shadow: inset 0 0 0 1px var(--sem-risk-border); }
+.contract-health-tag.tone-neutral { color: var(--text-muted); background: var(--bg-shell); }
+.contract-expand-flow {
+  margin-left: auto; flex: none; border: 1px solid var(--border-hi); border-radius: 5px;
+  background: var(--bg-shell); color: var(--accent); padding: 2px 8px;
+  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.contract-expand-flow:hover { border-color: var(--accent); background: var(--accent-bg); }
+.contract-doc { margin: 2px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+
+.contract-section {
+  flex: none; min-width: 0; display: flex; flex-direction: column; gap: 7px;
+  padding: 12px 0; border-bottom: 1px solid var(--border-subtle);
+}
+.contract-section:last-child { border-bottom: 0; }
+.contract-section-title {
+  display: flex; align-items: baseline; gap: 6px; margin: 0; color: var(--text-muted);
+  font-size: 12px; font-weight: 700; letter-spacing: .04em;
+}
+.contract-section-count { color: var(--text-secondary); font-family: var(--mono); font-size: 12px; }
+.contract-link {
+  border: 0; background: transparent; padding: 0; color: var(--accent);
+  font-family: var(--mono); font-size: 12px; text-align: left; cursor: pointer; overflow-wrap: anywhere;
+}
+.contract-link:hover { text-decoration: underline; color: var(--text-primary); }
+.contract-fact { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+
+.contract-signatures { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
+.contract-signature {
+  max-width: 100%; box-sizing: border-box;
+  padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 5px;
+  background: var(--bg-shell); color: var(--text-primary); font-family: var(--mono); font-size: 12px;
+  line-height: 1.5; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+}
+.contract-type-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.contract-type-chip {
+  display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-subtle);
+  border-radius: 4px; background: var(--bg-shell); color: var(--text-primary);
+  padding: 2px 7px; font-size: 12px; cursor: pointer;
+}
+.contract-type-chip:hover { border-color: var(--accent); color: var(--accent); }
+.contract-type-kind { color: var(--text-muted); font-size: 12px; }
+
+.contract-callers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.contract-callers li { min-width: 0; }
+.contract-caller {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  border: 0; border-radius: 5px; background: transparent;
+  padding: 4px 4px; text-align: left; cursor: pointer; color: var(--text-primary);
+}
+.contract-caller:hover { background: var(--bg-shell); }
+.contract-caller-module {
+  flex: none; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0 5px; border-radius: 3px; background: var(--accent-bg); color: var(--accent);
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+}
+.contract-caller strong {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-primary); font-family: var(--mono); font-size: 12px; font-weight: 500;
+}
+.contract-caller small { margin-left: auto; flex: none; color: var(--text-muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+
+.contract-effect-groups { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.contract-effect-row { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.contract-effect-label { flex: none; width: 42px; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+.contract-effect-items { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.contract-effect-item {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
+  border: 1px solid var(--border-subtle); border-left-width: 2px; border-radius: 4px;
+  background: var(--bg-shell); color: var(--text-primary); line-height: 1.6;
+}
+.contract-effect-item code { font-family: var(--mono); font-size: 12px; }
+.contract-effect-item.reads { border-left-color: var(--data-read); }
+.contract-effect-item.writes { border-left-color: var(--sem-fn); }
+.contract-effect-item.events { border-left-color: var(--sem-mod); }
+.contract-effect-item.external { border-left-color: var(--sem-external); }
+.contract-effect-modality { color: var(--text-muted); font-size: 12px; font-weight: 700; }
+
+.contract-evidence-stack { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.contract-evidence-item {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: 6px 9px; border-left: 2px solid var(--sem-fn);
+  background: var(--bg-shell); border-radius: 0 4px 4px 0; font-size: 12px; line-height: 1.5;
+}
+.contract-evidence-item strong { color: var(--text-primary); font-size: 12px; font-weight: 600; }
+.contract-evidence-item p { margin: 0; color: var(--text-secondary); }
+.contract-evidence-item.danger { border-left-color: var(--sem-risk); background: var(--sem-risk-bg); }
+.contract-evidence-item.danger strong { color: var(--sem-risk); }
+.contract-evidence-item.warn { border-left-color: var(--sem-fn); background: var(--sem-fn-bg); }
+.contract-evidence-item.warn strong { color: var(--sem-fn); }
+.contract-evidence-item.info { border-left-color: var(--accent); }
+.contract-evidence-item.info strong { color: var(--accent); }
+.contract-evidence-item.muted { border-left-color: var(--border-hi); }
+.contract-evidence-item.muted strong { color: var(--text-secondary); }
+.contract-overlap-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.contract-overlap-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
+.contract-overlap-list small { flex-basis: 100%; color: var(--text-muted); font-size: 12px; }
+
+.contract-similar-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.contract-similar-item {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px;
+  background: var(--bg-shell);
+}
+.contract-similar-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.contract-similar-path {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer;
+  color: var(--text-primary); font-family: var(--mono); font-size: 12px; font-weight: 500;
+}
+button.contract-similar-path:hover { color: var(--accent); text-decoration: underline; }
+.contract-similar-pct { flex: none; color: var(--text-muted); font-family: var(--mono); font-size: 12px; }
+.contract-similar-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.contract-similar-chip {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0 5px; border-radius: 3px; background: var(--bg-card);
+  border: 1px solid var(--border-subtle); color: var(--text-secondary);
+  font-family: var(--mono); font-size: 12px; line-height: 1.55;
+}
+.contract-similar-chip.is-more { color: var(--text-muted); background: transparent; }
+.contract-similar-toggle { align-self: flex-start; margin-top: 2px; }
+
+/* ── 中间主画布：100% 占满舞台 ───────────────────────────────────────── */
+.contracts-local-graph {
+  position: absolute; inset: 0; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; background: var(--bg-canvas);
+}
+.contract-local-graph-canvas { flex: 1; min-height: 0; min-width: 0; position: relative; }
+.contract-local-graph-canvas > .view-message { height: 100%; font-size: 12px; padding: 0 16px; text-align: center; }
+.contract-local-graph-canvas > .graph-stage { position: absolute; inset: 0; }
+
+.contract-flow-node {
+  position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 10px; overflow: hidden; border: 1px solid var(--border-subtle); border-left: 3px solid var(--edge-default);
+  border-radius: 7px; background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text-primary);
+  cursor: pointer;
+}
+.contract-flow-node.role-caller { border-left-color: var(--sem-fn); }
+.contract-flow-node.role-endpoint { border-left-color: var(--accent); border-color: var(--border-hi); }
+.contract-flow-node.role-handler { border-left-color: var(--sem-trait); }
+.contract-flow-node.role-service { border-left-color: var(--sem-struct); }
+.contract-flow-node.role-table { border-left-color: var(--data-read); }
+.contract-flow-node.role-event { border-left-color: var(--sem-mod); }
+.contract-flow-node.role-external, .contract-flow-node.role-resource { border-left-color: var(--sem-external); }
+.contract-flow-node.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.contract-flow-role {
+  display: flex; align-items: center; gap: 5px; color: var(--text-muted);
+  font-size: 12px; font-weight: 700; letter-spacing: .04em; white-space: nowrap; overflow: hidden;
+}
+.contract-flow-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-primary); font-family: var(--mono); font-size: 12px; font-weight: 600;
+}
+.contract-flow-sub {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-muted); font-family: var(--mono); font-size: 12px;
+}
+.contract-flow-node .react-flow__handle { opacity: 0; }
+.contract-flow-edge.is-dangling { /* 红色仅来自终点悬空端点的 calls_endpoint 边 */ }
+.elk-edge-label.contract-flow-edge-label {
+  font-size: 12px; color: var(--text-secondary); border-color: var(--border-subtle);
+  background: var(--bg-card);
+}
+.elk-edge-label.contract-flow-edge-label.is-dangling { color: var(--sem-risk); border-color: var(--sem-risk); }
+
+.contract-badge {
+  display: inline-flex; align-items: center; flex: none; max-width: 100%; padding: 0 5px;
+  border-radius: 3px; font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.contract-badge.tone-danger { color: var(--sem-risk); background: var(--sem-risk-bg); box-shadow: inset 0 0 0 1px var(--sem-risk-border); }
+.contract-badge.tone-warn { color: var(--sem-fn); background: var(--sem-fn-bg); box-shadow: inset 0 0 0 1px var(--sem-fn-border); }
+.contract-badge.tone-info { color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.contract-badge.tone-good { color: var(--sem-trait); background: var(--sem-trait-bg); box-shadow: inset 0 0 0 1px var(--sem-trait-border); }
+.contract-badge.tone-muted { color: var(--text-muted); background: var(--bg-hover); }

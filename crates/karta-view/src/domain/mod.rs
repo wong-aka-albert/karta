@@ -28,8 +28,8 @@ pub use domain_model::{
     DomainRole, DomainTypeNode, domain_model_view, domain_model_view_with_spec,
 };
 pub use schema::{
-    AuditSymbol, ContractHealth, ContractProtocol, DEFAULT_EVENT_LIMIT, DSM_MAX_LIMIT,
-    DataViewMode, DsmGranularity, EventBroker, EventChannelHealth, MAX_EVENT_EDGES,
+    AuditSymbol, BoundaryMode, ContractHealth, ContractProtocol, DEFAULT_EVENT_LIMIT,
+    DSM_MAX_LIMIT, DataViewMode, DsmGranularity, EventBroker, EventChannelHealth, MAX_EVENT_EDGES,
     MAX_EVENT_LIMIT, MIN_EVENT_LIMIT, ViewKind, ViewRecipe,
 };
 pub use shared::file_graph::{EdgeId, FileEdgeBucket, FileGraph, FileId};

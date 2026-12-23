@@ -6,8 +6,7 @@
  * - [`ContractHealthFilter`]/[`healthFilterOf`]/[`healthOfFilter`]/[`toggleProtocol`] —工具栏筛选;
  * - [`contractPartyKey`]/[`contractContainerKey`] —React Flow/ELK 节点命名空间（左右两侧同名容器不冲突）;
  * - [`handlersForEndpoint`]/[`callersForEndpoint`]/[`isFlowEntryHandler`] —真实边反推参与方与 Flow 联动资格;
- * - [`inspectorFromEndpoint`]/[`inspectorFromParty`]/[`pathEdgeFromContractEdge`] —Inspector 与边证据映射;
- * - [`contractActiveNodeCount`]/[`contractBudgetAssessment`] —活跃节点/边的柔性预算评估。
+ * - [`inspectorFromEndpoint`]/[`inspectorFromParty`]/[`pathEdgeFromContractEdge`] —Inspector 与边证据映射。
  *
  * 这些函数不依赖 React 或 ELK，便于直接用单测锁定口径。
  */
@@ -22,8 +21,6 @@ import type {
   PathEdge,
 } from "../api/types";
 import type { InspectorNode } from "./ui";
-import { budgetStatusOf, warnMessage, type BudgetAssessment } from "./budgetShared";
-import { HARD_NODE_BUDGET } from "./expansion";
 
 export const CONTRACT_PROTOCOLS: readonly ContractProtocol[] = ["http", "rpc", "mcp"];
 export const CONTRACT_HEALTH: readonly ContractHealth[] = [
@@ -31,17 +28,6 @@ export const CONTRACT_HEALTH: readonly ContractHealth[] = [
   "dangling_client",
   "orphan_server",
 ];
-
-/**
- * 活跃节点软护栏:容器 + 端点 + 参与方。
- *
- * 默认端点预算 100 时，最坏情况约 100 端点 + 200 参与方 + 少量容器；
- * 400 留出余量又不至于让 React Flow/ELK 进入不可交互的规模。
- * 软护栏以上给「仍然渲染」确认（与架构画布同款），硬护栏复用 [`HARD_NODE_BUDGET`]（1,200）。
- */
-export const CONTRACTS_NODE_BUDGET = 400;
-/** 活跃边软护栏:core 本身最多 4,000 条（MAX_CONTRACT_EDGES），这里在布局前再收一道；边只提示不拦停。 */
-export const CONTRACTS_EDGE_BUDGET = 2_000;
 
 export type ContractHealthFilter = "all" | "connected" | "drift";
 
@@ -219,54 +205,13 @@ export function contractEdgeTitle(edge: ContractEdge): string {
   return `${action} · ${edge.src} → ${edge.dst}`;
 }
 
-export function contractActiveNodeCount(
-  view: Pick<ContractsView, "endpoints" | "parties" | "client_groups" | "server_groups">,
-): number {
-  // +1 是中间「契约端点总线」复合容器。
-  return 1
-    + view.endpoints.length
-    + view.parties.length
-    + view.client_groups.length
-    + view.server_groups.length;
-}
-
-/** 柔性预算评估：软护栏以上给 warn（可「仍然渲染」），硬护栏（架构画布同款 1,200 节点）以上才 block。 */
-export function contractBudgetAssessment(
-  view: Pick<ContractsView, "endpoints" | "parties" | "client_groups" | "server_groups" | "edges">,
-): BudgetAssessment {
-  const nodes = contractActiveNodeCount(view);
-  const nodeStatus = budgetStatusOf(nodes, CONTRACTS_NODE_BUDGET, HARD_NODE_BUDGET);
-  if (nodeStatus === "block") {
-    return {
-      status: "block",
-      message: `活跃节点 ${nodes} 超过硬护栏 ${HARD_NODE_BUDGET}；`
-        + "请缩小 scope、协议或健康态范围，这里不渲染这张图。",
-    };
-  }
-  const details: string[] = [];
-  if (nodeStatus === "warn") {
-    details.push(`活跃节点 ${nodes}（建议上限 ${CONTRACTS_NODE_BUDGET}）`);
-  }
-  // 边没有硬护栏：core 侧已在 MAX_CONTRACT_EDGES(=4,000) 封顶，超 2,000 只提示不拦停。
-  if (view.edges.length > CONTRACTS_EDGE_BUDGET) {
-    details.push(`契约边 ${view.edges.length}（建议上限 ${CONTRACTS_EDGE_BUDGET}）`);
-  }
-  if (details.length === 0) return { status: "allow", message: null };
-  return {
-    status: "warn",
-    message: warnMessage(details, "可仍以当前规模渲染，或缩小 scope、协议或健康态范围。"),
-  };
-}
-
-/** 是否设置了任何契约筛选（用于区分「无契约」与「筛掉了」两种空态）。 */
+/** 是否设置了协议/信号/搜索筛选（用于区分「无契约」与「筛掉了」两种空态；contractGroup 只是 L2 聚焦，不算筛选）。 */
 export function hasContractFilters(recipe: {
   contractProtocols: readonly ContractProtocol[];
-  contractHealth: readonly ContractHealth[];
-  contractScope: string | null;
-  contractPathPrefix: string | null;
+  contractSignal?: string | null;
+  contractSearch?: string;
 }): boolean {
   return recipe.contractProtocols.length > 0
-    || recipe.contractHealth.length > 0
-    || (recipe.contractScope ?? "").length > 0
-    || (recipe.contractPathPrefix ?? "").length > 0;
+    || (recipe.contractSignal ?? "").length > 0
+    || (recipe.contractSearch ?? "").trim().length > 0;
 }

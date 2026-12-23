@@ -18,6 +18,8 @@ use karta_model::graph::{Confidence, Edge, Graph, Node, NodeKind, Relation};
 
 fn node(id: &str, label: &str, kind: NodeKind, file: &str, line: u32) -> Node {
     Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: label.into(),
         kind,

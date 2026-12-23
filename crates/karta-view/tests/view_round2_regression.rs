@@ -37,6 +37,8 @@ fn edge(src: &str, dst: &str, kind: IcfgEdgeKind) -> IcfgEdge {
 
 fn graph_node(graph: &mut Graph, id: &str, kind: NodeKind, file: &str) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: id.into(),
         kind,
@@ -463,6 +465,8 @@ impl Extractor for MarkerExtractor {
         let mut fragment = FileFragment::default();
         let function = format!("{}::router", file.path);
         fragment.nodes.push(Node {
+            doc: None,
+            deprecated: false,
             id: function.clone(),
             label: "router".into(),
             kind: NodeKind::Function,
@@ -479,6 +483,8 @@ impl Extractor for MarkerExtractor {
                 let id = http_endpoint_id("GET", path.trim())
                     .unwrap_or_else(|| panic!("非法端点标记: {line}"));
                 fragment.nodes.push(Node {
+                    doc: None,
+                    deprecated: false,
                     id: id.clone(),
                     label: "GET route".into(),
                     kind: NodeKind::ApiEndpoint,

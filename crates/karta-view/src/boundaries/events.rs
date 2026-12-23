@@ -648,6 +648,8 @@ mod tests {
 
     fn node(kind: NodeKind, id: &str, file: &str, line: u32) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: id.to_string(),
             label: id.rsplit("::").next().unwrap_or(id).to_string(),
             kind,

@@ -26,12 +26,13 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     expect(archParams(recipe).hide_tests).toBe(true);
   });
 
-  it("左栏不再渲染「包含树」下拉框，分层架构没有逻辑域投影选项", () => {
-    const sidebar = read("../components/shell/LeftSidebar.tsx");
-    expect(sidebar).not.toContain('label="包含树"');
-    expect(sidebar).not.toContain("业务域包含树");
-    expect(sidebar).not.toContain("archTreeMode");
-    expect(sidebar).toContain("逻辑业务域树不再混进这里");
+  it("架构自治左栏没有包含树或逻辑域投影选项", () => {
+    const controls = read("../views/controls/ArchitectureControls.tsx");
+    expect(controls).not.toContain('label="包含树"');
+    expect(controls).not.toContain("业务域包含树");
+    expect(controls).not.toContain("archTreeMode");
+    expect(controls).not.toContain("archInlineSamples");
+    expect(controls).not.toContain("样本策略");
   });
 
   it("架构边证据与 DSM 证据树都固定物理口径，不读取旧 archTreeMode", () => {
@@ -43,7 +44,7 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     expect(dsm).toContain('tree_mode: "physical"');
   });
 
-  it("逻辑业务域视角全部收归「业务领域与治理」，依赖全景不含任何逻辑域视图", () => {
+  it("逻辑业务域视角全部收归「业务领域与治理」，结构与依赖不含任何逻辑域视图", () => {
     const logicalDomainViews = [
       "domain_governance",
       "treemap",
@@ -52,14 +53,13 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     for (const view of logicalDomainViews) {
       expect(categoryOfView(view)).toBe("domains");
     }
-    // 业务领域与治理只有三形态；旧「域聚类与反射」不再有平行入口。
     expect(viewsOfCategory("domains")).toEqual(["domain_governance", "treemap", "alignment"]);
     expect(viewsOfCategory("domains")).not.toContain("domain");
     const dependencyViews = [...viewsOfCategory("dependencies")];
     for (const view of logicalDomainViews) {
       expect(dependencyViews).not.toContain(view);
     }
-    // 三个工作台主菜单保持 6 / 3 / 1；路径查询已并入符号关系，隐藏的 domain 不再作为独立入口。
+    // 三个工作台主菜单保持 6 / 3 / 1，共 10 个平级视图。
     expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([6, 3, 1]);
   });
 });

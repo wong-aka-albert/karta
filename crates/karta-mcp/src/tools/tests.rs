@@ -35,6 +35,8 @@ fn service() -> GraphService {
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::run".into(),
         label: "run".into(),
         kind: NodeKind::Function,
@@ -45,6 +47,8 @@ fn service() -> GraphService {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::main".into(),
         label: "main".into(),
         kind: NodeKind::Function,
@@ -55,6 +59,8 @@ fn service() -> GraphService {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::runner".into(),
         label: "runner".into(),
         kind: NodeKind::Function,
@@ -104,6 +110,8 @@ fn contracts_service() -> GraphService {
         let rest = id.strip_prefix("endpoint:").unwrap_or(id);
         let label = rest.split_once(':').map_or(rest, |(_, tail)| tail);
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.to_string(),
             kind: NodeKind::ApiEndpoint,
@@ -145,6 +153,8 @@ fn contracts_service() -> GraphService {
         ),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind,
@@ -203,6 +213,8 @@ fn business_service(field_relation: Relation) -> GraphService {
     let service = service();
     let mut graph = (*service.graph().unwrap()).clone();
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/model.rs::Order".into(),
         label: "Order".into(),
         kind: NodeKind::Struct,
@@ -213,6 +225,8 @@ fn business_service(field_relation: Relation) -> GraphService {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/model.rs::Item".into(),
         label: "Item".into(),
         kind: NodeKind::Struct,
@@ -604,6 +618,8 @@ fn flow_service() -> GraphService {
         ),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind,
@@ -694,6 +710,8 @@ fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
     graph.add_node(Node::file("src/lib.rs"));
     for (label, line, end_line) in [("handle", 1, 3), ("load", 5, 5)] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: format!("src/lib.rs::{label}"),
             label: label.into(),
             kind: NodeKind::Function,
@@ -787,12 +805,13 @@ fn query_contracts_reports_health_participants_and_is_single_line() {
         ids,
         vec![
             "endpoint:http:POST:/api/missing",
-            "endpoint:http:GET:/api/view/arch",
             "endpoint:rpc:demo.Api/Ping",
             "endpoint:mcp:query_map",
+            "endpoint:http:GET:/api/view/arch",
         ]
     );
-    let connected = &parsed["endpoints"][1];
+    // core 异常优先排序后，健康端点在最后；参与方与源码证据不变。
+    let connected = &parsed["endpoints"][3];
     assert_eq!(connected["protocol"], "http");
     assert_eq!(connected["label"], "GET /api/view/arch");
     assert_eq!(connected["health"], "connected");
@@ -907,6 +926,8 @@ fn query_contracts_caps_participants_per_side() {
     for index in 0..(MAX_CONTRACT_PARTIES_PER_SIDE + 4) {
         let id = format!("web/src/client.ts::HttpClient::call{index:02}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.clone(),
             label: format!("call{index:02}"),
             kind: NodeKind::Method,
@@ -962,6 +983,8 @@ fn query_contracts_honours_endpoint_limit_budget() {
     for index in 0..14 {
         let id = format!("endpoint:mcp:tool_{index:02}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.clone(),
             label: format!("tool_{index:02}"),
             kind: NodeKind::ApiEndpoint,
@@ -1058,6 +1081,8 @@ fn tables_service() -> GraphService {
         ),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind: NodeKind::Function,
@@ -1333,6 +1358,8 @@ fn contracts_tables_caps_parties_per_table() {
     for index in 0..(MAX_TABLE_PARTIES + 3) {
         let id = format!("crates/orders/src/repo.rs::write{index:02}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.clone(),
             label: format!("write{index:02}"),
             kind: NodeKind::Function,
@@ -1457,6 +1484,8 @@ fn events_service() -> GraphService {
             id.rsplit("::").next().unwrap_or(id).to_string()
         };
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label,
             kind,
@@ -1812,6 +1841,8 @@ fn architecture_returns_topology_and_contributing_links() {
         Some("rust"),
     ));
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "crates/a/src/lib.rs::foo".into(),
         label: "foo".into(),
         kind: NodeKind::Function,
@@ -1822,6 +1853,8 @@ fn architecture_returns_topology_and_contributing_links() {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "crates/b/src/lib.rs::bar".into(),
         label: "bar".into(),
         kind: NodeKind::Function,
@@ -1960,6 +1993,8 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::run".into(),
         label: "run".into(),
         kind: NodeKind::Function,
@@ -1970,6 +2005,8 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::main".into(),
         label: "main".into(),
         kind: NodeKind::Function,
@@ -2113,6 +2150,8 @@ fn callers_prioritizes_production_over_tests() {
     let mut graph = Graph::new();
     graph.add_node(Node::file("src/lib.rs"));
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::run".into(),
         label: "run".into(),
         kind: NodeKind::Function,
@@ -2124,6 +2163,8 @@ fn callers_prioritizes_production_over_tests() {
     });
     // 测试文件按文件名排在前面:不排序的话它会先出现。
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "a/check_test.rs::check".into(),
         label: "check".into(),
         kind: NodeKind::Function,
@@ -2135,6 +2176,8 @@ fn callers_prioritizes_production_over_tests() {
     });
     // Rust 同文件内联单测:只有按真实节点 ID 判定才能认出 `::tests::`。
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::tests::case".into(),
         label: "case".into(),
         kind: NodeKind::Function,
@@ -2145,6 +2188,8 @@ fn callers_prioritizes_production_over_tests() {
         language: Some("rust".into()),
     });
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "z/app.rs::handler".into(),
         label: "handler".into(),
         kind: NodeKind::Function,
@@ -2240,6 +2285,8 @@ reason = "前端不得直接调用核心"
         ("bridge/src/lib.rs::hop", "hop", "bridge/src/lib.rs", 2),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind: NodeKind::Function,

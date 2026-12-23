@@ -1325,6 +1325,8 @@ mod tests {
                 end_line: line + 1,
                 signature: None,
                 language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
             });
         }
         graph.add_edge(Edge {

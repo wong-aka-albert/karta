@@ -18,12 +18,24 @@ import type { ElkNode } from "elkjs/lib/elk-api";
 import type { EventEdge, EventPartyNode, EventsView } from "../api/types";
 import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
 import { eventContainerKey, eventPartyKey } from "../shared/eventsShared";
+import type { GraphDirection } from "../shared/graphDirection";
 
 export const EVENTS_LAYOUT_OPTIONS: Record<string, string> = {
   ...BUSINESS_LAYOUT_OPTIONS,
   "elk.spacing.nodeNode": "36",
   "elk.layered.spacing.nodeNodeBetweenLayers": "110",
 };
+
+/** 按方向生成事件三段图选项：LR 为左→右三段，TB 为上→下三段。 */
+export function eventsLayoutOptions(direction: GraphDirection): Record<string, string> {
+  return {
+    ...EVENTS_LAYOUT_OPTIONS,
+    "elk.direction": direction,
+    // 三段根节点按语义分区锁定次序，孤立的发布方/通道/消费方不会被连通分量打包挤到别的段。
+    "elk.partitioning.activate": "true",
+    "elk.separateConnectedComponents": "false",
+  };
+}
 
 const CONTAINER_PADDING = "[top=56,left=20,bottom=20,right=20]";
 
@@ -92,7 +104,7 @@ function containerChildren(
     }));
 }
 
-/** 三段式 ELK 根图:左侧发布方容器、中间通道卡、右侧消费方容器。 */
+/** 三段式 ELK 根图：发布方段（0）→ 通道总线段（1）→ 消费方段（2），横/纵由根 direction 决定。 */
 export function eventsLayoutGraph(
   view: Pick<EventsView, "publisher_groups" | "consumer_groups" | "channels" | "parties" | "edges">,
 ): ElkNode {
@@ -101,6 +113,8 @@ export function eventsLayoutGraph(
     id: eventContainerKey("publisher", group.id),
     children: containerChildren(view, "publisher", group.id),
     layoutOptions: {
+      "elk.partitioning.activate": "false",
+      "elk.partitioning.partition": "0",
       "elk.padding": CONTAINER_PADDING,
       "elk.spacing.nodeNode": "16",
     },
@@ -109,6 +123,8 @@ export function eventsLayoutGraph(
     id: eventContainerKey("consumer", group.id),
     children: containerChildren(view, "consumer", group.id),
     layoutOptions: {
+      "elk.partitioning.activate": "false",
+      "elk.partitioning.partition": "2",
       "elk.padding": CONTAINER_PADDING,
       "elk.spacing.nodeNode": "16",
     },
@@ -121,6 +137,8 @@ export function eventsLayoutGraph(
       height: EVENT_CHANNEL_SIZE.height,
     })),
     layoutOptions: {
+      "elk.partitioning.activate": "false",
+      "elk.partitioning.partition": "1",
       "elk.padding": CONTAINER_PADDING,
       "elk.spacing.nodeNode": "18",
     },

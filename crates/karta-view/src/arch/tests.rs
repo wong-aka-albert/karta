@@ -43,6 +43,8 @@ fn add_file(graph: &mut Graph, path: &str, lines: u32) {
 fn add_symbol(graph: &mut Graph, file: &str, scope: &str, kind: NodeKind, line: u32) -> String {
     let id = format!("{file}::{scope}");
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.clone(),
         label: scope.rsplit("::").next().unwrap_or(scope).to_string(),
         kind,
@@ -260,6 +262,8 @@ fn fixture() -> (Graph, GraphFile, IndexManifest) {
     );
 
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "dir:plugins/go_lib".into(),
         label: "go_lib".into(),
         kind: NodeKind::Module,
@@ -817,25 +821,35 @@ fn grouping_and_recipe_are_stable() {
 }
 
 #[test]
-fn contracts_and_data_model_recipes_roundtrip() {
-    // 扁平 `v=` 值不变:只新增枚举成员,旧 URL 依然可解析。
-    for (view, token) in [
-        (ViewKind::Contracts, "\"contracts\""),
-        (ViewKind::DataModel, "\"data_model\""),
-    ] {
-        assert_eq!(serde_json::to_string(&view).unwrap(), token);
+fn boundary_recipes_roundtrip_and_retire_parallel_view_states() {
+    assert_eq!(
+        serde_json::to_string(&ViewKind::Boundaries).unwrap(),
+        "\"boundaries\""
+    );
+    for retired in ["contracts", "data_model", "events"] {
+        assert!(
+            serde_json::from_str::<ViewKind>(&format!("\"{retired}\"")).is_err(),
+            "旧平行视图值 {retired} 不得继续作为 Recipe 状态"
+        );
     }
-    let legacy: ViewKind = serde_json::from_str("\"architecture\"").expect("旧视图值兼容");
-    assert_eq!(legacy, ViewKind::Architecture);
+    for (mode, token) in [
+        (BoundaryMode::Contracts, "\"contracts\""),
+        (BoundaryMode::DataModel, "\"data_model\""),
+        (BoundaryMode::Events, "\"events\""),
+    ] {
+        assert_eq!(serde_json::to_string(&mode).unwrap(), token);
+    }
 
     let mut recipe: ViewRecipe = serde_json::from_str(
-        r#"{"view":"contracts","contract_protocols":["mcp","http","http"],
+        r#"{"view":"boundaries","boundary_mode":"data_model",
+            "contract_protocols":["mcp","http","http"],
             "contract_health":["dangling_client","connected","connected"],
             "contract_path_prefix":"/api/","data_mode":"erd",
             "data_focus_table":"table:orders","shared_writes_only":true,"erd_hops":2}"#,
     )
-    .expect("新字段可反序列化");
-    assert_eq!(recipe.view, ViewKind::Contracts);
+    .expect("跨边界单入口与模式可反序列化");
+    assert_eq!(recipe.view, ViewKind::Boundaries);
+    assert_eq!(recipe.boundary_mode, BoundaryMode::DataModel);
     assert_eq!(recipe.data_mode, DataViewMode::Erd);
     assert_eq!(recipe.erd_hops, 2);
     assert!(recipe.shared_writes_only);
@@ -876,6 +890,8 @@ fn entry_discovery_balances_across_kinds_without_main_helpers_crowding() {
     let add_fn = |graph: &mut Graph, file: &str, name: &str, sig: &str, line: u32| {
         let id = format!("{file}::{name}");
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.clone(),
             label: name.to_string(),
             kind: NodeKind::Function,

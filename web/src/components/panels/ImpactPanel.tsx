@@ -9,7 +9,6 @@
  *
  * 本文件包含:
  * - [`ImpactPanel`] —左列表 → 右源码主从动线中的左侧列表；
- * - [`BlastPanel`] —兼容旧导出的别名（同一实现）；
  * - [`impactFileName`] / [`impactFileDepth`] —受影响文件列表的展示口径纯函数。
  *
  * 约束:
@@ -18,21 +17,19 @@
  * - 只读：震源 / 波及结果全部来自真实 `impact` 与 `git diff` 查询，分组节点在输入层与 App 层双重拦截。
  */
 
-import { useState } from "react";
-import type { GitDiffBaseline, GitDiffQuery, ImpactOverlay } from "../../api/types";
+import { useEffect, useState } from "react";
+import type { DataClient, GitDiffBaseline, GitDiffQuery, ImpactOverlay, SymbolHit } from "../../api/types";
 import { Button } from "../base/Button";
-import { canImpactTargetId } from "../base/inspectorContext";
 import { fileName, kindIcon, type InspectorNode } from "../../shared/ui";
 
 interface Props {
+  client: DataClient;
   data: ImpactOverlay | null;
   loading: boolean;
   error: string | null;
   targets: string[];
   depth: number;
   onDepth(depth: number): void;
-  /** 兼容旧调用方；内层重复关闭按钮已移除，收起左栏由外层标题栏负责。 */
-  onClose?(): void;
   /** 按当前选中的 diff 基线取震源（未暂存 / 相对 HEAD / commit 区间）。 */
   onUseDiff(request?: GitDiffQuery): void;
   /** 手动追加震源（符号 / 表 / 文件 ID）。 */
@@ -76,11 +73,36 @@ export function ImpactPanel(props: Props) {
   const [baseline, setBaseline] = useState<GitDiffBaseline>("unstaged");
   const [base, setBase] = useState("HEAD~1");
   const [head, setHead] = useState("HEAD");
-  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SymbolHit[]>([]);
+  const [searching, setSearching] = useState(false);
   /** 震源列表默认折叠成 1 行；点击 `▸ 已选 N 个震源` 才展开编辑。 */
   const [targetsOpen, setTargetsOpen] = useState(props.defaultTargetsOpen === true);
-  const trimmedDraft = draft.trim();
-  const draftValid = trimmedDraft.length > 0 && canImpactTargetId(trimmedDraft);
+  useEffect(() => {
+    const needle = query.trim();
+    if (!targetsOpen || needle.length === 0 || !props.onAddTarget) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void props.client.search(needle, undefined, 8).then((result) => {
+        if (!active) return;
+        setHits(result.hits);
+        setSearching(false);
+      }).catch(() => {
+        if (!active) return;
+        setHits([]);
+        setSearching(false);
+      });
+    }, 160);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [props.client, props.onAddTarget, query, targetsOpen]);
   const rangeValid = base.trim().length > 0 && head.trim().length > 0;
   const canClear = props.targets.length > 0
     && (props.onClearTargets !== undefined || props.onRemoveTarget !== undefined);
@@ -204,30 +226,42 @@ export function ImpactPanel(props: Props) {
 
       {targetsOpen && (
         <div className="impact-targets-editor">
-          <form
-            className="impact-target-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!draftValid || !props.onAddTarget) return;
-              props.onAddTarget(trimmedDraft);
-              setDraft("");
-            }}
-          >
-            <input
-              className="filter-input"
-              aria-label="选震源"
-              placeholder="符号 / 表 / 文件 ID"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-            <button
-              type="submit"
-              className="summary-pill"
-              disabled={!draftValid || !props.onAddTarget}
-            >添加</button>
-          </form>
-          {trimmedDraft !== "" && !draftValid && (
-            <div className="impact-diff-note">只有真实符号、表或文件可以作为影响面震源。</div>
+          {props.onAddTarget && (
+            <div className="impact-target-picker">
+              <input
+                type="text"
+                className="filter-input"
+                aria-label="搜索震源"
+                placeholder="搜索符号或文件"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {searching && <div className="impact-diff-note">正在搜索真实图节点…</div>}
+              {!searching && query.trim() !== "" && hits.length === 0 && (
+                <div className="impact-diff-note">没有匹配的符号或文件。</div>
+              )}
+              {hits.length > 0 && (
+                <div className="impact-target-search-results" role="listbox" aria-label="震源搜索结果">
+                  {hits.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      role="option"
+                      aria-selected="false"
+                      title={`${hit.id}\n${hit.file}:${hit.line}`}
+                      onClick={() => {
+                        props.onAddTarget?.(hit.id);
+                        setQuery("");
+                        setHits([]);
+                      }}
+                    >
+                      <strong>{hit.label}</strong>
+                      <small>{hit.file}:{hit.line}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {props.targets.length > 0 ? (
             <div className="impact-target-list" aria-label="当前震源">
@@ -322,6 +356,3 @@ export function ImpactPanel(props: Props) {
     </div>
   );
 }
-
-/** 兼容旧命名；新代码统一使用 `ImpactPanel`。 */
-export const BlastPanel = ImpactPanel;

@@ -558,3 +558,156 @@ fn tests_directory_and_spec_suffix_are_test_files() {
         EdgeScope::Production
     );
 }
+
+#[test]
+fn jsdoc_doc_and_deprecated_metadata_attach_to_functions() {
+    let source = r#"
+/**
+ * Finds a user by id. Extra sentence.
+ * @param id user identifier
+ * @deprecated use findUserV2 instead
+ */
+export async function findUser(id: string): Promise<User> {
+  return load(id);
+}
+
+/** Builds a fresh user. */
+export const buildUser = (name: string) => ({ name });
+
+/* regular block comment is not JSDoc */
+export function plain() {}
+
+/** Legacy API. */
+export function legacy() {}
+"#;
+    let fragment = fragment(Language::TypeScript, "web/users.ts", source);
+    let find = fragment
+        .nodes
+        .iter()
+        .find(|node| node.label == "findUser")
+        .expect("findUser 节点");
+    assert_eq!(find.doc.as_deref(), Some("Finds a user by id."));
+    assert!(find.deprecated);
+    let build = fragment
+        .nodes
+        .iter()
+        .find(|node| node.label == "buildUser")
+        .expect("buildUser 节点");
+    assert_eq!(build.doc.as_deref(), Some("Builds a fresh user."));
+    assert!(!build.deprecated);
+    let plain = fragment
+        .nodes
+        .iter()
+        .find(|node| node.label == "plain")
+        .expect("plain 节点");
+    assert_eq!(plain.doc, None);
+    assert!(!plain.deprecated);
+    let legacy = fragment
+        .nodes
+        .iter()
+        .find(|node| node.label == "legacy")
+        .expect("legacy 节点");
+    assert_eq!(legacy.doc.as_deref(), Some("Legacy API."));
+    assert!(!legacy.deprecated);
+}
+
+#[test]
+fn ts_class_and_enum_signatures_are_compact_summaries() {
+    let source = r#"
+export abstract class BaseDto {
+  id: number = 1;
+  readonly name?: string;
+  private #secret: Foo;
+  static count: number;
+  tags: Array<string>;
+  plain = 42;
+  handler = () => {};
+  constructor(private injected: string) {}
+  get value(): number { return 1; }
+  run(): void {}
+}
+
+export class Empty {}
+
+export enum Status {
+  Active,
+  Pending = 2,
+  Failed = 'x',
+}
+
+export interface Options {
+  retries: number;
+}
+
+export type Alias = { a: string };
+"#;
+    let fragment = fragment(Language::TypeScript, "web/models.ts", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let base = by_label("BaseDto");
+    assert_eq!(base.kind, NodeKind::Struct);
+    assert_eq!(
+        base.signature.as_deref(),
+        Some("id: number, name: string, #secret: Foo, tags: Array<string>, plain")
+    );
+    let empty = by_label("Empty");
+    assert_eq!(empty.kind, NodeKind::Struct);
+    assert_eq!(empty.signature, None);
+    let status = by_label("Status");
+    assert_eq!(status.kind, NodeKind::Enum);
+    assert_eq!(status.signature.as_deref(), Some("Active, Pending, Failed"));
+    let options = by_label("Options");
+    assert_eq!(options.kind, NodeKind::Trait);
+    assert!(
+        options
+            .signature
+            .as_deref()
+            .is_some_and(|sig| sig.contains("interface Options")),
+        "interface 签名口径不改: {:?}",
+        options.signature
+    );
+    let alias = by_label("Alias");
+    assert_eq!(alias.kind, NodeKind::TypeAlias);
+    assert!(
+        alias
+            .signature
+            .as_deref()
+            .is_some_and(|sig| sig.starts_with("type Alias")),
+        "type alias 签名口径不改: {:?}",
+        alias.signature
+    );
+}
+
+#[test]
+fn js_class_signature_keeps_untyped_field_names_only() {
+    let source = r#"
+class Counter {
+  count = 0;
+  #hidden = 1;
+  static shared = 2;
+  handler = () => {};
+  increment() { this.count += 1; }
+  get value() { return this.count; }
+}
+class Empty {}
+"#;
+    let fragment = fragment(Language::JavaScript, "web/counter.js", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let counter = by_label("Counter");
+    assert_eq!(counter.kind, NodeKind::Struct);
+    assert_eq!(counter.signature.as_deref(), Some("count, #hidden"));
+    let empty = by_label("Empty");
+    assert_eq!(empty.kind, NodeKind::Struct);
+    assert_eq!(empty.signature, None);
+}

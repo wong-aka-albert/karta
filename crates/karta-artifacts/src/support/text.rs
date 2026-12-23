@@ -21,6 +21,36 @@
 
 use karta_model::Language;
 
+/// 文档摘要的字符上限(超出时截断并追加 `"..."`)。
+pub(crate) const DOC_MAX_CHARS: usize = 160;
+
+/// 取文本首个非空行、折叠空白并按 [`DOC_MAX_CHARS`] 截断。
+///
+/// OpenAPI `summary`/`description`、MCP 工具 `description` 与 proto `//` 注释都按
+/// "首行"口径产出 `doc`;不编造、不跨行摘要。
+pub(crate) fn first_line_doc(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Some(truncate_doc(&normalized));
+    }
+    None
+}
+
+/// 按 [`DOC_MAX_CHARS`] 截断文档摘要。
+pub(crate) fn truncate_doc(text: &str) -> String {
+    let mut chars = text.chars();
+    let limited: String = chars.by_ref().take(DOC_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{limited}...")
+    } else {
+        limited
+    }
+}
+
 /// 行注释口径:哪些标记开始一段行注释。
 ///
 /// 必须由调用方按语言显式给出,不能在扫描里猜:Python 的 `//` 是整除运算符,

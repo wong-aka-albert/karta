@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Handle, Position, type Edge, type Node, type NodeProps } from "@xyflow/react";
+import { type Edge, type Node, type NodeProps } from "@xyflow/react";
 import type { ElkNode } from "elkjs/lib/elk-api";
 import type { AuditOverlay, DataClient, GraphNode, ImpactOverlay, PathEdge, Relation } from "../../api/types";
 import { auditFlag, buildOverlaySpotlight, impactClass, impactDepth, impactLabel } from "../../shared/overlayStyle";
@@ -10,9 +10,10 @@ import { kindIcon, semanticCategory, shortPath, type InspectorNode } from "../..
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../../layout/routes";
 import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { PATH_LEGEND_ITEMS } from "../../components/base/legendItems";
 import { MetricsPopover, ViewShell } from "../../components/shell/ViewShell";
-import { GraphStage } from "../../components/shell/GraphStage";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 
 export interface PathQueryPaneProps {
   client: DataClient;
@@ -25,7 +26,6 @@ export interface PathQueryPaneProps {
 
 type PathNode = Node<{
   graphNode: GraphNode;
-  direction: "DOWN" | "RIGHT";
   role: "in" | "out" | "mid";
   active: boolean;
   impactDepth: number | null;
@@ -36,11 +36,9 @@ function PathCard({ data, selected }: NodeProps<PathNode>) {
   const node = data.graphNode;
   const category = semanticCategory(node.kind);
   const impactTag = impactLabel(data.impactDepth);
-  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
-  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   return (
     <div className={`symbol-card path-card sem-${category} ${data.active ? "path-active" : ""} ${selected ? "selected" : ""} ${impactClass(data.impactDepth)} ${data.auditFlag ? "audit-flag" : ""}`}>
-      <Handle type="target" position={targetPos} />
+      <DirectedHandles />
       <div className="card-kicker">
         <span>
           {data.role === "in" && <b className="role-pill role-in">起点 IN</b>}
@@ -54,7 +52,6 @@ function PathCard({ data, selected }: NodeProps<PathNode>) {
         <strong title={node.label}>{node.label}</strong>
       </div>
       <div className="card-path tabular" title={`${node.file}:${node.line}`}>{shortPath(node.file, 26)}:{node.line}</div>
-      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
@@ -66,7 +63,7 @@ const ALL_PATH_RELATIONS: Relation[] = ["calls", "references", "imports", "imple
 
 /** 符号关系视图的路径查询面板（两点最短可达链，域内私有实现）。 */
 export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }: PathQueryPaneProps) {
-  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
+  const { direction, toggleDirection } = useGraphDirection("RIGHT");
   const [selectedPath, setSelectedPath] = useState(0);
   const params = useMemo(() => recipe.from && recipe.to ? {
     from: recipe.from,
@@ -121,7 +118,6 @@ export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }:
         height: position.height,
         data: {
           graphNode: node,
-          direction,
           role,
           active: activeNodes.has(node.id),
           impactDepth: depth,
@@ -129,7 +125,7 @@ export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }:
         },
       }];
     });
-  }, [data, layout.positions, direction, selectedPath, audit, impact]);
+  }, [data, layout.positions, selectedPath, audit, impact]);
 
   const baseEdges = useMemo<PathFlowEdge[]>(() => {
     if (!data) return [];
@@ -280,8 +276,7 @@ export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }:
               legendTitle="路径图例"
               legendItems={PATH_LEGEND_ITEMS}
               fitIdentity={fitIdentity}
-              direction={direction}
-              onToggleDirection={() => setDirection((previous) => previous === "DOWN" ? "RIGHT" : "DOWN")}
+              layoutDirection={{ direction, onToggle: toggleDirection }}
               miniMap={baseNodes.length > 6}
               miniMapLabel="符号关系路径缩略图"
               minZoom={0.1}

@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { DataClient, SequenceEvent } from "../../api/types";
-import { emptyBusinessFlowView, sampleBusinessFlowView, sampleOrderFlowView } from "../../api/flowFixture";
+import { sampleBusinessFlowView, sampleOrderFlowView } from "../../api/flowFixture";
 import { defaultRecipe } from "../../state/recipe";
 import { FlowDecisionTree } from "./FlowDecisionTree";
 import { FlowSequence } from "./FlowSequence";
 import { FlowSideEffectSlice } from "./FlowSideEffectSlice";
-import { FlowBanners, FlowEntryPicker, FlowView, activeOutcomeId, flowLegendPlacement } from "./FlowView";
+import { FlowBanners, FlowView, activeOutcomeId, flowLegendPlacement } from "./FlowView";
 import { visibleFlowSlice } from "./FlowSwimlane";
 import {
   decisionTreeIds,
@@ -25,7 +25,7 @@ function clientReturning(view: ReturnType<typeof sampleBusinessFlowView>): DataC
 }
 
 describe("业务流程视图（四形态工作台）", () => {
-  it("未选入口时渲染入口选择页（且不渲染画布）", () => {
+  it("未选入口时只提示使用左栏入口选择器，不在中栏复制目录", () => {
     const html = renderToStaticMarkup(
       <FlowView
         client={clientReturning(sampleBusinessFlowView())}
@@ -35,48 +35,11 @@ describe("业务流程视图（四形态工作台）", () => {
         onEdge={noop}
       />,
     );
-    expect(html).toContain("flow-entry-picker");
-    expect(html).toContain("HTTP/RPC/MCP 端点 → 事件通道 → Handler → 主程序 → 公开 API");
+    expect(html).toContain("flow-entry-empty");
     expect(html).toContain("正在发现业务入口");
+    expect(html).not.toContain("entry-group");
     expect(html).not.toContain("react-flow");
     expect(html).not.toContain("outcome-matrix");
-  });
-
-  it("入口选择页按 7 类置顶分组，HTTP 端点排第一组", () => {
-    const view = sampleBusinessFlowView();
-    const html = renderToStaticMarkup(
-      <FlowEntryPicker view={view} loading={false} error={null} recipe={defaultRecipe()} onRecipe={noop} />,
-    );
-    // 只读分组标题（`<h3>` 里的种类），避免被顶部说明文案里的「HTTP/RPC/MCP 端点」干扰。
-    const headings = [...html.matchAll(/<h3><span class="entry-kind-icon">[^<]*<\/span>([^<]*)<span class="tabular">(\d+)<\/span><\/h3>/g)]
-      .map((match) => `${match[1]}:${match[2]}`);
-    expect(headings).toEqual([
-      "HTTP 端点:1",
-      "RPC 端点:1",
-      "MCP 端点:1",
-      "事件通道:1",
-      "路由 / 事件处理:1",
-      "主程序入口:1",
-      "公开接口入口:1",
-    ]);
-    expect(html).toContain("GET /api/users/{id}");
-  });
-
-  it("入口页给出候选为空与失败两种诚实空态", () => {
-    const empty = renderToStaticMarkup(
-      <FlowEntryPicker
-        view={emptyBusinessFlowView()}
-        loading={false}
-        error={null}
-        recipe={defaultRecipe()}
-        onRecipe={noop}
-      />,
-    );
-    expect(empty).toContain("没有发现业务入口");
-    const failed = renderToStaticMarkup(
-      <FlowEntryPicker view={null} loading={false} error="bridge 404" recipe={defaultRecipe()} onRecipe={noop} />,
-    );
-    expect(failed).toContain("入口发现失败：bridge 404");
   });
 
   it("摘要降级与截断各出一条横幅，完整 ICFG 不出横幅", () => {

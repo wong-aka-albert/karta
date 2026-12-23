@@ -348,6 +348,17 @@ pub struct Node {
     /// 语言标识(可选,例如 `rust`)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// 源码文档注释首行摘要,或 OpenAPI/MCP 描述(可选,上限约 160 字符)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    /// 是否带有显式废弃声明(`#[deprecated]` / `@Deprecated` / `@deprecated` / OpenAPI / proto)。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deprecated: bool,
+}
+
+/// serde `skip_serializing_if` 谓词:只省略 `false`,不影响 `true` 落盘。
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// 语言是否以"目录 = 包"为作用域(Go/Java)。
@@ -420,6 +431,8 @@ impl Node {
             end_line: lines.max(1),
             signature: None,
             language: language.map(str::to_string),
+            doc: None,
+            deprecated: false,
         }
     }
 
@@ -737,7 +750,43 @@ mod tests {
             end_line: 1,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         }
+    }
+
+    #[test]
+    fn node_doc_and_deprecated_roundtrip_and_old_json_defaults() {
+        let mut with_doc = node("a", NodeKind::Function);
+        with_doc.doc = Some("Reads a user.".into());
+        with_doc.deprecated = true;
+        let value = serde_json::to_value(&with_doc).unwrap();
+        assert_eq!(value["doc"], "Reads a user.");
+        assert_eq!(value["deprecated"], true);
+        let restored: Node = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.doc.as_deref(), Some("Reads a user."));
+        assert!(restored.deprecated);
+
+        let plain = node("b", NodeKind::Function);
+        let value = serde_json::to_value(&plain).unwrap();
+        assert!(value.get("doc").is_none());
+        assert!(value.get("deprecated").is_none());
+
+        // 旧索引 JSON 没有 doc/deprecated:反序列化保持缺省,不破坏旧图。
+        let legacy = serde_json::json!({
+            "id": "src/lib.rs::legacy",
+            "label": "legacy",
+            "kind": "function",
+            "file": "src/lib.rs",
+            "line": 7,
+            "end_line": 9,
+            "signature": "fn legacy()",
+            "language": "rust"
+        });
+        let parsed: Node = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.doc, None);
+        assert!(!parsed.deprecated);
+        assert_eq!(parsed.line, 7);
     }
 
     #[test]

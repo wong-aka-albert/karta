@@ -64,14 +64,14 @@ export type Confidence = "EXTRACTED" | "INFERRED";
 export type ViewKind =
   | "architecture"
   | "dsm"
+  | "contracts"
+  | "data_model"
+  | "events"
   | "treemap"
   | "flow"
   | "butterfly"
   | "domain_governance"
-  | "alignment"
-  | "contracts"
-  | "data_model"
-  | "events";
+  | "alignment";
 export type ContextSide = "inbound" | "focus" | "outbound";
 
 export interface GraphNode {
@@ -1036,28 +1036,30 @@ export interface TreemapView {
 
 /** 契约协议；与 Rust `ContractProtocol` 的 `snake_case` 序列化一致。 */
 export type ContractProtocol = "http" | "rpc" | "mcp";
-
-/** 契约健康态；与 Rust `ContractHealth` 的 `snake_case` 序列化一致。 */
 export type ContractHealth = "connected" | "dangling_client" | "orphan_server";
-
-/** 连线的两侧：发起调用还是处理请求。 */
 export type ContractSide = "client" | "server";
+export type ContractGroupBy = "domain" | "route_file" | "path" | "table";
+export type ContractSignalFilter =
+  | "dangling"
+  | "read_write"
+  | "overlap"
+  | "cross_domain"
+  | "unused"
+  | "deprecated";
+export type ContractDisplay = "overview" | "group" | "endpoint";
 
-/**
- * 契约视图查询参数。
- *
- * 扁平字段对应 Bridge 的 `GET /api/view/contracts` 查询串；WASM 侧会把它们组装成
- * core `ContractOptions` 的 `{ filters, protocols, health, scope, path_prefix, limit }`。
- */
+/** Bridge 查询串与 core `ContractOptions` 的扁平前端投影。 */
 export interface ContractParams extends ViewFilters {
   protocols: ContractProtocol[];
   health: ContractHealth[];
   scope: string | null;
   path_prefix: string | null;
+  group_by: ContractGroupBy;
+  signal: ContractSignalFilter | null;
+  group: string | null;
   limit: number;
 }
 
-/** 契约健康度汇总（过滤后、限量前口径）。 */
 export interface ContractSummary {
   total_endpoints: number;
   connected_count: number;
@@ -1065,7 +1067,6 @@ export interface ContractSummary {
   orphan_server_count: number;
 }
 
-/** 调用方/处理方模块复合容器。 */
 export interface ContractContainer {
   id: string;
   label: string;
@@ -1074,7 +1075,140 @@ export interface ContractContainer {
   party_count: number;
 }
 
-/** 一张契约端点卡片。 */
+export interface ContractGroupSignalCounts {
+  dangling: number;
+  read_write: number;
+  overlap: number;
+  cross_domain: number;
+  deprecated: number;
+}
+
+export interface ContractGroupCard {
+  id: string;
+  label: string;
+  protocol: ContractProtocol | null;
+  prefix: string;
+  domain_id: string | null;
+  route_files: string[];
+  tables: string[];
+  signal_counts: ContractGroupSignalCounts;
+  summary: ContractSummary;
+}
+
+/** 调用方模块 → 分组 / 分组 → 处理方模块，两个方向分别计数。 */
+export interface ContractGroupEdge {
+  src_container_id: string | null;
+  group_id: string;
+  dst_container_id: string | null;
+  call_count: number;
+  handler_count: number;
+  dangling_count: number;
+}
+
+/** 契约类型在 handler 签名中的静态位置语义；无法判定时保持 `reference`，不按名字猜测。 */
+export type ContractTypeRole = "request" | "response" | "error" | "reference";
+
+export interface ContractTypeRef {
+  id: string;
+  label: string;
+  kind: NodeKind;
+  file: string;
+  line: number;
+  role: ContractTypeRole;
+  summary: string | null;
+}
+
+export interface ContractResourceEffect {
+  resource: string;
+  modality: EffectModality;
+}
+
+export interface ContractEffectProfile {
+  reads_tables: ContractResourceEffect[];
+  writes_tables: ContractResourceEffect[];
+  emits_events: ContractResourceEffect[];
+  external_calls: ContractResourceEffect[];
+  is_pure_utility: boolean;
+}
+
+export interface ContractDomainDrift {
+  source_domain: string;
+  target_domain: string;
+  resource: string;
+  relation: Relation;
+}
+
+export interface ContractOverlap {
+  endpoint_id: string;
+  label: string;
+  shared_tables: string[];
+  shared_calls: string[];
+  shared_types: string[];
+  jaccard_bps: number;
+}
+
+export interface ContractSignals {
+  dangling_client: boolean;
+  zero_in_repo_callers: boolean;
+  zero_test_refs: boolean;
+  no_downstream_effects: boolean;
+  read_method_has_write_effect: EffectModality | null;
+  cross_domain_drift: ContractDomainDrift[];
+  similar_endpoints: ContractOverlap[];
+}
+
+export type ContractFlowRole =
+  | "caller"
+  | "endpoint"
+  | "handler"
+  | "dto"
+  | "service"
+  | "table"
+  | "event"
+  | "external"
+  | "resource";
+
+export interface ContractFlowNode {
+  id: string;
+  label: string;
+  kind: NodeKind;
+  role: ContractFlowRole;
+  file: string;
+  line: number;
+  signature?: string | null;
+  /** 仅真实测试引用者（EdgeScope::Test 的调用来源）为 true；其余节点一律 false。 */
+  is_test: boolean;
+}
+
+/** 一条真实边在源码中的触发位置；聚合边保留全部去重后的证据行。 */
+export interface ContractFlowOccurrence {
+  file: string | null;
+  line: number;
+}
+
+export interface ContractFlowEdge {
+  src: string;
+  dst: string;
+  relation: Relation;
+  confidence: Confidence;
+  file?: string;
+  line: number;
+  effect: FlowEffect["kind"] | null;
+  modality: EffectModality | null;
+  /** 聚合到本边的真实触发行数；无源码位置的合成 effect 边至少为 1。 */
+  call_count: number;
+  /** 全部真实触发行（按 file/line 稳定排序去重）。 */
+  occurrences: ContractFlowOccurrence[];
+  /** 仅 endpoint→DTO 语义边携带入参/返回/错误/引用角色，其余边为 null。 */
+  contract_role: ContractTypeRole | null;
+}
+
+export interface ContractLocalFlow {
+  nodes: ContractFlowNode[];
+  edges: ContractFlowEdge[];
+}
+
+/** 单接口四维档案与局部流向所需的完整证据。 */
 export interface ContractEndpointCard {
   id: string;
   protocol: ContractProtocol;
@@ -1087,9 +1221,18 @@ export interface ContractEndpointCard {
   signature?: string;
   caller_count: number;
   handler_count: number;
+  domain_id: string | null;
+  handler_signatures: string[];
+  referenced_types: ContractTypeRef[];
+  test_caller_count: number;
+  effects: ContractEffectProfile;
+  signals: ContractSignals;
+  deprecated: boolean;
+  doc: string | null;
+  group_ids?: string[];
+  flow: ContractLocalFlow;
 }
 
-/** 参与连线的调用方/处理方符号节点（跨端点去重）。 */
 export interface ContractPartyNode {
   side: ContractSide;
   container_id: string;
@@ -1098,9 +1241,9 @@ export interface ContractPartyNode {
   kind: NodeKind;
   file: string;
   line: number;
+  signature?: string | null;
 }
 
-/** 一条契约边；`file:line` 是调用处或路由绑定处的真实证据。 */
 export interface ContractEdge {
   src: string;
   dst: string;
@@ -1110,11 +1253,12 @@ export interface ContractEdge {
   line: number;
 }
 
-/** Rust `ContractsView` 的完整投影。 */
 export interface ContractsView {
   summary: ContractSummary;
   client_groups: ContractContainer[];
   server_groups: ContractContainer[];
+  groups: ContractGroupCard[];
+  group_edges: ContractGroupEdge[];
   endpoints: ContractEndpointCard[];
   parties: ContractPartyNode[];
   edges: ContractEdge[];

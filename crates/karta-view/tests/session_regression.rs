@@ -98,6 +98,8 @@ impl Extractor for MiniRust {
                         line
                     };
                     fragment.nodes.push(Node {
+                        doc: None,
+                        deprecated: false,
                         id: id.clone(),
                         label: name.to_string(),
                         kind,
@@ -171,6 +173,8 @@ impl Extractor for MiniRust {
                     let method = parts.next().unwrap_or("GET");
                     let path = parts.next().unwrap_or("/");
                     fragment.nodes.push(Node {
+                        doc: None,
+                        deprecated: false,
                         id: MiniRust::endpoint(method, path),
                         label: path.to_string(),
                         kind: NodeKind::ApiEndpoint,
@@ -198,6 +202,8 @@ impl Extractor for MiniRust {
                 "table" => {
                     let name = parts.next().unwrap_or("anon");
                     fragment.nodes.push(Node {
+                        doc: None,
+                        deprecated: false,
                         id: table_id(name).unwrap_or_else(|| format!("table:{name}")),
                         label: name.to_string(),
                         kind: NodeKind::DbTable,
@@ -272,6 +278,8 @@ impl Extractor for MiniRust {
                     let name = parts.next().unwrap_or("anon");
                     let id = format!("{}::{name}", file.path);
                     fragment.nodes.push(Node {
+                        doc: None,
+                        deprecated: false,
                         id: id.clone(),
                         label: name.to_string(),
                         kind: NodeKind::Unknown,

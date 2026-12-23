@@ -704,13 +704,13 @@ allowed_dependencies = [{ target = "ghost", relations = ["teleport"] }]
             parse_arch_spec(include_str!("../../../../karta.arch.toml")).expect("本仓 v2 配置");
         assert_eq!(
             spec.domains.len(),
-            32,
-            "18 个仓级领域 + core/parsers 两个纯容器 + 12 个前端域"
+            33,
+            "18 个仓级领域 + core/parsers 两个纯容器 + 13 个前端域（契约/数据模型/事件平级独立）"
         );
         assert_eq!(
             spec.allow.len(),
-            74,
-            "karta.arch.toml 的 allowed_dependencies 经容器目标收敛后的授权总数"
+            80,
+            "契约/数据模型/事件各自保留 api/state/layout/shell 等真实授权；其余仓级授权保持原样"
         );
         // 旧 ReflexionView 删除后业务域视图不再运行时依赖 api，不再保留过期授权。
         assert!(

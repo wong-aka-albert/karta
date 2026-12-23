@@ -20,7 +20,10 @@
 
 use karta_index::{FileFragment, FragmentBuilder, LocalBindings, QualifierPolicy, make_symbol_id};
 use karta_model::{EdgeScope, NodeId, NodeKind, Relation};
-use karta_treesitter::{end_line_of, line_of, named_children, signature_of, text_of, text_opt};
+use karta_treesitter::{
+    compact_text, compact_type_text, doc_summary, end_line_of, join_summary, line_of,
+    named_children, signature_of, text_of, text_opt,
+};
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::paths::{is_builtin_type, mod_files, module_files, type_name};
@@ -172,8 +175,17 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let line = line_of(node);
         let signature = signature_of(node, None, self.source, None);
-        self.builder
-            .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
+        let (doc, deprecated) = rust_item_metadata(node, self.source);
+        self.builder.push_symbol_with_meta(
+            id.clone(),
+            &name,
+            kind,
+            line,
+            end_line_of(node),
+            signature,
+            doc,
+            deprecated,
+        );
         self.builder
             .push_edge(parent.clone(), id.clone(), Relation::Contains, line);
 
@@ -199,9 +211,14 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         };
         let id = make_symbol_id(self.file, self.builder.scope(), &name);
         let line = line_of(node);
-        let signature = node
-            .child_by_field_name("type")
-            .and_then(|type_node| text_opt(type_node, self.source));
+        // 仅 Struct/Enum 写紧凑字段/变体摘要;TypeAlias/Const/Static/Macro 保持原签名口径。
+        let signature = match kind {
+            NodeKind::Struct => rust_struct_summary(node, self.source),
+            NodeKind::Enum => rust_enum_summary(node, self.source),
+            _ => node
+                .child_by_field_name("type")
+                .and_then(|type_node| text_opt(type_node, self.source)),
+        };
         self.builder
             .push_symbol(id.clone(), &name, kind, line, end_line_of(node), signature);
         self.builder
@@ -728,6 +745,172 @@ fn is_item_kind(kind: &str) -> bool {
             | "macro_definition"
             | "function_signature_item"
     )
+}
+
+// ---- 文档与废弃标记 -----------------------------------------------------------
+
+/// 读取紧邻条目上方的 Rust 文档注释(`///` / `/** … */`)与 `#[deprecated…]` 属性。
+///
+/// tree-sitter 把属性与注释都放在条目的兄弟位置;普通 `//` 注释或空行会打断文档连续性,
+/// 属性(如 `#[inline]`)不妨碍继续向上找 `#[deprecated]` 与 doc 注释。
+fn rust_item_metadata(node: TsNode<'_>, source: &str) -> (Option<String>, bool) {
+    let mut deprecated = false;
+    let mut docs: Vec<String> = Vec::new();
+    let mut previous = node.prev_sibling();
+    while let Some(sibling) = previous {
+        match sibling.kind() {
+            "attribute_item" | "inner_attribute_item" => {
+                if rust_attribute_is_deprecated(&text_of(sibling, source)) {
+                    deprecated = true;
+                }
+            }
+            "line_comment" => {
+                let text = text_of(sibling, source);
+                if let Some(rest) = text.strip_prefix("///") {
+                    if text.starts_with("////") {
+                        break;
+                    }
+                    docs.push(rest.trim().to_string());
+                } else {
+                    break;
+                }
+            }
+            "block_comment" => {
+                let text = text_of(sibling, source);
+                let Some(inner) = text
+                    .strip_prefix("/**")
+                    .and_then(|rest| rest.strip_suffix("*/"))
+                else {
+                    break;
+                };
+                if text.starts_with("/***") {
+                    break;
+                }
+                let cleaned: Vec<String> = inner
+                    .lines()
+                    .map(|line| {
+                        let line = line.trim();
+                        line.strip_prefix('*').map_or(line, str::trim).to_string()
+                    })
+                    .collect();
+                docs.push(cleaned.join("\n"));
+                break;
+            }
+            _ => break,
+        }
+        previous = sibling.prev_sibling();
+    }
+    docs.reverse();
+    (doc_summary(&docs.join("\n")), deprecated)
+}
+
+/// 属性文本是否是 `#[deprecated]` / `#[deprecated(note = "…")]`(不含 `#[allow(deprecated)]`)。
+fn rust_attribute_is_deprecated(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix("#[") else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("deprecated") else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_none_or(|ch| matches!(ch, '(' | '=' | ']') || ch.is_whitespace())
+}
+
+// ---- 类型字段/变体摘要 -------------------------------------------------------
+
+/// `struct X { a: T }` → `a: T`;`struct X(T)` → `0: T`;无字段/unit → `None`。
+fn rust_struct_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let items = match body.kind() {
+        "field_declaration_list" => rust_named_fields(body, source),
+        "ordered_field_declaration_list" => rust_tuple_fields(body, source),
+        _ => Vec::new(),
+    };
+    join_summary(&items)
+}
+
+fn rust_named_fields(list: TsNode<'_>, source: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    for field in named_children(list) {
+        if field.kind() != "field_declaration" {
+            continue;
+        }
+        let Some(name) = field
+            .child_by_field_name("name")
+            .and_then(|name| compact_text(&text_of(name, source)))
+        else {
+            continue;
+        };
+        let Some(ty) = field
+            .child_by_field_name("type")
+            .and_then(|ty| compact_type_text(&text_of(ty, source)))
+        else {
+            continue;
+        };
+        fields.push(format!("{name}: {ty}"));
+    }
+    fields
+}
+
+/// 元组字段/元组变体载荷的类型文本(跳过属性与可见性修饰)。
+fn rust_tuple_types(list: TsNode<'_>, source: &str) -> Vec<String> {
+    named_children(list)
+        .into_iter()
+        .filter(|child| {
+            !matches!(
+                child.kind(),
+                "attribute_item" | "visibility_modifier" | "line_comment" | "block_comment"
+            )
+        })
+        .filter_map(|child| compact_type_text(&text_of(child, source)))
+        .collect()
+}
+
+fn rust_tuple_fields(list: TsNode<'_>, source: &str) -> Vec<String> {
+    rust_tuple_types(list, source)
+        .into_iter()
+        .enumerate()
+        .map(|(index, ty)| format!("{index}: {ty}"))
+        .collect()
+}
+
+/// `enum E { A, B(T) }` → `A, B(T)`;`C { x: T }` → `C { x: T }`。
+fn rust_enum_summary(node: TsNode<'_>, source: &str) -> Option<String> {
+    let body = node.child_by_field_name("body")?;
+    let mut variants = Vec::new();
+    for variant in named_children(body) {
+        if variant.kind() != "enum_variant" {
+            continue;
+        }
+        let Some(name) = variant
+            .child_by_field_name("name")
+            .and_then(|name| compact_text(&text_of(name, source)))
+        else {
+            continue;
+        };
+        let item = match variant.child_by_field_name("body") {
+            Some(payload) if payload.kind() == "ordered_field_declaration_list" => {
+                let types = rust_tuple_types(payload, source);
+                if types.is_empty() {
+                    name
+                } else {
+                    format!("{name}({})", types.join(", "))
+                }
+            }
+            Some(payload) if payload.kind() == "field_declaration_list" => {
+                let fields = rust_named_fields(payload, source);
+                if fields.is_empty() {
+                    name
+                } else {
+                    format!("{name} {{ {} }}", fields.join(", "))
+                }
+            }
+            _ => name,
+        };
+        variants.push(item);
+    }
+    join_summary(&variants)
 }
 
 // ---- 测试作用域 ---------------------------------------------------------------

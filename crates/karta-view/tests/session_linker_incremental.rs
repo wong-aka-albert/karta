@@ -49,6 +49,8 @@ impl Extractor for MiniRust {
                     let name = parts.next().unwrap_or("anon");
                     let id = format!("{}::{name}", file.path);
                     fragment.nodes.push(Node {
+                        doc: None,
+                        deprecated: false,
                         id: id.clone(),
                         label: name.to_string(),
                         kind: NodeKind::Function,

@@ -633,3 +633,110 @@ def outer(items):
         );
     }
 }
+
+#[test]
+fn python_docstring_and_deprecation_metadata_attach_to_functions() {
+    let source = r#"
+def read_user(user_id):
+    """Reads a user. Extra sentence.
+
+    More details.
+    """
+    return user_id
+
+@deprecated("use read_user_v2")
+def old_read():
+    pass
+
+@warnings.deprecated
+def old_warn():
+    """Old warn.
+
+    Deprecated: use read_user_v2.
+    """
+    pass
+
+def docstring_deprecated():
+    """Old API.
+
+    Deprecated: use new_api instead.
+    """
+    pass
+
+def plain():
+    pass
+"#;
+    let fragment = fragment("pkg/users.py", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let read = by_label("read_user");
+    assert_eq!(read.doc.as_deref(), Some("Reads a user."));
+    assert!(!read.deprecated);
+    let old_read = by_label("old_read");
+    assert_eq!(old_read.doc, None);
+    assert!(old_read.deprecated);
+    let old_warn = by_label("old_warn");
+    assert_eq!(old_warn.doc.as_deref(), Some("Old warn."));
+    assert!(old_warn.deprecated);
+    let docstring_deprecated = by_label("docstring_deprecated");
+    assert_eq!(docstring_deprecated.doc.as_deref(), Some("Old API."));
+    assert!(docstring_deprecated.deprecated);
+    let plain = by_label("plain");
+    assert_eq!(plain.doc, None);
+    assert!(!plain.deprecated);
+}
+
+#[test]
+fn class_signature_summarizes_class_level_fields_only() {
+    let source = r#"
+class User(Base):
+    """A user DTO."""
+    id: int
+    name: str = "x"
+    tags = []
+    _hidden: bool = False
+    class_var: ClassVar[int]
+
+    def greet(self) -> str:
+        return self.name
+
+    class Inner:
+        x: int
+
+class Empty:
+    """Only docs."""
+    pass
+"#;
+    let fragment = fragment("pkg/models.py", source);
+    let by_label = |label: &str| {
+        fragment
+            .nodes
+            .iter()
+            .find(|node| node.label == label)
+            .unwrap_or_else(|| panic!("缺少节点 {label}"))
+    };
+    let user = by_label("User");
+    assert_eq!(user.kind, NodeKind::Struct);
+    assert_eq!(
+        user.signature.as_deref(),
+        Some("id: int, name: str, tags, _hidden: bool, class_var: ClassVar[int]")
+    );
+    let greet = by_label("greet");
+    assert_eq!(greet.kind, NodeKind::Method);
+    assert!(
+        greet
+            .signature
+            .as_deref()
+            .is_some_and(|sig| sig.starts_with("def greet(self) -> str")),
+        "方法签名口径不改: {:?}",
+        greet.signature
+    );
+    let empty = by_label("Empty");
+    assert_eq!(empty.kind, NodeKind::Struct);
+    assert_eq!(empty.signature, None);
+}

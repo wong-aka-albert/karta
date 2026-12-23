@@ -1,13 +1,13 @@
 .canvas-legend { position: absolute; right: 12px; top: 12px; z-index: 5; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
 /* 执行流泳道头是 78px 的粘性表头：角标必须压在它下面，否则会盖住第 3 列泳道的文件数。 */
 .canvas-legend.below-header { top: 92px; }
-.canvas-legend-toggle { pointer-events: auto; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-card); color: var(--text-muted); font: inherit; font-size: 11px; padding: 2px 9px; cursor: pointer; }
+.canvas-legend-toggle { pointer-events: auto; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-card); color: var(--text-muted); font: inherit; font-size: 12px; padding: 2px 9px; cursor: pointer; }
 .canvas-legend-toggle:hover, .canvas-legend-toggle.open { color: var(--accent); border-color: var(--accent); }
 .canvas-legend-list { pointer-events: auto; list-style: none; margin: 0; padding: 8px 10px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg-card); box-shadow: var(--card-shadow); display: flex; flex-direction: column; gap: 5px; max-width: 264px; }
 /* 允许折行：图例文案长短不一，nowrap + max-width 会把长句直接裁掉。 */
-.canvas-legend-list li { display: flex; align-items: flex-start; gap: 7px; color: var(--text-secondary); font-size: 11.5px; line-height: 1.5; white-space: normal; }
+.canvas-legend-list li { display: flex; align-items: flex-start; gap: 7px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; white-space: normal; }
 .canvas-legend-list .legend-swatch { line-height: 1.5; }
-.legend-swatch { flex: none; width: 16px; text-align: center; color: var(--text-muted); font-size: 11px; line-height: 1; }
+.legend-swatch { flex: none; width: 16px; text-align: center; color: var(--text-muted); font-size: 12px; line-height: 1; }
 .legend-swatch.solid { height: 0; border-top: 2px solid currentColor; }
 .legend-swatch.dashed { height: 0; border-top: 2px dashed currentColor; }
 .legend-swatch.cycle, .legend-swatch.diamond, .legend-swatch.hollow, .legend-swatch.text { border: 0; }
@@ -35,7 +35,7 @@
 .elk-edge-label {
   padding: 2px 6px; border: 1px solid var(--border-subtle); border-radius: 4px;
   background: var(--bg-card); color: var(--text-primary);
-  font-family: var(--mono); font-size: 11px; font-weight: 500;
+  font-family: var(--mono); font-size: 12px; font-weight: 500;
   white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums;
 }
 /* 标签由 EdgeLabelRenderer 渲染在独立层，语义色只能挂在标签自己身上。 */
@@ -67,7 +67,7 @@
 .react-flow__node.edge-target::after {
   position: absolute; top: -24px; left: 0; z-index: 1001; padding: 2px 7px;
   border-radius: 4px; background: var(--accent); color: var(--accent-contrast);
-  font-size: 11px; font-weight: 700; white-space: nowrap; pointer-events: none;
+  font-size: 12px; font-weight: 700; white-space: nowrap; pointer-events: none;
 }
 .react-flow__node.edge-source::after { content: "依赖方 (src)"; }
 .react-flow__node.edge-target::after { content: "被依赖方 (dst)"; left: auto; right: 0; }
@@ -82,7 +82,7 @@
 [data-theme="dark"] .react-flow__edge.dimmed-edge .elk-edge-label { opacity: 0.35; }
 /* React Flow 自带的 attribution 在暗色下是浅色底块,和画布撞得刺眼。 */
 .react-flow__attribution { background: transparent; }
-.react-flow__attribution a { color: var(--text-muted); font-size: 10px; }
+.react-flow__attribution a { color: var(--text-muted); font-size: 12px; }
 
 /* 卡片与同心圆角、6类语义色条 */
 .arch-card, .symbol-card {
@@ -120,24 +120,24 @@
   position: absolute; right: 10px; top: 10px;
   border: 1px solid var(--border-subtle); border-radius: 5px;
   background: var(--bg-shell); color: var(--text-secondary);
-  padding: 3px 8px; font-size: 11px; cursor: pointer;
+  padding: 3px 8px; font-size: 12px; cursor: pointer;
 }
 .expand-button:hover { border-color: var(--border-hi); color: var(--text-primary); background: var(--bg-hover); }
 .expand-button small { color: var(--text-muted); margin-left: 3px; }
 
-.card-kicker { display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 11px; letter-spacing: .04em; }
+.card-kicker { display: flex; justify-content: space-between; align-items: center; color: var(--text-muted); font-size: 12px; letter-spacing: .04em; }
 .arch-card-title { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding-right: 68px; }
 .arch-card-title strong { font-size: 14px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cycle-badge { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--sem-risk); color: var(--sem-risk); font-size: 11px; font-weight: 600; }
-.audit-badge { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--sem-fn); color: var(--sem-fn); font-size: 11px; }
-.impact-pill { padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+.cycle-badge { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--sem-risk); color: var(--sem-risk); font-size: 12px; font-weight: 600; }
+.audit-badge { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--sem-fn); color: var(--sem-fn); font-size: 12px; }
+.impact-pill { padding: 1px 6px; border-radius: 4px; font-size: 12px; font-weight: 600; }
 .impact-pill.impact-0 { background: rgba(249, 114, 90, 0.16); color: var(--impact-0); border: 1px solid var(--impact-0); }
 .impact-pill.impact-1 { background: rgba(253, 145, 73, 0.16); color: var(--impact-1); border: 1px solid var(--impact-1); }
 .impact-pill.impact-2 { background: rgba(251, 196, 86, 0.16); color: var(--impact-2); border: 1px solid var(--impact-2); }
 .impact-pill.impact-3 { background: rgba(108, 206, 254, 0.16); color: var(--impact-3); border: 1px solid var(--impact-3); }
 
-.card-path { margin-top: 5px; color: var(--text-secondary); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card-metrics { display: flex; gap: 12px; margin-top: 8px; color: var(--text-muted); font-family: var(--mono); font-size: 11px; }
+.card-path { margin-top: 5px; color: var(--text-secondary); font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-metrics { display: flex; gap: 12px; margin-top: 8px; color: var(--text-muted); font-family: var(--mono); font-size: 12px; }
 
 /* 语义缩放 LOD 规则 */
 [data-lod="macro"] .card-path,
@@ -157,12 +157,12 @@
 .vis-dot.vis-pub { background: var(--sem-trait); }
 .vis-dot.vis-crate { border: 1.5px solid var(--sem-fn); background: linear-gradient(90deg, var(--sem-fn) 50%, transparent 50%); }
 .vis-dot.vis-private { border: 1.5px dashed var(--text-muted); }
-.parent-scope { margin-top: 3px; color: var(--text-muted); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.parent-scope { margin-top: 3px; color: var(--text-muted); font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-actions { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 4px; }
-.card-actions button { border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-shell); color: var(--text-secondary); font-size: 11px; padding: 2px 6px; cursor: pointer; }
+.card-actions button { border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-shell); color: var(--text-secondary); font-size: 12px; padding: 2px 6px; cursor: pointer; }
 .card-actions button:hover { border-color: var(--border-hi); color: var(--text-primary); }
 
-.role-pill { padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+.role-pill { padding: 1px 6px; border-radius: 4px; font-size: 12px; font-weight: 700; }
 .role-in { background: rgba(71, 189, 145, 0.16); color: var(--sem-trait); border: 1px solid var(--sem-trait); }
 .role-out { background: rgba(249, 114, 90, 0.16); color: var(--sem-risk); border: 1px solid var(--sem-risk); }
 .path-card.path-active { border-color: var(--accent); }

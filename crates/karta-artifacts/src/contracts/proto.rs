@@ -11,6 +11,7 @@
 use karta_index::{FileFragment, rpc_endpoint_id};
 
 use crate::support::builder::Builder;
+use crate::support::text;
 
 /// 一个词法单元。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,13 +79,158 @@ pub(crate) fn extract(path: &str, source: &str) -> FileFragment {
                 format!("{package}.{}", service.0)
             };
             if let Some(id) = rpc_endpoint_id(&qualified, next.text) {
-                builder.endpoint(&id, next.line, None);
+                let details = rpc_details(&tokens, index, source);
+                builder.endpoint_with_meta(
+                    &id,
+                    next.line,
+                    details.signature.as_deref(),
+                    details.doc.as_deref(),
+                    details.deprecated,
+                );
             }
             index += 1;
         }
         index += 1;
     }
     builder.finish()
+}
+
+/// 单个 `rpc` 声明提取到的元数据。
+#[derive(Debug, Default)]
+struct RpcDetails {
+    /// `(Req) -> Resp`(忽略 `stream` 修饰,读不全返回 `None`)。
+    signature: Option<String>,
+    /// 紧邻 `rpc` 上方连续 `//` 注释的首行。
+    doc: Option<String>,
+    /// `rpc` 块内显式写了 `option deprecated = true;`。
+    deprecated: bool,
+}
+
+/// 从词法单元流里解析一个 `rpc` 的签名、块内废弃选项与上方注释。
+fn rpc_details(tokens: &[Token<'_>], rpc_index: usize, source: &str) -> RpcDetails {
+    let rpc_line = tokens.get(rpc_index).map_or(0, |token| token.line);
+    let mut details = RpcDetails {
+        doc: proto_doc_above(source, rpc_line),
+        ..RpcDetails::default()
+    };
+    if !tokens
+        .get(rpc_index + 2)
+        .is_some_and(|token| token.is_punct('('))
+    {
+        return details;
+    }
+    let open_in_index = rpc_index + 2;
+    let Some(close_in) = matching_paren(tokens, open_in_index) else {
+        return details;
+    };
+    let input = rpc_type(&tokens[open_in_index + 1..close_in]);
+    let mut cursor = close_in + 1;
+    if !tokens
+        .get(cursor)
+        .is_some_and(|token| token.is_word("returns"))
+    {
+        return details;
+    }
+    cursor += 1;
+    if !tokens.get(cursor).is_some_and(|token| token.is_punct('(')) {
+        return details;
+    }
+    let Some(close_out) = matching_paren(tokens, cursor) else {
+        return details;
+    };
+    let output = rpc_type(&tokens[cursor + 1..close_out]);
+    if let (Some(input), Some(output)) = (input, output) {
+        details.signature = Some(format!("({input}) -> {output}"));
+    }
+    cursor = close_out + 1;
+    if !tokens.get(cursor).is_some_and(|token| token.is_punct('{')) {
+        return details;
+    }
+    let mut depth = 1usize;
+    let mut index = cursor + 1;
+    while let Some(token) = tokens.get(index) {
+        if token.is_punct('{') {
+            depth += 1;
+        } else if token.is_punct('}') {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                break;
+            }
+        } else if depth == 1
+            && token.is_word("option")
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| next.is_word("deprecated"))
+            && tokens.get(index + 2).is_some_and(|next| next.is_punct('='))
+            && tokens
+                .get(index + 3)
+                .is_some_and(|next| next.is_word("true"))
+            && tokens.get(index + 4).is_some_and(|next| next.is_punct(';'))
+        {
+            details.deprecated = true;
+        }
+        index += 1;
+    }
+    details
+}
+
+/// 从 `open` 处的 `(` 找到配对的 `)` 下标。
+fn matching_paren(tokens: &[Token<'_>], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        if token.is_punct('(') {
+            depth += 1;
+        } else if token.is_punct(')') {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// 解析 `(stream? Type)` 括号内部的类型名;忽略 `stream` 关键字,读不全返回 `None`。
+fn rpc_type(tokens: &[Token<'_>]) -> Option<String> {
+    let mut tokens = tokens;
+    if tokens.first().is_some_and(|token| token.is_word("stream")) {
+        tokens = &tokens[1..];
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut name = String::new();
+    for token in tokens {
+        match token.kind {
+            TokenKind::Word => name.push_str(token.text),
+            TokenKind::Punct('.') => name.push('.'),
+            TokenKind::Punct(_) => return None,
+        }
+    }
+    let trimmed = name.trim_matches('.');
+    (!trimmed.is_empty()).then(|| name.clone())
+}
+
+/// 取 `line` 正上方紧邻的连续 `//` 注释首行。
+fn proto_doc_above(source: &str, line: u32) -> Option<String> {
+    if line <= 1 {
+        return None;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let mut index = usize::try_from(line - 2).ok()?;
+    let mut collected: Vec<String> = Vec::new();
+    while let Some(rest) = lines
+        .get(index)
+        .and_then(|line| line.trim_start().strip_prefix("//"))
+    {
+        collected.push(rest.trim_start_matches('/').trim().to_string());
+        let Some(previous) = index.checked_sub(1) else {
+            break;
+        };
+        index = previous;
+    }
+    collected.reverse();
+    text::first_line_doc(&collected.join("\n"))
 }
 
 /// 取第一个 `package a.b.c;` 的包名;没有或读不全返回空串。

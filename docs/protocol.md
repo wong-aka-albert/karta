@@ -860,7 +860,7 @@ src — 5 files, 30 symbols
 
 - `summary`/端点是**过滤后、限量前**的健康汇总口径，所以 `summary.total_endpoints` 可能
   大于 `endpoints` 长度（此时 `truncated=true`）；
-- 端点按协议（`http`→`rpc`→`mcp`）→ 路径 → ID 稳定排序，截断时先丢什么完全可复现；
+- 端点先按悬空调用/其它健康态排序，再按协议、路径与 ID 稳定排序，截断时先丢什么完全可复现；
 - `health`：有调用方且有处理方 = `connected`；只有调用方 = `dangling_client`（含链接阶段
   物化的 `unresolved_endpoint` 占位节点，表示路由改名/删除后的残留调用）；没有任何站内调用方
   = `orphan_server`（端点定义与处理方仍然保留，可能是外部消费端）；
@@ -871,6 +871,12 @@ src — 5 files, 30 symbols
   `kind` 是节点种类（`function`/`method`/`file`…）；
 - `caller_count`/`handler_count` 是去重后的完整数量；`callers`/`handlers` 每侧最多列 12 条
   （超出时 `truncated=true` 并在 `hints` 说明）；
+- 同步输出 `domain_id`、`handler_signatures`、`referenced_types`、`effects`、`signals`、`doc`
+  与 `deprecated`：effects 来自同代 `FlowIndex.effect_summary`，域来自当前 `ArchSpec`；`read_method_has_write_effect`
+  保留 Must/May 模态，`similar_endpoints` 携带共享调用/表/DTO 与整数 Jaccard 万分比；`doc` 与 `deprecated`
+  来自源码、OpenAPI/Proto 等可核实的显式标记，端点缺失时继承 handler 文档/废弃状态，不自动生成业务说明；
+- `test_caller_count` 单独统计指向端点或 handler 的去重测试节点，不受 `hide_tests` 影响，也不计入生产
+  `caller_count`；无仓内调用是中性事实，不等于故障；
 - 不匹配任何端点时返回 `summary` 全 0 + 明确 `hints`（提示确认索引含路由/HTTP 客户端/
   `.proto`/MCP 注册，或放宽过滤），不是错误；
 - 本工具**不**返回 `structuredContent` 与 `_meta.ui`：契约图是 Web 视图，MCP Apps 微视图

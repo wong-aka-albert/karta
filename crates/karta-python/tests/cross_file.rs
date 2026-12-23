@@ -79,6 +79,8 @@ fn symbol(id: &str, file: &str) -> Node {
         end_line: 1,
         signature: None,
         language: Some("python".into()),
+        doc: None,
+        deprecated: false,
     }
 }
 

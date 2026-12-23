@@ -15,6 +15,8 @@ fn table(graph: &mut Graph, name: &str, file: &str, line: u32, signature: Option
 fn symbol(graph: &mut Graph, file: &str, name: &str, line: u32) -> String {
     let id = format!("{file}::{name}");
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.clone(),
         label: name.to_string(),
         kind: NodeKind::Function,

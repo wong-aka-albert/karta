@@ -386,6 +386,8 @@ mod tests {
 
     fn symbol(file: &str, name: &str) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: format!("{file}::{name}"),
             label: name.into(),
             kind: NodeKind::Function,
@@ -425,6 +427,8 @@ mod tests {
 
     fn table_node(table: &str, file: &str) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: table.to_string(),
             label: table.trim_start_matches("table:").to_string(),
             kind: NodeKind::DbTable,
@@ -506,6 +510,8 @@ mod tests {
         graph.add_node(symbol("order/repo.rs", "run"));
         // 非 SQL 的 ORM 模型即使只有类型、没有函数，也不是 DDL 汇总文件。
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "order/model.rs::Order".into(),
             label: "Order".into(),
             kind: NodeKind::Struct,

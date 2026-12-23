@@ -26,12 +26,26 @@ import {
   dataPartyKey,
 } from "../shared/dataModelShared";
 import { BUSINESS_LAYOUT_OPTIONS } from "./businessGraph";
+import type { GraphDirection } from "../shared/graphDirection";
 
 export const DATA_MODEL_LAYOUT_OPTIONS: Record<string, string> = {
   ...BUSINESS_LAYOUT_OPTIONS,
   "elk.spacing.nodeNode": "34",
   "elk.layered.spacing.nodeNodeBetweenLayers": "112",
 };
+
+/**
+ * 按方向生成数据模型布局选项：ownership 业务模块段 → 数据表段，ERD 沿外键分层；
+ * 复合容器内层关闭外层分区激活，由父容器的 partition 只约束根层两段顺序。
+ */
+export function dataModelLayoutOptions(direction: GraphDirection): Record<string, string> {
+  return {
+    ...DATA_MODEL_LAYOUT_OPTIONS,
+    "elk.direction": direction,
+    "elk.partitioning.activate": "true",
+    "elk.separateConnectedComponents": "false",
+  };
+}
 
 /**
  * 复合容器内边距。top 必须容得下容器头的最坏情况：模块名 + 「N 表 · 读/写」+
@@ -65,7 +79,7 @@ function placeableEdges(
     }));
 }
 
-/** 所有权布局：左侧业务模块复合容器（含读写参与方），右侧数据表列。 */
+/** 所有权布局：业务模块复合容器段（含读写参与方）→ 数据表列段；LEFT→RIGHT / TOP→BOTTOM 由全局 direction 决定。 */
 export function ownershipLayoutGraph(view: OwnershipInput): ElkNode {
   const root: ElkNode = { id: "root", children: [], edges: [] };
   const placed = new Set<string>();
@@ -87,6 +101,8 @@ export function ownershipLayoutGraph(view: OwnershipInput): ElkNode {
       id: elkId,
       children,
       layoutOptions: {
+        "elk.partitioning.activate": "false",
+        "elk.partitioning.partition": "0",
         "elk.padding": CONTAINER_PADDING,
         "elk.spacing.nodeNode": "18",
       },
@@ -99,11 +115,13 @@ export function ownershipLayoutGraph(view: OwnershipInput): ElkNode {
       return { id: table.id, width: DATA_TABLE_SIZE.width, height: DATA_TABLE_SIZE.height };
     }),
     layoutOptions: {
+      "elk.partitioning.activate": "false",
+      "elk.partitioning.partition": "1",
       "elk.padding": CONTAINER_PADDING,
       "elk.spacing.nodeNode": "22",
     },
   };
-  // 顺序即语义：左业务模块容器 → 右数据表列。
+  // 顺序即语义：业务模块段（partition 0）→ 数据表列段（partition 1），横/纵由根 direction 决定。
   root.children = [...containers.values(), tableColumn];
   root.edges = placeableEdges(view, "ownership", placed);
   return root;

@@ -1806,6 +1806,8 @@ pub(crate) fn add_edge_or_prune(
             end_line: 0,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         for file in files {
             graph.add_edge(Edge {
@@ -2487,6 +2489,8 @@ mod tests {
                     end_line: 2,
                     signature: Some("fn run()".into()),
                     language: Some("rust".into()),
+                    doc: None,
+                    deprecated: false,
                 }],
                 mounts: Vec::new(),
                 edges: vec![Edge {
@@ -3178,6 +3182,8 @@ mod tests {
                         end_line: line_no,
                         signature: None,
                         language: Some("rust".into()),
+                        doc: None,
+                        deprecated: false,
                     });
                     fragment
                         .flow_facts
@@ -4138,6 +4144,8 @@ fn c() {}
                     end_line: line_no,
                     signature: None,
                     language: None,
+                    doc: None,
+                    deprecated: false,
                 });
                 fragment.edges.push(Edge {
                     scope: Default::default(),
@@ -4200,6 +4208,8 @@ fn c() {}
                         end_line: line_no,
                         signature: None,
                         language: None,
+                        doc: None,
+                        deprecated: false,
                     });
                     fragment.edges.push(Edge {
                         scope: Default::default(),

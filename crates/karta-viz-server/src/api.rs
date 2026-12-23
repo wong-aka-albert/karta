@@ -15,17 +15,18 @@ use karta_model::filter::FilterOptions;
 use karta_model::{KartaError, NodeKind, Provenance, Relation};
 use karta_view::{
     ARCH_SPEC_FILE, ArchInitOptions, ArchOptions, ArchSpec, BusinessFlowView, ButterflyOptions,
-    ContractHealth, ContractOptions, ContractProtocol, ContributingOptions, DEFAULT_CONTRACT_LIMIT,
-    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataModelOptions, DataViewMode, DomainAssignment,
-    DomainEngineOptions, DomainGovernanceView, DomainOptions, DsmGranularity, DsmOptions,
-    DsmSequencing, EventBroker, EventChannelHealth, EventsOptions, ExportFormat, ExportRequest,
-    ExportView, ExportViewOptions, FlowSnapshotBundle, HierarchyTreeMode, IncrementalDomainCache,
-    TreemapMode, TreemapOptions, apply_arch_patch_atomic, arch_init_draft,
-    architecture_view_with_spec, audit_overlay, business_flow_view, business_flow_view_from_icfg,
-    butterfly_view, contracts_view, contributing_view_with_spec, data_model_view,
-    domain_alignment_view_scoped, domain_model_view_with_spec, dsm_view, events_view, export_view,
-    find_arch_spec, human_patch, impact_overlay, is_business_entry_kind, load_arch_spec,
-    parse_arch_spec, preview_arch_patch, sha256_hex, treemap_view_with_spec,
+    ContractGroupBy, ContractHealth, ContractOptions, ContractProtocol, ContractSignalFilter,
+    ContributingOptions, DEFAULT_CONTRACT_LIMIT, DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS,
+    DataModelOptions, DataViewMode, DomainAssignment, DomainEngineOptions, DomainGovernanceView,
+    DomainOptions, DsmGranularity, DsmOptions, DsmSequencing, EventBroker, EventChannelHealth,
+    EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
+    HierarchyTreeMode, IncrementalDomainCache, TreemapMode, TreemapOptions,
+    apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
+    business_flow_view, business_flow_view_from_icfg, butterfly_view, contracts_view_with_context,
+    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
+    domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
+    impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
+    sha256_hex, treemap_view_with_spec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -411,8 +412,40 @@ impl Bridge {
             }
             ("GET", "/api/view/contracts") => {
                 let defaults = ContractOptions::default();
-                let view = contracts_view(
+                let group_by = match query.get("group_by").unwrap_or("domain") {
+                    "domain" => ContractGroupBy::Domain,
+                    "route_file" => ContractGroupBy::RouteFile,
+                    "path" => ContractGroupBy::Path,
+                    "table" => ContractGroupBy::Table,
+                    other => {
+                        return Err(ApiError::new(
+                            400,
+                            format!("group_by 仅支持 domain/route_file/path/table，收到 {other}"),
+                        ));
+                    }
+                };
+                let signal = match query.get("signal").filter(|value| !value.is_empty()) {
+                    None => None,
+                    Some("dangling") => Some(ContractSignalFilter::Dangling),
+                    Some("read_write") => Some(ContractSignalFilter::ReadWrite),
+                    Some("overlap") => Some(ContractSignalFilter::Overlap),
+                    Some("cross_domain") => Some(ContractSignalFilter::CrossDomain),
+                    Some("unused") => Some(ContractSignalFilter::Unused),
+                    Some("deprecated") => Some(ContractSignalFilter::Deprecated),
+                    Some(other) => {
+                        return Err(ApiError::new(400, format!("未知契约诊断信号 {other}")));
+                    }
+                };
+                let spec = self.current_spec()?;
+                let effects = snapshot
+                    .graph
+                    .flow_index
+                    .as_ref()
+                    .map(|flow| &flow.effect_summary);
+                let view = contracts_view_with_context(
                     &snapshot.graph,
+                    effects,
+                    spec.as_ref(),
                     &ContractOptions {
                         filters: filters(&query, defaults.filters)?,
                         protocols: protocols(&query)?,
@@ -426,6 +459,13 @@ impl Bridge {
                             .get("path_prefix")
                             .map(str::trim)
                             .filter(|prefix| !prefix.is_empty())
+                            .map(str::to_string),
+                        group_by,
+                        signal,
+                        group: query
+                            .get("group")
+                            .map(str::trim)
+                            .filter(|group| !group.is_empty())
                             .map(str::to_string),
                         limit: query.usize("limit", DEFAULT_CONTRACT_LIMIT)?,
                     },
@@ -1629,6 +1669,8 @@ mod tests {
             ("crates/b/src/lib.rs::run", "run", lib, 1),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -1661,6 +1703,8 @@ mod tests {
         });
         for (name, line) in [("Order", 3), ("Item", 7)] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{lib}::{name}"),
                 label: name.into(),
                 kind: NodeKind::Struct,
@@ -1804,6 +1848,8 @@ include_globs = ["crates/b/**"]
         graph.add_node(Node::file_with_meta(main, 1, Some("rust")));
         graph.add_node(Node::file_with_meta(test, 2, Some("rust")));
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: format!("{main}::main"),
             label: "main".into(),
             kind: NodeKind::Function,
@@ -1915,6 +1961,8 @@ include_globs = ["crates/b/**"]
             ("services/billing.rs", "BillingService", 7),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::{name}"),
                 label: name.into(),
                 kind: NodeKind::Struct,
@@ -2474,7 +2522,48 @@ include_globs = ["crates/b/**"]
         assert_eq!(all["summary"]["orphan_server_count"], 2);
         assert_eq!(all["total_count"], 4);
         assert_eq!(all["truncated"], false);
-        // 协议(HTTP→RPC→MCP)+ 路径序,稳定可复现。
+        assert_eq!(
+            all["groups"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .filter_map(|group| group["summary"]["total_endpoints"].as_u64())
+                        .sum::<u64>()
+                })
+                .unwrap_or_default(),
+            4,
+            "Bridge 必须返回完整全景分组"
+        );
+        let (group_status, group) = request(
+            address,
+            "GET",
+            "/api/view/contracts?group_by=path&group=contract-group%3Ahttp%3A%2Fapi",
+            "",
+        );
+        assert_eq!(group_status, 200, "{group}");
+        assert_eq!(group["total_count"], 2);
+        assert!(group["endpoints"].as_array().is_some_and(|endpoints| {
+            endpoints.iter().all(|endpoint| {
+                endpoint["path"]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with("/api"))
+            })
+        }));
+        assert_eq!(
+            group["groups"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .filter_map(|item| item["summary"]["total_endpoints"].as_u64())
+                        .sum::<u64>()
+                })
+                .unwrap_or_default(),
+            4,
+            "下钻后仍返回完整分组，便于恢复全景"
+        );
+        // 异常优先，再按协议/路径稳定排序。
         let order: Vec<&str> = all["endpoints"]
             .as_array()
             .map(|cards| {
@@ -2488,16 +2577,23 @@ include_globs = ["crates/b/**"]
             order,
             vec![
                 "endpoint:http:POST:/api/missing",
-                "endpoint:http:GET:/api/view/arch",
                 "endpoint:rpc:demo.Api/Ping",
                 "endpoint:mcp:query_contracts",
+                "endpoint:http:GET:/api/view/arch",
             ]
         );
         assert_eq!(all["endpoints"][0]["health"], "dangling_client");
         assert_eq!(all["endpoints"][0]["signature"], "unresolved_endpoint");
-        assert_eq!(all["endpoints"][1]["health"], "connected");
-        assert_eq!(all["endpoints"][1]["caller_count"], 1);
-        assert_eq!(all["endpoints"][1]["handler_count"], 1);
+        assert_eq!(all["endpoints"][3]["health"], "connected");
+        assert_eq!(all["endpoints"][3]["caller_count"], 1);
+        assert_eq!(all["endpoints"][3]["handler_count"], 1);
+        assert_eq!(all["endpoints"][3]["domain_id"], "api");
+        assert_eq!(all["endpoints"][3]["test_caller_count"], 1);
+        assert_eq!(all["endpoints"][3]["handler_signatures"][0], "fn api()");
+        assert_eq!(
+            all["endpoints"][3]["effects"]["reads_tables"][0]["resource"],
+            "orders"
+        );
         assert_eq!(all["parties"][0]["side"], "client");
         assert_eq!(all["parties"][0]["container_id"], "container:web");
         let call_edge = all["edges"]
@@ -2557,7 +2653,18 @@ include_globs = ["crates/b/**"]
 
         // hide_tests / extracted_only 沿用其它视图的覆盖语义。
         let (_, anonymous) = request(address, "GET", "/api/view/contracts?hide_tests=false", "");
-        assert_eq!(anonymous["endpoints"][1]["caller_count"], 2);
+        assert_eq!(
+            anonymous["endpoints"]
+                .as_array()
+                .and_then(|endpoints| {
+                    endpoints
+                        .iter()
+                        .find(|endpoint| endpoint["id"] == "endpoint:http:GET:/api/view/arch")
+                })
+                .and_then(|endpoint| endpoint["caller_count"].as_u64()),
+            Some(2),
+            "异常优先后仍须按端点 ID 校验参与方，不能依赖旧下标"
+        );
         let (_, extracted) = request(address, "GET", "/api/view/contracts?extracted_only=1", "");
         assert_eq!(extracted["summary"]["total_endpoints"], 4);
         let mcp = extracted["endpoints"]
@@ -2609,6 +2716,11 @@ include_globs = ["crates/b/**"]
     /// 契约图夹具:覆盖已联通、契约漂移、孤立定义与 RPC 四类端点。
     fn contracts_fixture() -> (TempDir, Bridge) {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("karta.arch.toml"),
+            "version = 2\n[domains.api]\ninclude_globs = [\"crates/api/**\"]\n",
+        )
+        .unwrap();
         for file in [
             "web/src/client.ts",
             "crates/api/src/api.rs",
@@ -2649,6 +2761,8 @@ include_globs = ["crates/b/**"]
                 .map_or(id, |(_, rest)| rest)
                 .to_string();
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label,
                 kind: NodeKind::ApiEndpoint,
@@ -2697,6 +2811,8 @@ include_globs = ["crates/b/**"]
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind,
@@ -2754,12 +2870,36 @@ include_globs = ["crates/b/**"]
                 dst: dst.into(),
                 relation,
                 confidence,
-                scope: Default::default(),
+                scope: if file.contains("/tests/") {
+                    karta_model::graph::EdgeScope::Test
+                } else {
+                    karta_model::graph::EdgeScope::Production
+                },
                 provenance: Default::default(),
                 file: Some(file.into()),
                 line,
             });
         }
+        graph.set_flow_index(Some(karta_model::effects::FlowIndex {
+            effect_summary: karta_model::effects::EffectSummaryTable {
+                summaries: std::collections::BTreeMap::from([(
+                    "crates/api/src/api.rs::Bridge::api".to_string(),
+                    karta_model::effects::CompactEffectSummary {
+                        symbol_id: 0,
+                        must_bits: 1 << karta_model::pipeline::EffectKind::DbRead.bit(),
+                        may_bits: 0,
+                        mutated_params: 0,
+                        tx_flags: 0,
+                        scc_id: 0,
+                        is_pure_utility: false,
+                        resource_range: (0, 1),
+                    },
+                )]),
+                resource_pool: vec!["db_read:orders".into()],
+                resource_modalities: vec![karta_model::effects::EffectModality::Must],
+            },
+            ..Default::default()
+        }));
         let root = fs::canonicalize(dir.path()).unwrap();
         let graph_file = GraphFile::from_parts(&graph, &display_path(&root), Vec::new());
         let manifest = IndexManifest::new(&root, "rust");
@@ -2821,6 +2961,8 @@ include_globs = ["crates/b/**"]
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::DbTable,
@@ -2864,6 +3006,8 @@ include_globs = ["crates/b/**"]
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind: NodeKind::Function,
@@ -3001,6 +3145,8 @@ include_globs = ["crates/b/**"]
             ),
         ] {
             let mut node = Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: if kind == NodeKind::EventChannel {
                     "kafka:order.created".into()
@@ -3407,6 +3553,8 @@ include_globs = ["crates/b/**"]
             ),
         ] {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: id.into(),
                 label: label.into(),
                 kind,
@@ -4028,6 +4176,8 @@ include_globs = ["crates/b/**"]
         graph.add_node(Node::file_with_meta("src/lib.rs", 1, Some("rust")));
         for symbol in symbols {
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("src/lib.rs::{symbol}"),
                 label: (*symbol).into(),
                 kind: NodeKind::Function,
@@ -4185,6 +4335,8 @@ include_globs = ["crates/b/**"]
         let handler = "crates/api/src/handler.rs";
         let mut graph_b = graph_a.clone();
         graph_b.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "endpoint:http:GET:/api/invoices".into(),
             label: "/api/invoices".into(),
             kind: NodeKind::ApiEndpoint,

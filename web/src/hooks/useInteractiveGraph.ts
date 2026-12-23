@@ -71,6 +71,7 @@ export function decorateGraph<N extends Node, E extends Edge>(
   draggedIds: ReadonlySet<string>,
   overlay?: OverlaySpotlight | null,
   secondaryHoverNodeId?: string | null,
+  softNodeFocus = false,
 ): { nodes: N[]; edges: E[] } {
   const focusedEdge = focus?.kind === "edge"
     ? inputEdges.find((edge) => edge.id === focus.id)
@@ -145,7 +146,7 @@ export function decorateGraph<N extends Node, E extends Edge>(
     const isCompareVisible = compareNodes.has(node.id);
     let opacity = 1;
     if (focus) {
-      opacity = visibleNodes.has(node.id) || isCompareVisible ? 1 : 0.25;
+      opacity = softNodeFocus || visibleNodes.has(node.id) || isCompareVisible ? 1 : 0.25;
     } else if (overlay) {
       opacity = overlay.highlightedNodeIds.has(node.id)
         ? 1
@@ -198,19 +199,19 @@ export function decorateGraph<N extends Node, E extends Edge>(
       opacity = impactActive || auditActive ? 0.95 : 0.15;
     }
 
-    const originalColor = typeof edge.style?.stroke === "string" ? edge.style.stroke : "#64748b";
+    const originalColor = typeof edge.style?.stroke === "string" ? edge.style.stroke : "var(--edge-default)";
     const color = cycle
       ? "var(--sem-risk)"
       : edgeFocused
         ? "var(--accent)"
         : incoming
-          ? "#0d9488"
+          ? "var(--sem-trait)"
           : outgoing
-            ? "#d97706"
+            ? "var(--sem-fn)"
             : compareIncoming
-              ? "#0d9488"
+              ? "var(--sem-trait)"
               : compareOutgoing
-                ? "#d97706"
+                ? "var(--sem-fn)"
                 : originalColor;
     const originalWidth = typeof edge.style?.strokeWidth === "number" ? edge.style.strokeWidth : 1.4;
     const strokeWidth = edgeFocused || nodeRelated
@@ -260,11 +261,18 @@ export function draggedWithDescendants(nodes: Node[], id: string): Set<string> {
   return result;
 }
 
+export interface InteractiveGraphOptions {
+  /** 节点聚焦时只描边焦点与邻居、不雾化其余节点（用于小规模定义图对照）；默认 false 保持强聚焦。 */
+  softNodeFocus?: boolean;
+}
+
 export function useInteractiveGraph<N extends Node, E extends Edge>(
   baseNodes: N[],
   baseEdges: E[],
   overlay?: OverlaySpotlight | null,
+  options?: InteractiveGraphOptions,
 ) {
+  const softNodeFocus = options?.softNodeFocus === true;
   const [nodes, setNodes] = useState<N[]>(baseNodes);
   const nodesRef = useRef<N[]>(baseNodes);
   const signatureRef = useRef<string>(layoutSignature(baseNodes));
@@ -377,8 +385,8 @@ export function useInteractiveGraph<N extends Node, E extends Edge>(
   }, []);
   const resolvedFocus = resolveGraphFocus(focus);
   const decorated = useMemo(
-    () => decorateGraph(nodes, baseEdges, resolvedFocus, draggedIds, overlay, focus.hoveredNodeId),
-    [nodes, baseEdges, resolvedFocus, draggedIds, overlay, focus.hoveredNodeId],
+    () => decorateGraph(nodes, baseEdges, resolvedFocus, draggedIds, overlay, focus.hoveredNodeId, softNodeFocus),
+    [nodes, baseEdges, resolvedFocus, draggedIds, overlay, focus.hoveredNodeId, softNodeFocus],
   );
 
   return {

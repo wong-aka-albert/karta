@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ContractPartyNode } from "../api/types";
 import { defaultRecipe } from "../state/recipe";
 import {
+  dataModelFromTable,
+  eventsFromChannel,
   flowFromHandler,
   isFlowEntryHandler,
   pathFromEntry,
@@ -116,5 +118,46 @@ describe("Contract Handler → Flow 上下文快捷动作", () => {
     expect(isFlowEntryHandler(party({ kind: "method" }))).toBe(true);
     expect(isFlowEntryHandler(party({ kind: "file" }))).toBe(false);
     expect(isFlowEntryHandler(party({ side: "client", kind: "function" }))).toBe(false);
+  });
+});
+
+describe("契约资源 → 数据模型 / 异步事件跨视图对象跳转", () => {
+  it("点接口读写的表进入 data_model + dataMode=erd + dataFocusTable", () => {
+    const recipe = {
+      ...defaultRecipe(),
+      view: "contracts" as const,
+      contractEndpoint: "endpoint:http:GET:/api/orders",
+      dataMode: "ownership" as const,
+      dataFocusTable: null,
+    };
+    const next = dataModelFromTable(recipe, "  table:orders  ");
+    expect(next).toEqual({
+      ...recipe,
+      view: "data_model",
+      dataMode: "erd",
+      dataFocusTable: "table:orders",
+    });
+    expect(next?.contractEndpoint).toBe(recipe.contractEndpoint);
+    expect(dataModelFromTable(recipe, "orders")?.dataFocusTable).toBe("orders");
+    expect(dataModelFromTable(recipe, "   ")).toBeNull();
+    expect(dataModelFromTable(recipe, null)).toBeNull();
+  });
+
+  it("点接口发布的事件进入 events + eventChannel，空通道不跳转", () => {
+    const recipe = {
+      ...defaultRecipe(),
+      view: "contracts" as const,
+      contractEndpoint: "endpoint:http:POST:/api/orders",
+      eventsTopicPrefix: "order.",
+    };
+    const next = eventsFromChannel(recipe, "  event:kafka:order.created  ");
+    expect(next).toEqual({
+      ...recipe,
+      view: "events",
+      eventChannel: "event:kafka:order.created",
+    });
+    expect(eventsFromChannel(recipe, "order.created")?.eventChannel).toBe("order.created");
+    expect(eventsFromChannel(recipe, "")).toBeNull();
+    expect(eventsFromChannel(recipe, undefined)).toBeNull();
   });
 });

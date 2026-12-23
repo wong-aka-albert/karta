@@ -45,6 +45,8 @@ fn node(id: &str, kind: NodeKind, line: u32, end_line: u32, signature: &str) -> 
         end_line,
         signature: Some(signature.to_string()),
         language: None,
+        doc: None,
+        deprecated: false,
     }
 }
 

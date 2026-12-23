@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./recipe";
 import { parseRecipe, serializeRecipe } from "./recipeUrl";
 import { categoryOfView, isViewKind } from "./navCategories";
+import { contractParams } from "./params";
 
-/** 关系数组在 URL 里会被去重排序：比对前先归一化，避免拿顺序差异当失败。 */
+/** 关系数组在 URL 里会被去重排序：比对前先归一化。 */
 function normalizeFlow(recipe: ViewRecipe): ViewRecipe {
   return normalizeRecipe({
     ...recipe,
@@ -58,7 +59,6 @@ describe("View Recipe URL 持久化", () => {
       expect(encoded).toContain(`flow_mode=${mode}`);
       expect(parseRecipe(`#${encoded}`).flowMode).toBe(mode);
     }
-    // 旧形态不是合法值：一律回落默认 swimlane，而不是再造一条平行通道。
     expect(parseRecipe("v=flow&flow_mode=timeline").flowMode).toBe("swimlane");
     expect(parseRecipe("v=flow&flow_mode=topology").flowMode).toBe("swimlane");
     expect(parseRecipe("v=flow&flow_mode=bogus").flowMode).toBe("swimlane");
@@ -107,7 +107,6 @@ describe("View Recipe URL 持久化", () => {
     expect(parseRecipe("v=flow").flowMode).toBe("swimlane");
     expect(parseRecipe("v=flow").flowIncludeCallers).toBe(true);
     expect(parseRecipe("v=flow").flowShowPure).toBe(false);
-    // 旧版领域类型模型已下线：旧 `v=domain` 深链回退默认物理架构，旧参数不再进入配方或 URL。
     const legacy = parseRecipe("v=domain&domain_id=order&domain_scope=src/order");
     expect(legacy.view).toBe("architecture");
     expect("domainId" in legacy).toBe(false);
@@ -146,37 +145,109 @@ describe("View Recipe URL 持久化", () => {
     expect(normalizeRecipe({ ...unlimited, pathDepth: Number.NaN }).pathDepth).toBe(0);
   });
 
-  it("contracts 视图的协议/健康态/作用域/前缀/预算完整往返", () => {
-    const recipe = defaultRecipe();
-    recipe.view = "contracts";
-    recipe.focus = null;
-    recipe.filters = { hide_tests: true, extracted_only: true, relations: ["calls", "references"] };
-    recipe.contractProtocols = ["mcp", "http"];
-    recipe.contractHealth = ["orphan_server", "dangling_client"];
-    recipe.contractScope = "crates/karta-viz-server";
-    recipe.contractPathPrefix = "/api/";
-    recipe.contractLimit = 120;
-    recipe.contractHideTests = false;
-    const encoded = serializeRecipe(recipe);
-    expect(encoded).toContain("v=contracts");
-    expect(encoded).toContain("protocols=http%2Cmcp");
-    expect(encoded).toContain("health=dangling_client%2Corphan_server");
-    expect(encoded).toContain("contract_scope=crates%2Fkarta-viz-server");
-    expect(encoded).toContain("contract_path_prefix=%2Fapi%2F");
-    expect(encoded).toContain("contract_limit=120");
-    expect(encoded).toContain("contract_hide_tests=0");
-    const decoded = parseRecipe(`#${encoded}`);
-    expect(decoded).toEqual({
-      ...recipe,
-      contractProtocols: ["http", "mcp"],
-      contractHealth: ["dangling_client", "orphan_server"],
-    });
-    expect(serializeRecipe(decoded)).toBe(encoded);
+  it("契约视图的分组/信号/显示模式/搜索/选中端点与既有筛选完整往返", () => {
+    for (const display of ["overview", "group", "endpoint"] as const) {
+      const recipe = defaultRecipe();
+      recipe.view = "contracts";
+      recipe.focus = null;
+      recipe.filters = { hide_tests: true, extracted_only: true, relations: ["calls", "references"] };
+      recipe.contractProtocols = ["mcp", "http"];
+      recipe.contractGroupBy = "path";
+      recipe.contractSignal = "read_write";
+      recipe.contractDisplay = display;
+      recipe.contractSearch = "orders";
+      recipe.contractEndpoint = "endpoint:http:GET:/api/orders";
+      recipe.contractGroup = "contract-group:http:/api";
+      recipe.contractLimit = 120;
+      recipe.contractHideTests = false;
+      const encoded = serializeRecipe(recipe);
+      expect(encoded).toContain("v=contracts");
+      expect(encoded).toContain("protocols=http%2Cmcp");
+      const encodedParams = new URLSearchParams(encoded);
+      expect(encodedParams.has("health")).toBe(false);
+      expect(encodedParams.has("contract_scope")).toBe(false);
+      expect(encodedParams.has("contract_path_prefix")).toBe(false);
+      expect(encodedParams.get("contract_group")).toBe("contract-group:http:/api");
+      expect(encodedParams.get("contract_group_by")).toBe("path");
+      expect(encodedParams.get("contract_signal")).toBe("read_write");
+      expect(encodedParams.get("contract_display")).toBe(display);
+      expect(encodedParams.get("contract_query")).toBe("orders");
+      expect(encodedParams.get("contract_endpoint")).toBe("endpoint:http:GET:/api/orders");
+      expect(encoded).toContain("contract_limit=120");
+      expect(encoded).toContain("contract_hide_tests=0");
+      const decoded = parseRecipe(`#${encoded}`);
+      expect(decoded).toEqual({
+        ...recipe,
+        contractProtocols: ["http", "mcp"],
+      });
+      expect(serializeRecipe(decoded)).toBe(encoded);
+    }
   });
 
-  it("data_model 是合法视图；无契约字段的旧 URL 仍按默认值恢复", () => {
+  it("contract_group_by 缺省/非法回落 route_file，显式 domain/path/table/route_file 原样保留并往返", () => {
+    expect(defaultRecipe().contractGroupBy).toBe("route_file");
+    for (const raw of ["", "domain-ish", "invalid"]) {
+      const parsed = parseRecipe(`v=contracts&contract_group_by=${encodeURIComponent(raw)}`);
+      expect(parsed.contractGroupBy).toBe("route_file");
+      expect(new URLSearchParams(serializeRecipe(parsed)).get("contract_group_by")).toBe("route_file");
+    }
+    // 未提供或只有非契约命名空间下的旧 group_by 参数时均用 route_file 默认。
+    expect(parseRecipe("v=contracts&group_by=domain").contractGroupBy).toBe("route_file");
+    for (const groupBy of ["domain", "route_file", "path", "table"] as const) {
+      const parsed = parseRecipe(`v=contracts&contract_group_by=${groupBy}`);
+      expect(parsed.contractGroupBy).toBe(groupBy);
+      const encoded = serializeRecipe(parsed);
+      expect(new URLSearchParams(encoded).get("contract_group_by")).toBe(groupBy);
+      expect(parseRecipe(encoded).contractGroupBy).toBe(groupBy);
+      expect(contractParams(parsed).group_by).toBe(groupBy);
+      expect(contractParams(parsed).group).toBeNull();
+    }
+  });
+
+  it("contract_display 仅允许 overview/group/endpoint，旧 diagnostics/topology 与非法值统一回落 group", () => {
+    expect(parseRecipe("v=contracts").contractDisplay).toBe("group");
+    for (const raw of ["diagnostics", "topology", "invalid", ""]) {
+      const parsed = parseRecipe(`v=contracts&contract_display=${raw}`);
+      expect(parsed.contractDisplay).toBe("group");
+      expect(new URLSearchParams(serializeRecipe(parsed)).get("contract_display")).toBe("group");
+    }
+    for (const display of ["overview", "group", "endpoint"] as const) {
+      const parsed = parseRecipe(`v=contracts&contract_display=${display}`);
+      expect(parsed.contractDisplay).toBe(display);
+      expect(parseRecipe(serializeRecipe(parsed)).contractDisplay).toBe(display);
+    }
+  });
+
+  it("隐藏旧筛选参数 health/contract_scope/contract_path_prefix 不进入 recipe、不写回 URL、不进请求", () => {
+    const legacy = parseRecipe(
+      "v=contracts&contract_display=diagnostics&health=connected%2Cdangling_client"
+      + "&contract_scope=crates%2Fweb&contract_path_prefix=%2Fapi%2F&contract_group=contract-group:http:/api",
+    );
+    expect(legacy.contractDisplay).toBe("group");
+    expect(legacy.contractGroup).toBe("contract-group:http:/api");
+    expect("contractHealth" in legacy).toBe(false);
+    expect("contractScope" in legacy).toBe(false);
+    expect("contractPathPrefix" in legacy).toBe(false);
+    const params = new URLSearchParams(serializeRecipe(legacy));
+    expect(params.has("health")).toBe(false);
+    expect(params.has("contract_scope")).toBe(false);
+    expect(params.has("contract_path_prefix")).toBe(false);
+    expect(contractParams(legacy)).toMatchObject({
+      health: [],
+      scope: null,
+      path_prefix: null,
+      group: null,
+    });
+  });
+
+  it("data_model 是平级合法视图；无契约字段的 URL 仍按默认值恢复", () => {
     expect(parseRecipe("v=data_model").view).toBe("data_model");
-    expect(serializeRecipe({ ...defaultRecipe(), view: "data_model" })).toContain("v=data_model");
+    const params = new URLSearchParams(serializeRecipe({
+      ...defaultRecipe(),
+      view: "data_model",
+    }));
+    expect(params.get("v")).toBe("data_model");
+    expect(params.has("boundary_mode")).toBe(false);
 
     const legacy = "v=butterfly&explore_mode=path&focus=a&from=a&to=b&in=1&out=2&depth=3&expanded=crates%2Fa"
       + "&hide_tests=0&extracted=1&relations=calls,references&reduce=1&expand_cross=0"
@@ -198,75 +269,88 @@ describe("View Recipe URL 持久化", () => {
     expect(decoded.flowDepth).toBe(6);
     expect(decoded.flowNodes).toBe(90);
     expect(decoded.flowHideTests).toBe(false);
-    // 已删除的旧形态（`topology`/`timeline`）不再合法：回落到默认 `swimlane`，
-    // 但 `include_callers`/`show_pure` 这类新开关按默认值补齐。
     expect(decoded.flowMode).toBe("swimlane");
     expect(decoded.flowIncludeCallers).toBe(true);
     expect(decoded.flowShowPure).toBe(false);
     expect(decoded.contractProtocols).toEqual([]);
-    expect(decoded.contractHealth).toEqual([]);
-    expect(decoded.contractScope).toBeNull();
-    expect(decoded.contractPathPrefix).toBeNull();
-    expect(decoded.contractLimit).toBe(100);
+    expect("contractHealth" in decoded).toBe(false);
+    expect("contractScope" in decoded).toBe(false);
+    expect("contractPathPrefix" in decoded).toBe(false);
+    expect(decoded.contractGroup).toBeNull();
+    expect(decoded.contractGroupBy).toBe("route_file");
+    expect(decoded.contractSignal).toBeNull();
+    expect(decoded.contractDisplay).toBe("group");
+    expect(decoded.contractSearch).toBe("");
+    expect(decoded.contractEndpoint).toBeNull();
+    expect(decoded.contractLimit).toBe(200);
     expect(decoded.contractHideTests).toBe(true);
   });
 
-  it("现有核心视图值保持可解析，非法协议/健康态被过滤并收敛预算", () => {
-    for (const view of ["architecture", "dsm", "treemap", "flow", "butterfly"]) {
+  it("三个平级业务视图保持可解析，非法协议/显示模式被过滤并收敛预算", () => {
+    for (const view of ["architecture", "dsm", "contracts", "data_model", "events", "treemap", "flow", "butterfly"]) {
       expect(parseRecipe(`v=${view}`).view).toBe(view);
     }
     const decoded = parseRecipe(
       "v=contracts&protocols=mcp,unknown,mcp&health=connected,weird"
-      + "&contract_scope=%20%20web%20%20&contract_path_prefix=%2Fapi%2F&contract_limit=500",
+      + "&contract_scope=%20%20web%20%20&contract_path_prefix=%2Fapi%2F&contract_limit=500"
+      + "&contract_group_by=bad&contract_signal=bad&contract_display=bad",
     );
     expect(decoded.view).toBe("contracts");
+    expect("boundaryMode" in decoded).toBe(false);
     expect(decoded.contractProtocols).toEqual(["mcp"]);
-    expect(decoded.contractHealth).toEqual(["connected"]);
-    expect(decoded.contractScope).toBe("web");
-    expect(decoded.contractPathPrefix).toBe("/api/");
+    expect("contractHealth" in decoded).toBe(false);
+    expect(decoded.contractGroupBy).toBe("route_file");
+    expect(decoded.contractSignal).toBeNull();
+    expect(decoded.contractDisplay).toBe("group");
+    expect("contractScope" in decoded).toBe(false);
+    expect("contractPathPrefix" in decoded).toBe(false);
     expect(decoded.contractLimit).toBe(200);
     expect(parseRecipe("v=contracts&contract_limit=0").contractLimit).toBe(10);
-    expect(parseRecipe("v=contracts&contract_limit=NaN").contractLimit).toBe(100);
+    expect(parseRecipe("v=contracts&contract_limit=NaN").contractLimit).toBe(200);
     expect(parseRecipe("v=contracts&contract_hide_tests=0").contractHideTests).toBe(false);
     expect(parseRecipe("v=contracts&contract_hide_tests=garbage").contractHideTests).toBe(true);
   });
 
-  it("数据模型字段完整往返：模式/焦点/作用域/共写/跳数/预算/独立隐藏测试", () => {
+  it("数据模型字段完整往返：模式/焦点/目录搜索/作用域/共写/跳数/预算/独立隐藏测试", () => {
     const recipe = defaultRecipe();
     recipe.view = "data_model";
     recipe.dataMode = "erd";
     recipe.dataFocusTable = "table:orders";
+    recipe.dataSearch = "orders owner";
     recipe.dataScope = "crates/orders";
     recipe.dataSharedWritesOnly = true;
     recipe.dataErdHops = 2;
     recipe.dataLimit = 40;
     recipe.dataHideTests = false;
-    // 序列化会把 relations 排序，先归一化再比对完整往返。
     recipe.filters = { ...recipe.filters, relations: [...recipe.filters.relations].sort() };
     const encoded = serializeRecipe(recipe);
-    expect(encoded).toContain("v=data_model");
-    expect(encoded).toContain("data_mode=erd");
-    expect(encoded).toContain("data_focus_table=table%3Aorders");
-    expect(encoded).toContain("data_scope=crates%2Forders");
-    expect(encoded).toContain("shared_writes_only=1");
-    expect(encoded).toContain("erd_hops=2");
-    expect(encoded).toContain("data_limit=40");
-    expect(encoded).toContain("data_hide_tests=0");
+    const params = new URLSearchParams(encoded);
+    expect(params.get("v")).toBe("data_model");
+    expect(params.has("boundary_mode")).toBe(false);
+    expect(params.get("data_mode")).toBe("erd");
+    expect(params.get("data_focus_table")).toBe("table:orders");
+    expect(params.get("data_query")).toBe("orders owner");
+    expect(params.get("data_scope")).toBe("crates/orders");
+    expect(params.get("shared_writes_only")).toBe("1");
+    expect(params.get("erd_hops")).toBe("2");
+    expect(params.get("data_limit")).toBe("40");
+    expect(params.get("data_hide_tests")).toBe("0");
     const decoded = parseRecipe(`#${encoded}`);
     expect(decoded).toEqual(recipe);
     expect(serializeRecipe(decoded)).toBe(encoded);
   });
 
-  it("旧 data_model URL 缺省时按默认值恢复，非法模式/跳数/预算安全收敛", () => {
+  it("数据模型缺省参数与非法模式/跳数/预算安全收敛", () => {
     const decoded = parseRecipe("v=data_model");
     expect(decoded.view).toBe("data_model");
     expect(decoded.dataMode).toBe("ownership");
     expect(decoded.dataFocusTable).toBeNull();
+    expect(decoded.dataSearch).toBe("");
     expect(decoded.dataScope).toBeNull();
     expect(decoded.dataSharedWritesOnly).toBe(false);
+    expect(decoded.dataImplicitOnly).toBe(false);
     expect(decoded.dataErdHops).toBe(1);
     expect(decoded.dataLimit).toBe(80);
-    // 独立开关默认 1，与 core DataModelOptions 一致。
     expect(decoded.dataHideTests).toBe(true);
 
     expect(parseRecipe("v=data_model&data_mode=graph").dataMode).toBe("ownership");
@@ -277,11 +361,128 @@ describe("View Recipe URL 持久化", () => {
     expect(parseRecipe("v=data_model&data_limit=NaN").dataLimit).toBe(80);
     expect(parseRecipe("v=data_model&data_hide_tests=0").dataHideTests).toBe(false);
     expect(parseRecipe("v=data_model&data_hide_tests=garbage").dataHideTests).toBe(true);
-    // 空白作用域/焦点归一为 null，不写脏值。
     expect(parseRecipe("v=data_model&data_scope=%20%20&data_focus_table=%20").dataScope).toBeNull();
     expect(parseRecipe("v=data_model&data_scope=%20%20").dataFocusTable).toBeNull();
-    // 其他视图不受新字段影响。
     expect(parseRecipe("v=contracts").dataMode).toBe("ownership");
+  });
+
+  it("dataImplicitOnly 默认 false、data_implicit=1 往返、布尔规范化且清空默认", () => {
+    const defaults = defaultRecipe();
+    expect(defaults.dataImplicitOnly).toBe(false);
+    expect(new URLSearchParams(serializeRecipe(defaults)).has("data_implicit")).toBe(false);
+
+    const enabled = { ...defaults, view: "data_model" as const, dataImplicitOnly: true };
+    const encoded = serializeRecipe(enabled);
+    expect(new URLSearchParams(encoded).get("data_implicit")).toBe("1");
+    const decoded = parseRecipe(encoded);
+    expect(decoded.dataImplicitOnly).toBe(true);
+    expect(serializeRecipe(decoded)).toBe(encoded);
+
+    expect(serializeRecipe({ ...decoded, dataImplicitOnly: false })).not.toContain("data_implicit=");
+    expect(parseRecipe("v=data_model&data_implicit=1").dataImplicitOnly).toBe(true);
+    expect(parseRecipe("v=data_model&data_implicit=true").dataImplicitOnly).toBe(true);
+    for (const raw of ["0", "false", "yes", ""]) {
+      expect(parseRecipe(`v=data_model&data_implicit=${raw}`).dataImplicitOnly).toBe(false);
+    }
+    expect(normalizeRecipe({
+      ...defaults,
+      dataImplicitOnly: "true",
+    } as unknown as typeof defaults).dataImplicitOnly).toBe(false);
+  });
+
+  it("数据目录与事件目录搜索/选中字段规范化、URL 往返并清空默认", () => {
+    const defaults = defaultRecipe();
+    expect(defaults.dataSearch).toBe("");
+    expect(defaults.eventsSearch).toBe("");
+    expect(defaults.eventChannel).toBeNull();
+    const defaultParams = new URLSearchParams(serializeRecipe(defaults));
+    for (const key of ["data_query", "event_query", "event_channel"]) {
+      expect(defaultParams.has(key)).toBe(false);
+    }
+
+    const dataRecipe = {
+      ...defaults,
+      view: "data_model" as const,
+      dataSearch: "orders paid",
+      dataFocusTable: "table:orders",
+    };
+    const dataEncoded = serializeRecipe(dataRecipe);
+    expect(new URLSearchParams(dataEncoded).get("data_query")).toBe("orders paid");
+    expect(parseRecipe(dataEncoded).dataSearch).toBe("orders paid");
+
+    const eventsRecipe = {
+      ...defaults,
+      view: "events" as const,
+      eventsSearch: "order created",
+      eventChannel: "  event:kafka:order.created  ",
+    };
+    const eventsEncoded = serializeRecipe(eventsRecipe);
+    const eventsParams = new URLSearchParams(eventsEncoded);
+    expect(eventsParams.get("event_query")).toBe("order created");
+    expect(eventsParams.get("event_channel")).toBe("event:kafka:order.created");
+    const decodedEvents = parseRecipe(eventsEncoded);
+    expect(decodedEvents.eventsSearch).toBe("order created");
+    expect(decodedEvents.eventChannel).toBe("event:kafka:order.created");
+    expect(serializeRecipe(decodedEvents)).toBe(eventsEncoded);
+
+    const cleared = serializeRecipe({
+      ...decodedEvents,
+      dataSearch: "",
+      eventsSearch: "",
+      eventChannel: null,
+    });
+    const clearedParams = new URLSearchParams(cleared);
+    for (const key of ["data_query", "event_query", "event_channel"]) {
+      expect(clearedParams.has(key)).toBe(false);
+    }
+    expect(parseRecipe("v=data_model&data_query=&event_query=&event_channel=%20%20")).toMatchObject({
+      dataSearch: "",
+      eventsSearch: "",
+      eventChannel: null,
+    });
+
+    const dirty = normalizeRecipe({
+      ...defaults,
+      dataSearch: null,
+      eventsSearch: undefined,
+      eventChannel: "   ",
+    } as unknown as ViewRecipe);
+    expect(dirty.dataSearch).toBe("");
+    expect(dirty.eventsSearch).toBe("");
+    expect(dirty.eventChannel).toBeNull();
+  });
+
+  it("v=boundaries 与 boundary_mode 彻底废弃：回退默认架构且绝不写回，不做模式推断", () => {
+    for (const hash of [
+      "v=boundaries",
+      "v=boundaries&boundary_mode=data_model",
+      "v=boundaries&boundary_mode=events",
+      "v=contracts&boundary_mode=data_model",
+      "v=data_model&boundary_mode=events",
+    ]) {
+      const parsed = parseRecipe(hash);
+      expect(parsed.view).toBe(hash.startsWith("v=boundaries") ? "architecture" : hash.slice(2, hash.indexOf("&")));
+      expect("boundaryMode" in parsed).toBe(false);
+      const encoded = serializeRecipe(parsed);
+      expect(new URLSearchParams(encoded).has("boundary_mode")).toBe(false);
+      expect(encoded).not.toContain("boundaries");
+    }
+  });
+
+  it("事件参数完整往返，三个平级视图不互相充当别名", () => {
+    const recipe = normalizeFlow({
+      ...defaultRecipe(),
+      view: "events",
+      eventsBrokers: ["nats", "kafka"],
+      eventsHealth: ["connected"],
+      eventsScope: "src/events",
+      eventsTopicPrefix: "order.",
+      eventsLimit: 40,
+      eventsHideTests: false,
+    });
+    const decoded = parseRecipe(serializeRecipe(recipe));
+    expect(decoded).toEqual(recipe);
+    expect(decoded.eventsBrokers).toEqual(["kafka", "nats"]);
   });
 });
 
@@ -322,8 +523,7 @@ describe("架构/DSM 作用域与矩阵上限的 URL 往返", () => {
   });
 });
 
-describe("v1 URL 协议：10 个子形态与三工作台", () => {
-  /** 10 个子形态 ID 与所属工作台的权威清单（URL 只保存子形态，不保存工作台 ID）。 */
+describe("URL 协议：10 个平级视图与 3 个工作台", () => {
   const VIEW_WORKBENCH: ReadonlyArray<[string, string]> = [
     ["architecture", "dependencies"],
     ["dsm", "dependencies"],
@@ -337,7 +537,7 @@ describe("v1 URL 协议：10 个子形态与三工作台", () => {
     ["flow", "flow"],
   ];
 
-  it("10 个子形态都能解析、落到正确工作台，且往返不改写 v=", () => {
+  it("10 个视图都能解析、落到正确工作台，且往返不改写 v=", () => {
     expect(VIEW_WORKBENCH).toHaveLength(10);
     for (const [view, workbench] of VIEW_WORKBENCH) {
       const parsed = parseRecipe(`#v=${view}`);
@@ -350,12 +550,12 @@ describe("v1 URL 协议：10 个子形态与三工作台", () => {
     }
   });
 
-  it("子形态夹带其它参数时形态与工作台都不受影响", () => {
+  it("平级视图夹带其它参数时视图与工作台都不受影响", () => {
     const cases: Array<[string, string, string]> = [
       ["#hide_tests=1&v=dsm&dsm_granularity=file", "dsm", "dependencies"],
-      ["#v=contracts&protocols=http&limit=40", "contracts", "dependencies"],
-      ["#v=data_model&data_mode=erd", "data_model", "dependencies"],
-      ["#v=events&event_brokers=kafka", "events", "dependencies"],
+      ["#v=contracts&protocols=http&contract_limit=40", "contracts", "dependencies"],
+      ["#v=data_model&data_query=orders", "data_model", "dependencies"],
+      ["#v=events&event_query=order&event_channel=event%3Akafka%3Aorders", "events", "dependencies"],
       ["#v=butterfly&focus=src/lib.rs::run", "butterfly", "dependencies"],
       ["#v=butterfly&explore_mode=path&from=a&to=b&depth=3", "butterfly", "dependencies"],
       ["#v=domain_governance&treemap_mode=logical", "domain_governance", "domains"],
@@ -371,8 +571,10 @@ describe("v1 URL 协议：10 个子形态与三工作台", () => {
     }
   });
 
-  it("工作台 ID、未知 v= 与已下线的旧形态都不是合法形态：回退默认形态", () => {
-    for (const hash of ["#v=dependencies", "#v=domains", "#v=reflexion", "#v=path", "#v=unknown", ""]) {
+  it("工作台 ID、boundaries、未知 v= 与已下线的旧形态回退默认架构", () => {
+    for (const hash of [
+      "#v=dependencies", "#v=domains", "#v=reflexion", "#v=path", "#v=unknown", "#v=boundaries", "",
+    ]) {
       const parsed = parseRecipe(hash);
       expect(isViewKind(parsed.view)).toBe(true);
       expect(parsed.view).toBe("architecture");

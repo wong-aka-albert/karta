@@ -512,7 +512,7 @@ export function FlowSwimlane({ view, showPure, highlight, onNode, onEdge }: Prop
           );
         }}
       >
-        <Background gap={24} size={1} color="var(--grid-dot)" />
+        <Background gap={18} size={2} color="var(--grid-dot)" />
         <FlowCanvasControlIsland
           onReset={interaction.resetLayout}
           canReset={interaction.canReset}

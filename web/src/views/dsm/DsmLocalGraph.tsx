@@ -154,7 +154,7 @@ export function DsmLocalGraph({ title, view, onSource, onClose }: Props) {
           elementsSelectable
           proOptions={{ hideAttribution: true }}
         >
-          <Background gap={20} size={1} color="var(--grid-dot)" />
+          <Background gap={18} size={2} color="var(--grid-dot)" />
           <FlowCanvasControlIsland fitPadding={0.16} />
         </ReactFlow>
       )}

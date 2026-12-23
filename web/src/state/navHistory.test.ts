@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NavHistory } from "./navHistory";
-import { defaultRecipe } from "./recipe";
+import { defaultRecipe, type ViewRecipe } from "./recipe";
 import { serializeRecipe } from "./recipeUrl";
 
 describe("NavHistory", () => {
@@ -41,5 +41,36 @@ describe("NavHistory", () => {
     direct.push(hub);
     expect(direct.value.focus).toBeNull();
     expect(direct.back().focus).toBe(focusA.focus);
+  });
+
+  it("契约、数据模型与异步事件平级切换及跨视图焦点均可后退/前进", () => {
+    const contracts = { ...defaultRecipe(), view: "contracts" as const, contractEndpoint: "endpoint:1" };
+    const data = {
+      ...contracts,
+      view: "data_model" as const,
+      dataMode: "erd" as const,
+      dataFocusTable: "table:orders",
+    };
+    const events = {
+      ...data,
+      view: "events" as const,
+      eventChannel: "event:kafka:orders",
+    };
+    const history = new NavHistory<ViewRecipe>(
+      contracts,
+      (left, right) => serializeRecipe(left) === serializeRecipe(right),
+    );
+    history.push(data);
+    history.push(events);
+    expect(history.back()).toEqual(data);
+    expect(history.back()).toEqual(contracts);
+    expect(history.forward()).toEqual(data);
+    expect(history.forward()).toEqual(events);
+
+    // 纯前端目录搜索变化也如实进入序列化配方，选中/搜索可独立前进后退。
+    const searched = { ...events, eventsSearch: "created" };
+    history.push(searched);
+    expect(history.back().eventsSearch).toBe("");
+    expect(history.forward().eventsSearch).toBe("created");
   });
 });

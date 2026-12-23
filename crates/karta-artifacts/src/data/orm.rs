@@ -1172,6 +1172,8 @@ class Order(Base):
                 end_line: 12,
                 signature: None,
                 language: Some("python".to_string()),
+                doc: None,
+                deprecated: false,
             },
             Node {
                 id: "models.py::Order".to_string(),
@@ -1182,6 +1184,8 @@ class Order(Base):
                 end_line: 18,
                 signature: None,
                 language: Some("python".to_string()),
+                doc: None,
+                deprecated: false,
             },
         ];
         let mut builder = Builder::new("models.py", &class_nodes);

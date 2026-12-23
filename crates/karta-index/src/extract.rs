@@ -815,6 +815,19 @@ pub fn canonical_node(
     line: u32,
     signature: Option<&str>,
 ) -> Option<Node> {
+    canonical_node_with_meta(kind, id, file, line, signature, None, false)
+}
+
+/// 同 [`canonical_node`],并透传契约文档摘要与显式废弃标记。
+pub fn canonical_node_with_meta(
+    kind: NodeKind,
+    id: &str,
+    file: &str,
+    line: u32,
+    signature: Option<&str>,
+    doc: Option<&str>,
+    deprecated: bool,
+) -> Option<Node> {
     let label = canonical_label(kind, id)?;
     Some(Node {
         id: id.to_string(),
@@ -825,6 +838,8 @@ pub fn canonical_node(
         end_line: line,
         signature: signature.map(str::to_string),
         language: None,
+        doc: doc.map(str::to_string),
+        deprecated,
     })
 }
 
@@ -1177,6 +1192,21 @@ mod tests {
             Some(UNRESOLVED_ENDPOINT_SIGNATURE)
         );
         assert_eq!(node.language, None);
+        assert_eq!(node.doc, None);
+        assert!(!node.deprecated);
+        let meta = canonical_node_with_meta(
+            NodeKind::ApiEndpoint,
+            "endpoint:rpc:pkg.Svc/Old",
+            "api/svc.proto",
+            9,
+            Some("(Req) -> Resp"),
+            Some("Old rpc."),
+            true,
+        )
+        .expect("带元数据的规范端点节点");
+        assert_eq!(meta.doc.as_deref(), Some("Old rpc."));
+        assert!(meta.deprecated);
+        assert_eq!(meta.signature.as_deref(), Some("(Req) -> Resp"));
         assert_eq!(
             canonical_node(NodeKind::DbTable, "table:users", "db/x.sql", 3, None)
                 .map(|node| node.label),
@@ -1215,6 +1245,8 @@ mod tests {
                         end_line: index as u32 + 1,
                         signature: None,
                         language: None,
+                        doc: None,
+                        deprecated: false,
                     });
                     fragment.edges.push(Edge {
                         scope: Default::default(),
@@ -1279,6 +1311,8 @@ mod tests {
                 end_line: 2,
                 signature: Some("fn run()".into()),
                 language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
             }],
             edges: Vec::new(),
             unresolved: Vec::new(),
@@ -1294,6 +1328,8 @@ mod tests {
             end_line: 9,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         };
         let table_node = Node {
             id: "table:users".into(),
@@ -1304,6 +1340,8 @@ mod tests {
             end_line: 4,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         };
         let read_edge = Edge {
             scope: Default::default(),

@@ -202,6 +202,8 @@ mod tests {
             graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
         }
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "web/src/app.ts::caller".into(),
             label: "caller".into(),
             kind: NodeKind::Function,
@@ -212,6 +214,8 @@ mod tests {
             language: Some("rust".into()),
         });
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: "core/src/lib.rs::run".into(),
             label: "run".into(),
             kind: NodeKind::Function,

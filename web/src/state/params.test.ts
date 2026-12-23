@@ -5,6 +5,7 @@ import {
   contractParams,
   dataModelParams,
   dsmParams,
+  eventsParams,
   flowParams,
 } from "./params";
 import { defaultRecipe } from "./recipe";
@@ -105,7 +106,7 @@ describe("DataClient 参数投影", () => {
     expect(flowParams(recipe).relations).toEqual(["calls"]);
   });
 
-  it("契约视图只传两条跨端边，协议/健康态空数组表示全部", () => {
+  it("契约视图只传两条跨端边，协议空数组表示全部，隐藏旧筛选固定关闭", () => {
     const recipe = defaultRecipe();
     expect(contractParams(recipe)).toEqual({
       hide_tests: true,
@@ -115,11 +116,28 @@ describe("DataClient 参数投影", () => {
       health: [],
       scope: null,
       path_prefix: null,
-      limit: 100,
+      group_by: "route_file",
+      signal: null,
+      group: null,
+      limit: 200,
+    });
+    const explicitFilters = contractParams({
+      ...recipe,
+      contractGroup: "contract-group:http:/api",
+      contractProtocols: ["http", "mcp"],
+      contractSignal: "overlap",
+    });
+    expect(explicitFilters).toMatchObject({
+      protocols: ["http", "mcp"],
+      signal: "overlap",
+      group: null,
+      scope: null,
+      path_prefix: null,
+      health: [],
     });
   });
 
-  it("契约筛选、作用域、路径前缀、预算与降噪开关完整投影", () => {
+  it("契约协议/信号/预算投影给后端，分组聚焦不裁剪后端目录请求", () => {
     const recipe = defaultRecipe();
     recipe.filters = {
       hide_tests: true,
@@ -128,20 +146,25 @@ describe("DataClient 参数投影", () => {
     };
     recipe.contractHideTests = false;
     recipe.contractProtocols = ["mcp", "http"];
-    recipe.contractHealth = ["dangling_client", "orphan_server"];
-    recipe.contractScope = "crates/karta-viz-server";
-    recipe.contractPathPrefix = "/api/";
+    recipe.contractGroupBy = "path";
+    recipe.contractSignal = "overlap";
+    recipe.contractGroup = "contract-group:http:/api";
     recipe.contractLimit = 40;
     expect(contractParams(recipe)).toEqual({
       hide_tests: false,
       extracted_only: true,
       relations: ["calls_endpoint", "handled_by"],
       protocols: ["mcp", "http"],
-      health: ["dangling_client", "orphan_server"],
-      scope: "crates/karta-viz-server",
-      path_prefix: "/api/",
+      health: [],
+      scope: null,
+      path_prefix: null,
+      group_by: "path",
+      signal: "overlap",
+      group: null,
       limit: 40,
     });
+    // 聚焦分组只影响前端展示，后端请求与未聚焦分组完全一致。
+    expect(contractParams(recipe)).toEqual(contractParams({ ...recipe, contractGroup: null }));
     // 返回副本：视图内修改不会污染 recipe。
     const projected = contractParams(recipe);
     projected.protocols.push("rpc");
@@ -191,5 +214,40 @@ describe("DataClient 参数投影", () => {
       erd_hops: 2,
       limit: 40,
     });
+  });
+
+  it("纯前端目录搜索与事件选中字段不改变 core 请求参数", () => {
+    const base = defaultRecipe();
+    const dataBaseline = dataModelParams({ ...base, view: "data_model" });
+    const dataChanged = dataModelParams({
+      ...base,
+      view: "data_model",
+      dataSearch: "orders created_at",
+      dataImplicitOnly: true,
+      dataFocusTable: null,
+    });
+    expect(dataChanged).toEqual(dataBaseline);
+    // UI 上与 dataSharedWritesOnly 互斥；即使状态同时出现，core 也只接收共写参数。
+    expect(dataModelParams({
+      ...base,
+      dataImplicitOnly: true,
+      dataSharedWritesOnly: true,
+    }).shared_writes_only).toBe(true);
+    // dataFocusTable 是既有 core ERD 构图焦点，仍按契约透传。
+    expect(dataModelParams({ ...base, view: "data_model", dataMode: "erd", dataFocusTable: "table:orders" }).focus_table)
+      .toBe("table:orders");
+
+    const contractBaseline = contractParams({ ...base, view: "contracts" });
+    expect(contractParams({ ...base, view: "contracts", contractSearch: "orders" })).toEqual(contractBaseline);
+    expect(contractParams({ ...base, view: "contracts", contractGroup: "contract-group:http:/api" }))
+      .toEqual(contractBaseline);
+
+    const eventBaseline = eventsParams({ ...base, view: "events" });
+    expect(eventsParams({
+      ...base,
+      view: "events",
+      eventsSearch: "order.created",
+      eventChannel: "event:kafka:order.created",
+    })).toEqual(eventBaseline);
   });
 });

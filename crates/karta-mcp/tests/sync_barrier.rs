@@ -24,6 +24,8 @@ fn fixture(count: usize) -> (Arc<Graph>, Arc<IndexManifest>, Vec<UnresolvedRef>)
         graph.add_node(Node::file(&format!("src/g{index}.rs")));
     }
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/lib.rs::run".into(),
         label: "run".into(),
         kind: NodeKind::Function,

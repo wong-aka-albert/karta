@@ -356,6 +356,8 @@ mod tests {
         for file in &files {
             graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::run"),
                 label: "run".into(),
                 kind: NodeKind::Function,
@@ -423,6 +425,8 @@ mod tests {
             graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
         }
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: format!("{target}::order"),
             label: "order".into(),
             kind: NodeKind::Struct,
@@ -435,6 +439,8 @@ mod tests {
         for domain in 0..3 {
             let file = format!("domain{domain}/use{domain}.rs");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: format!("{file}::consume"),
                 label: "consume".into(),
                 kind: NodeKind::Function,
@@ -506,6 +512,8 @@ mod tests {
         for index in 0..3 {
             let symbol = format!("shared/types.rs::Type{index}");
             graph.add_node(Node {
+                doc: None,
+                deprecated: false,
                 id: symbol.clone(),
                 label: format!("Type{index}"),
                 kind: NodeKind::Struct,

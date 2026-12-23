@@ -1,25 +1,14 @@
 /**
- * 视图 11:异步事件流。
+ * 异步事件平级一等视图（ViewKind = `events`）主画布。
  *
- * 本文件包含:
- * - [`EventsView`] —三段式 ELK 水平流(左发布方容器 / 中事件通道总线 / 右消费方容器);
- * - [`ContainerCard`]/[`PartyCard`]/[`ChannelCard`] —模块容器、参与方与通道卡片。
- *
- * 硬约束:
- * - 事实全部来自 core `EventsView`(Bridge `/api/view/events` 或 WASM `events()`):
- *   前端不补边、不改健康态、不猜 topic;
- * - ELK 只在 Worker 里跑;父容器坐标没就位时不挂子节点,避免新旧容器混用;
- * - 通道卡上的「Blast Radius」直接把通道 ID 交给真实的 `impact`(事件节点本身就是图节点,
- *   发布/订阅边已在 `DEFAULT_IMPACT_RELATIONS` 里);
- * - 选中消费方函数才提供「展开执行流 →」,发布方与通道不提供。
+ * - 保留真实的「发布方容器 → 事件通道 → 消费方容器」三段 ELK 图；
+ * - 纯前端按 `eventsSearch` 切片、按 `eventChannel` 聚焦单通道，核心请求参数保持不变；
+ * - 通过 `onEventsData(view | null)` 向装配层上报当前同代 core 投影，供自治左栏与右栏档案复用；
+ * - 事实只来自 core `EventsView`：不补边、不改健康态、不猜 Topic；消费方执行流只用真实 `consumer.id`。
  */
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  Background,
-  Handle,
-  Position,
-  ReactFlow,
   type Edge,
   type Node,
   type NodeProps,
@@ -31,28 +20,27 @@ import type {
   EventContainer,
   EventEdge,
   EventPartyNode,
+  EventsView as EventsProjection,
   PathEdge,
 } from "../../api/types";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { kindIcon, shortPath, type InspectorNode } from "../../shared/ui";
 import { useInteractiveGraph, layoutSignature } from "../../hooks/useInteractiveGraph";
 import { useData } from "../../hooks/useData";
-import { LayoutFitController } from "../../components/base/dataModelFit";
-import { CanvasLegend } from "../../components/base/CanvasLegend";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { EVENTS_LEGEND_ITEMS } from "../../components/base/legendItems";
 import {
-  FlowCanvasControlIsland,
   MetricsPopover,
   ViewContextChip,
   ViewShell,
 } from "../../components/shell/ViewShell";
-import { flowFromEventConsumer } from "../../shared/viewShortcuts";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 import { EventToFlowAction } from "../../components/base/viewActions";
 import {
-  EVENTS_LAYOUT_OPTIONS,
   EVENT_BUS_ID,
   eventsEdgeLinks,
   eventsLayoutGraph,
+  eventsLayoutOptions,
   type EventEdgeLink,
 } from "../../layout/eventsLayout";
 import { useElkLayout } from "../../layout/useElkLayout";
@@ -60,7 +48,6 @@ import type { ViewRecipe } from "../../state/recipe";
 import {
   BROKER_LABELS,
   HEALTH_LABELS,
-  channelTitle,
   eventContainerKey,
   eventEdgeTitle,
   eventPartyKey,
@@ -70,7 +57,7 @@ import {
   inspectorFromParty,
   pathEdgeFromEventEdge,
 } from "../../shared/eventsShared";
-import { SPACE_PAN_CLASS, useSpacePan } from "../../hooks/canvasViewport";
+import { findEventChannel, projectEventsView } from "./eventsProjection";
 
 type ContainerData = {
   container: EventContainer;
@@ -96,7 +83,7 @@ function PartyCard({ data, selected }: NodeProps<Node<PartyData, "eventParty">>)
   const party = data.party;
   return (
     <div className={`event-party-card ${party.side} ${selected ? "selected" : ""}`}>
-      <Handle type={party.side === "publisher" ? "source" : "target"} position={party.side === "publisher" ? Position.Right : Position.Left} />
+      {party.side === "publisher" ? <DirectedHandles target={false} /> : <DirectedHandles source={false} />}
       <div className="card-kicker">
         <span>{party.side === "publisher" ? "PRODUCER" : "CONSUMER"}</span>
         <span>{kindIcon(party.kind)} {party.kind}</span>
@@ -113,8 +100,7 @@ function ChannelCard({ data, selected }: NodeProps<Node<ChannelData, "eventChann
   const channel = data.channel;
   return (
     <div className={`event-channel-card health-${channel.health} ${selected ? "selected" : ""}`}>
-      <Handle type="target" position={Position.Left} />
-      <Handle type="source" position={Position.Right} />
+      <DirectedHandles />
       <div className="card-kicker">
         <span className="event-broker">{BROKER_LABELS[channel.broker]}</span>
         <span className={`event-health health-${channel.health}`}>{HEALTH_LABELS[channel.health]}</span>
@@ -148,16 +134,16 @@ const EDGE_LABEL: Record<EventEdge["relation"], string> = {
   subscribes_event: "订阅",
 };
 
-interface Props {
+export interface EventsViewProps {
   client: DataClient;
   recipe: ViewRecipe;
   onRecipe(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
-  /** 兼容旧调用方；通道卡上的 Blast 按钮已移除，影响面统一从右栏或 ⋯ 更多触发。 */
-  onImpact?(targetId: string): void;
-  /** 上报「这个仓库根本没有事件资产」,供左栏收起无效筛选。 */
-  onBusinessEmpty(empty: boolean): void;
+  /** 上报「这个仓库根本没有事件资产」，供外壳在菜单标注 `(0)`。 */
+  onBusinessEmpty?(empty: boolean): void;
+  /** 将当前同代 core 投影上报给装配层，供自治左栏目录与右栏通道档案复用。 */
+  onEventsData?(view: EventsProjection | null): void;
 }
 
 export function EventsView({
@@ -167,34 +153,55 @@ export function EventsView({
   onNode,
   onEdge,
   onBusinessEmpty,
-}: Props) {
-  const spacePan = useSpacePan();
+  onEventsData,
+}: EventsViewProps) {
   const params = useMemo(() => eventsParams(recipe), [recipe]);
-  // 稳定序列化做请求身份:Audit/Blast 等无关 recipe 字段变化不重发查询。
-  const key = JSON.stringify(params);
-  const query = useData(() => client.events(params), [client, key]);
+  // 稳定序列化做请求身份：eventsSearch / eventChannel 等纯前端字段变化不重发查询。
+  const paramsKey = JSON.stringify(params);
+  const query = useData(() => client.events(params), [client, paramsKey]);
   const data = query.data;
 
-  const budgetError = data ? eventsBudgetError(data) : null;
-  const graph = useMemo(
-    () => (data && !budgetError && data.total_count > 0 ? eventsLayoutGraph(data) : null),
-    [budgetError, data],
+  useEffect(() => {
+    onEventsData?.(data ?? null);
+  }, [data, onEventsData]);
+  useEffect(() => () => {
+    onEventsData?.(null);
+    // 仅在卸载时清空上报，避免上报回调引用变化导致短暂清空。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const search = recipe.eventsSearch;
+  const focusChannelId = recipe.eventChannel;
+  const projected = useMemo(
+    () => (data ? projectEventsView(data, { eventsSearch: search, eventChannel: focusChannelId }) : null),
+    [data, search, focusChannelId],
   );
-  const layout = useElkLayout(graph, EVENTS_LAYOUT_OPTIONS);
-  const links = useMemo<EventEdgeLink[]>(() => (data ? eventsEdgeLinks(data) : []), [data]);
+
+  const budgetError = projected ? eventsBudgetError(projected) : null;
+  const graph = useMemo(
+    () => (projected && !budgetError && projected.channels.length > 0 ? eventsLayoutGraph(projected) : null),
+    [projected, budgetError],
+  );
+  const { direction, toggleDirection } = useGraphDirection("RIGHT");
+  const layoutOptions = useMemo(() => eventsLayoutOptions(direction), [direction]);
+  const layout = useElkLayout(graph, layoutOptions);
+  const links = useMemo<EventEdgeLink[]>(() => (projected ? eventsEdgeLinks(projected) : []), [projected]);
 
   const [selectedConsumer, setSelectedConsumer] = useState<string | null>(null);
-  const consumer = data?.parties.find(
+  useEffect(() => {
+    setSelectedConsumer(null);
+  }, [data, focusChannelId]);
+  const consumer = projected?.parties.find(
     (party) => party.side === "consumer" && party.id === selectedConsumer,
   ) ?? null;
 
-  const empty = data !== null && data.total_count === 0;
+  const businessEmpty = data !== null && data.total_count === 0;
   useEffect(() => {
-    onBusinessEmpty(empty);
-  }, [empty, onBusinessEmpty]);
+    onBusinessEmpty?.(businessEmpty);
+  }, [businessEmpty, onBusinessEmpty]);
 
   const baseNodes = useMemo<Node<Record<string, unknown>>[]>(() => {
-    if (!data || budgetError) return [];
+    if (!projected || budgetError) return [];
     const result: Node<Record<string, unknown>>[] = [];
     const appendContainers = (
       groups: EventContainer[],
@@ -215,7 +222,7 @@ export function EventsView({
         });
       }
     };
-    appendContainers(data.publisher_groups, "publisher");
+    appendContainers(projected.publisher_groups, "publisher");
     const busPosition = layout.positions[EVENT_BUS_ID];
     if (busPosition) {
       result.push({
@@ -230,17 +237,17 @@ export function EventsView({
             id: EVENT_BUS_ID,
             label: "事件通道",
             path: "event:",
-            channel_count: data.channels.length,
-            party_count: data.summary.publisher_count + data.summary.consumer_count,
+            channel_count: projected.channels.length,
+            party_count: projected.summary.publisher_count + projected.summary.consumer_count,
           },
           side: "bus",
         },
       });
     }
-    appendContainers(data.consumer_groups, "consumer");
-    for (const channel of data.channels) {
+    appendContainers(projected.consumer_groups, "consumer");
+    for (const channel of projected.channels) {
       const position = layout.positions[channel.id];
-      // 通道只挂在总线容器里;总线没就位就不渲染,避免新旧父容器混用。
+      // 通道只挂在总线容器里；总线没就位就不渲染，避免新旧父容器混用。
       if (!position || !busPosition) continue;
       result.push({
         id: channel.id,
@@ -254,7 +261,7 @@ export function EventsView({
         data: { channel },
       });
     }
-    for (const party of data.parties) {
+    for (const party of projected.parties) {
       const id = eventPartyKey(party);
       const parentId = eventContainerKey(party.side, party.container_id);
       const position = layout.positions[id];
@@ -273,7 +280,7 @@ export function EventsView({
       });
     }
     return result;
-  }, [budgetError, data, layout.positions]);
+  }, [projected, budgetError, layout.positions]);
 
   const baseEdges = useMemo<Edge<RoutedEdgeData>[]>(() => {
     return links.map((link) => {
@@ -291,72 +298,83 @@ export function EventsView({
   }, [layout.edges, links]);
 
   const interaction = useInteractiveGraph(baseNodes, baseEdges);
-  // 三段流的边缘列(尤其 Blast Radius 之后的新高亮)必须重新适配一次视口:
-  // 身份只吃布局坐标签名,hover/选中/overlay 不触发,不会抢用户的缩放。
   const [fitRequest, setFitRequest] = useState(0);
   const fitIdentity = useMemo(
-    () => (baseNodes.length > 0 ? `events::${layoutSignature(baseNodes)}` : null),
-    [baseNodes],
+    () => (baseNodes.length > 0 ? `events:${direction}:${layoutSignature(baseNodes)}` : null),
+    [baseNodes, direction],
   );
 
   const resetLayout = () => {
     interaction.resetLayout();
     setFitRequest((previous) => previous + 1);
   };
-  const contextPath = (recipe.eventsTopicPrefix || recipe.eventsScope) ? (
-    <>
-      {recipe.eventsTopicPrefix && (
-        <ViewContextChip
-          label="topic"
-          value={recipe.eventsTopicPrefix}
-          clearLabel="清除主题前缀"
-          onClear={() => onRecipe({ ...recipe, eventsTopicPrefix: null })}
-        />
-      )}
-      {recipe.eventsScope && (
-        <ViewContextChip
-          label="scope"
-          value={recipe.eventsScope}
-          clearLabel="清除作用域"
-          onClear={() => onRecipe({ ...recipe, eventsScope: null })}
-        />
-      )}
-    </>
+
+  const focusedChannel = focusChannelId && data ? findEventChannel(data, focusChannelId) : null;
+  const contextPath = focusChannelId ? (
+    <ViewContextChip
+      label="通道"
+      value={focusedChannel?.topic ?? focusChannelId}
+      clearLabel="清除通道聚焦"
+      onClear={() => onRecipe({ ...recipe, eventChannel: null })}
+    />
+  ) : search.trim() ? (
+    <ViewContextChip
+      label="搜索"
+      value={search}
+      clearLabel="清除事件搜索"
+      onClear={() => onRecipe({ ...recipe, eventsSearch: "" })}
+    />
   ) : undefined;
-  const summaryPill = data ? (
+
+  const summary = projected?.summary;
+  const summaryPill = projected && summary ? (
     <MetricsPopover
       title="事件流健康摘要"
-      summary={`✓ ${data.summary.connected_count} · ⚠ ${data.summary.unconsumed_count} · ○ ${data.summary.orphan_consumer_count} 通道`}
+      summary={`✓ ${summary.connected_count} · ⚠ ${summary.unconsumed_count} · ○ ${summary.orphan_consumer_count} 通道`}
       metrics={[
-        { label: "通道总数（过滤后、截断前）", value: data.summary.total_channels, hint: "括号汇总口径" },
-        { label: "✓ 已连通通道", value: data.summary.connected_count, tone: "good", hint: "既有发布也有消费" },
-        { label: "⚠ 无人消费通道", value: data.summary.unconsumed_count, tone: data.summary.unconsumed_count > 0 ? "warn" : "default", hint: "只有发布方" },
-        { label: "○ 孤立消费通道", value: data.summary.orphan_consumer_count, tone: data.summary.orphan_consumer_count > 0 ? "warn" : "default", hint: "未识别到发布方" },
-        { label: "发布方参与数", value: data.summary.publisher_count, hint: "发布函数/方法" },
-        { label: "消费方参与数", value: data.summary.consumer_count, hint: "订阅函数/方法" },
-        { label: "当前渲染通道", value: data.channels.length, hint: data.truncated ? `已截断（上限 ${recipe.eventsLimit}）` : "未截断", tone: data.truncated ? "warn" : "default" },
-        { label: "当前活跃节点 / 边", value: `${interaction.nodes.length} / ${links.length}`, hint: "三段流实际入图规模" },
+        { label: "当前投影通道", value: projected.channels.length, hint: focusChannelId ? "单通道聚焦切片" : search.trim() ? "搜索过滤切片" : "当前全部通道" },
+        { label: "✓ 已连通通道", value: summary.connected_count, tone: "good", hint: "既有发布也有消费" },
+        { label: "⚠ 无人消费通道", value: summary.unconsumed_count, tone: summary.unconsumed_count > 0 ? "warn" : "default", hint: "只有发布方" },
+        { label: "○ 孤立消费通道", value: summary.orphan_consumer_count, tone: summary.orphan_consumer_count > 0 ? "warn" : "default", hint: "未识别到发布方" },
+        { label: "发布方参与数", value: summary.publisher_count, hint: "当前切片内真实发布函数/方法" },
+        { label: "消费方参与数", value: summary.consumer_count, hint: "当前切片内真实订阅函数/方法" },
+        { label: "当前画布节点 / 边", value: `${baseNodes.length} / ${links.length}`, hint: "三段流实际入图规模" },
       ]}
     >
-      {data.truncated && (
+      {data?.truncated && (
         <div className="metrics-note">
-          显示 {data.channels.length}/{data.total_count} 通道：通道按协议/topic 稳定排序后截断。
+          core 投影已按单次返回预算截断：原始返回 {data.channels.length}/{data.total_count} 通道。
         </div>
-      )}
-      {data.hints.length > 0 && (
-        <div className="metrics-note">{data.hints.join(" · ")}</div>
       )}
     </MetricsPopover>
   ) : undefined;
-  const primaryAction = consumer && flowFromEventConsumer(recipe, consumer) ? (
+  const primaryAction = consumer ? (
     <EventToFlowAction recipe={recipe} consumer={consumer} onRecipe={onRecipe} />
   ) : undefined;
   const banner = data?.truncated ? (
     <div className="view-banner warning" role="status">
       <strong>事件通道已按预算截断</strong>
-      <span>显示 {data.channels.length}/{data.total_count} 通道（上限 {recipe.eventsLimit}）；按协议/topic 稳定排序后截断。</span>
+      <span>显示 {data.channels.length}/{data.total_count} 通道（已达单次返回上限），按协议/topic 稳定排序后截断。</span>
     </div>
   ) : undefined;
+
+  const resetFilters = () => {
+    onRecipe({
+      ...recipe,
+      eventsSearch: "",
+      eventChannel: null,
+      eventsBrokers: [],
+      eventsHealth: [],
+      eventsScope: null,
+      eventsTopicPrefix: null,
+    });
+  };
+  const narrowed = recipe.eventsSearch.trim() !== ""
+    || recipe.eventChannel !== null
+    || recipe.eventsBrokers.length > 0
+    || recipe.eventsHealth.length > 0
+    || recipe.eventsScope !== null
+    || recipe.eventsTopicPrefix !== null;
 
   if (query.error) {
     return (
@@ -365,7 +383,7 @@ export function EventsView({
       </ViewShell>
     );
   }
-  if (!data || query.loading) {
+  if (!data || query.loading || !projected) {
     return (
       <ViewShell className="events-view" ariaLabel="异步事件流" {...(contextPath ? { contextPath } : {})}>
         <div className="view-message"><span className="spinner" />正在投影异步事件流…</div>
@@ -385,35 +403,29 @@ export function EventsView({
       <div className="contracts-canvas events-canvas">
         {budgetError ? (
           <div className="view-message error">{budgetError}</div>
-        ) : data.total_count === 0 ? (
+        ) : projected.channels.length === 0 ? (
           <div className="view-message events-empty">
-            <strong>{hasFilters(recipe) ? "当前过滤下没有事件通道" : "当前索引未发现异步事件"}</strong>
-            {data.hints.map((hint) => <span key={hint}>{hint}</span>)}
-            {hasFilters(recipe) && <span className="muted">可点左栏「重置筛选」恢复全部通道。</span>}
+            <strong>{narrowed ? "当前过滤下没有事件通道" : "当前索引未发现异步事件"}</strong>
+            {!narrowed && data.hints.map((hint) => <span key={hint}>{hint}</span>)}
+            {narrowed && <span className="muted">可清除搜索、通道聚焦或筛选芯片恢复全部通道。</span>}
+            {narrowed && (
+              <button type="button" className="view-action" onClick={resetFilters}>清除过滤</button>
+            )}
           </div>
         ) : layout.loading ? (
           <div className="view-message"><span className="spinner" />正在布局三段事件流…</div>
         ) : layout.error ? (
           <div className="view-message error">ELK 布局失败：{layout.error}</div>
         ) : (
-          <ReactFlow
-            className={spacePan ? SPACE_PAN_CLASS : undefined}
+          <GraphStage<Node<Record<string, unknown>>, Edge<RoutedEdgeData>>
             nodes={interaction.nodes}
             edges={interaction.edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
-            onNodesChange={interaction.onNodesChange}
-            elevateNodesOnSelect={false}
-            minZoom={0.04}
-            maxZoom={1.8}
-            nodesDraggable={!spacePan}
-            nodesConnectable={false}
-            onPaneClick={() => {
-              interaction.clearSelection();
-              setSelectedConsumer(null);
-            }}
-            onNodeClick={(_, node) => {
-              interaction.selectNode(node.id);
+            interaction={interaction}
+            onPaneClick={() => setSelectedConsumer(null)}
+            onReset={resetLayout}
+            onNodeClick={(node) => {
               const payload = node.data as {
                 container?: EventContainer;
                 side?: EventPartyNode["side"] | "bus";
@@ -434,52 +446,31 @@ export function EventsView({
                 onNode(inspectorFromContainer(payload.container, payload.side));
               }
             }}
-            onNodeMouseEnter={(_, node) => interaction.hoverNode(node.id)}
-            onNodeMouseLeave={() => interaction.hoverNode(null)}
-            onEdgeMouseEnter={(_, edge) => interaction.hoverEdge(edge.id)}
-            onEdgeMouseLeave={() => interaction.hoverEdge(null)}
-            onEdgeClick={(_, edge) => {
-              interaction.selectEdge(edge.id);
+            onEdgeClick={(edge) => {
+              setSelectedConsumer(null);
               const link = links.find((candidate) => candidate.id === edge.id);
               if (!link) return;
               const fill = (id: string) => {
-                const channel = data.channels.find((candidate) => candidate.id === id);
+                const channel = projected.channels.find((candidate) => candidate.id === id);
                 if (channel) return channel.topic;
-                const party = data.parties.find((candidate) => candidate.id === id);
+                const party = projected.parties.find((candidate) => candidate.id === id);
                 return party ? party.label : id;
               };
               onEdge(eventEdgeTitle(link.edge, fill), [pathEdgeFromEventEdge(link.edge)]);
             }}
-          >
-            <Background gap={24} size={1} color="var(--grid-dot)" />
-            <LayoutFitController
-              identity={fitIdentity}
-              nodeCount={baseNodes.length}
-              // Blast 开关会改变高亮集合而布局不变:显式换一个 request 序号再适配一次。
-              request={fitRequest + (recipe.impact ? 1 : 0)}
-            />
-            <FlowCanvasControlIsland
-              onReset={resetLayout}
-              canReset={interaction.canReset}
-              fitPadding={0.08}
-            />
-          </ReactFlow>
-        )}
-        {data.total_count > 0 && (
-          <CanvasLegend title="事件流图例" items={EVENTS_LEGEND_ITEMS} />
+            legendTitle="事件流图例"
+            legendItems={EVENTS_LEGEND_ITEMS}
+            layoutDirection={{ direction, onToggle: toggleDirection }}
+            fitIdentity={fitIdentity}
+            fitRequest={fitRequest + (recipe.impact ? 1 : 0)}
+            fitPadding={0.08}
+            miniMap
+            miniMapLabel="事件流缩略图"
+            minZoom={0.04}
+            maxZoom={1.8}
+          />
         )}
       </div>
     </ViewShell>
   );
 }
-
-/** 左侧是否设置了任何会收窄结果的筛选(空态文案据此区分「没有」与「被筛掉」)。 */
-function hasFilters(recipe: ViewRecipe): boolean {
-  return recipe.eventsBrokers.length > 0
-    || recipe.eventsHealth.length > 0
-    || recipe.eventsScope !== null
-    || recipe.eventsTopicPrefix !== null;
-}
-
-/** 通道卡片标题在检视器里也用同一份口径。 */
-export { channelTitle };

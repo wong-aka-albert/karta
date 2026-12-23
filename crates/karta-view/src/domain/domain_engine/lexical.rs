@@ -730,6 +730,8 @@ mod tests {
     /// 构造带文件的节点;`file` 字段是归属文件的唯一依据。
     fn node(path: &str, kind: NodeKind, name: &str) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: format!("{path}::{name}"),
             label: name.to_string(),
             kind,
@@ -744,6 +746,8 @@ mod tests {
     /// 构造规范中间节点(表/路由/事件),它们不属于任何文件。
     fn canonical(id: &str, kind: NodeKind) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: id.to_string(),
             label: id.to_string(),
             kind,

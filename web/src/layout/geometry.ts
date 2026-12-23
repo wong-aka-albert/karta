@@ -53,7 +53,7 @@ export function distanceToRect(rect: GeomRect, point: GeomPoint): number {
  * 画布上的标签是 HTML（真实测量只有浏览器能做），这里按等宽字宽估算，
  * 用来给「标签互不重叠 / 不压节点」这类回归断言一个确定性的口径。
  */
-export function labelRectAt(anchor: GeomPoint, text: string, fontSize = 11): GeomRect {
+export function labelRectAt(anchor: GeomPoint, text: string, fontSize = 12): GeomRect {
   const charWidth = fontSize * 0.62;
   const width = Math.max(fontSize, [...text].length * charWidth);
   const height = fontSize + 4;

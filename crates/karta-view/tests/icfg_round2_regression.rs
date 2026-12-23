@@ -201,6 +201,8 @@ fn short_name(id: &str) -> &str {
 
 fn function(graph: &mut Graph, id: &str, line: u32) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: short_name(id).into(),
         kind: NodeKind::Method,
@@ -214,6 +216,8 @@ fn function(graph: &mut Graph, id: &str, line: u32) {
 
 fn ty(graph: &mut Graph, id: &str, kind: NodeKind) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: short_name(id).into(),
         kind,
@@ -227,6 +231,8 @@ fn ty(graph: &mut Graph, id: &str, kind: NodeKind) {
 
 fn endpoint(graph: &mut Graph) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: ENDPOINT.into(),
         label: "POST /orders".into(),
         kind: NodeKind::ApiEndpoint,
@@ -1137,6 +1143,8 @@ fn focused_dispatch_arms_do_not_cross_contaminate_cache_or_callees() {
         ("endpoint:http:GET:/b", "GET /b", 15),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind: NodeKind::ApiEndpoint,
@@ -1148,6 +1156,8 @@ fn focused_dispatch_arms_do_not_cross_contaminate_cache_or_callees() {
         });
     }
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: "src/api.rs::dispatch".into(),
         label: "dispatch".into(),
         kind: NodeKind::Function,
@@ -1162,6 +1172,8 @@ fn focused_dispatch_arms_do_not_cross_contaminate_cache_or_callees() {
         ("src/api.rs::handle_b", "handle_b", 40),
     ] {
         graph.add_node(Node {
+            doc: None,
+            deprecated: false,
             id: id.into(),
             label: label.into(),
             kind: NodeKind::Function,

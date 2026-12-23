@@ -259,6 +259,8 @@ impl SourceReader for Reader {
 
 fn function(graph: &mut Graph, id: &str, line: u32, end_line: u32) {
     graph.add_node(Node {
+        doc: None,
+        deprecated: false,
         id: id.into(),
         label: id.into(),
         kind: NodeKind::Function,

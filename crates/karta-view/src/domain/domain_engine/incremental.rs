@@ -430,6 +430,8 @@ mod tests {
 
     fn symbol_node(path: &str) -> Node {
         Node {
+            doc: None,
+            deprecated: false,
             id: format!("{path}::run"),
             label: "run".into(),
             kind: NodeKind::Function,

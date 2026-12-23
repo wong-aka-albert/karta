@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ContributingView, DataClient, PathEdge, Relation, SourceLine, SourceResponse } from "../../api/types";
 import { httpStatusClass } from "../../shared/flowShared";
 import { ABSENT_RULE_HINT, absentRuleLine, absentRuleRelations } from "../../shared/domainGovernanceShared";
-import { IconButton } from "../base/Button";
 import {
   displayUnitName,
   displayUnitPath,
@@ -22,6 +21,7 @@ import {
   nodeKindLabel,
   PROVENANCE_HINTS,
   relationHint,
+  SOURCE_EXPAND_CHUNK,
   relationPresentation,
   relationShortLabel,
   shortPath,
@@ -31,26 +31,16 @@ import {
   type SourceRequest,
 } from "../../shared/ui";
 
-interface Props {
+export interface SourceEvidencePanelProps {
   client: DataClient;
   root: string;
   value: InspectorValue | null;
   sourceRequest: SourceRequest | null;
-  onSource(file: string, line: number): void;
-  onClose(): void;
-  /**
-   * 侧栏第二主标签的内容（如域审计队列或错放明细）：与「证据与源码」互斥显示，
-   * 不占证据段或源码预览的滚动空间。
-   */
-  auditPanel?: ReactNode;
-  /** 第二主标签标题；缺省「域审计」，Alluvial 复用同一侧栏插槽显示「错放明细」。 */
-  auditLabel?: string;
-  /** 递增令牌：画布主动选中对象时请求切回「证据与源码」；列表内点选不改变当前标签。 */
-  evidenceFocusToken?: number;
+  onSource(file: string, line: number, edgeId?: number): void;
   /** 跨视图跳转枢纽：把当前符号带到蝴蝶流/影响面/执行流。 */
-  onFocusButterfly?(id: string): void;
-  onBlast?(id: string): void;
-  onTraceFlow?(id: string): void;
+  onFocusButterfly?: ((id: string) => void) | undefined;
+  onBlast?: ((id: string) => void) | undefined;
+  onTraceFlow?: ((id: string) => void) | undefined;
   /** 业务流程：把被折叠的纯工具节点展开（切到「显示纯工具节点」）。 */
   onExpandPure?: (() => void) | undefined;
 }
@@ -84,13 +74,13 @@ function RelationCard({
       </span>
       <span className="relation-endpoint">
         <span className="endpoint-role">{relation.sourceRole}</span>
-        <strong title={link.src}>{source.name}</strong>
+        <strong title={source.name}>{source.name}</strong>
         {source.file && <code>{source.file}</code>}
       </span>
       <span className="relation-connector" aria-hidden="true">↓</span>
       <span className="relation-endpoint target">
         <span className="endpoint-role">{relation.targetRole}</span>
-        <strong title={link.dst}>{target.name}</strong>
+        <strong title={target.name}>{target.name}</strong>
         {target.file && <code>{target.file}</code>}
       </span>
       <span className="relation-evidence">
@@ -101,8 +91,6 @@ function RelationCard({
   );
 }
 
-const SNIPPET_EXPAND_CHUNK = 80;
-const FULL_EXPAND_CHUNK = 500;
 const WRAP_STORAGE_KEY = "karta.inspector.wrap.v1";
 const FULL_FILE_STORAGE_KEY = "karta.inspector.full-file.v1";
 
@@ -126,7 +114,7 @@ function saveInspectorPref(key: string, value: boolean): void {
  * v1 证据树：Package → FilePair → 调用点（§5.5）。
  *
  * 每个文件对是一张可折叠卡片：头部显示短文件名 + `N 处`，行内固定三列对齐
- * （关系 58px / 仅 `:行号` / 标记）。弱化常规「精确 / #id」，只突出「启发式」与「测试」。
+ * （关系 58px / 仅 `:行号` / 标记）。弱化常规精确标记，只突出「启发式」与「测试」。
  */
 function EvidenceTree({
   view,
@@ -172,7 +160,7 @@ function EvidenceTree({
       )}
       {visiblePackages.map((pkg) => (
         <section className="evidence-package" key={pkg.id}>
-          <header className="evidence-package-head" title={pkg.id}>
+          <header className="evidence-package-head">
             <strong title={displayUnitPath(pkg.src_package)}>{displayUnitName(pkg.src_package)}</strong>
             <span aria-hidden="true">→</span>
             <strong title={displayUnitPath(pkg.dst_package)}>{displayUnitName(pkg.dst_package)}</strong>
@@ -228,7 +216,7 @@ function EvidenceTree({
                               {site.file ? `:${site.line}` : "无位置"}
                             </span>
                             {/* 同一行可能同时引用多个目标符号（各自是独立原始边）：显示目标名，避免看起来像重复行。 */}
-                            <span className="evidence-target" title={`${site.src} → ${site.dst}`}>
+                            <span className="evidence-target" title={endpointLabel}>
                               {site.file ? "→ " : ""}{targetName}
                             </span>
                           </span>
@@ -240,10 +228,9 @@ function EvidenceTree({
                             {site.scope !== "production" && (
                               <span
                                 className={`evidence-flag scope-${site.scope}`}
-                                title={`作用域：${edgeScopeLabel(site.scope)}`}
+                                title={`代码范围：${edgeScopeLabel(site.scope)}`}
                               >{site.scope === "test" ? "测试" : edgeScopeLabel(site.scope)}</span>
                             )}
-                            <span className="evidence-edge-id tabular" title={`原始边 #${site.edge_id}`}>#{site.edge_id}</span>
                           </span>
                         </button>
                       );
@@ -279,21 +266,37 @@ function inspectorContextHint(node: InspectorNode): string | null {
   return "这是模块/目录分组节点，没有符号级引用；跨组依赖请点画布上的聚合边查看明细。";
 }
 
-export function RightInspector({
+/** 向上 prepend 后只补偿锚定行相对 <pre> 的残余偏移，避免与浏览器原生 scroll anchoring 重复补偿。 */
+export function restorePreAnchorPosition(
+  pre: Pick<HTMLPreElement, "scrollTop" | "getBoundingClientRect">,
+  anchorLine: Pick<HTMLElement, "getBoundingClientRect">,
+  originalOffset: number,
+): void {
+  const delta = (anchorLine.getBoundingClientRect().top - pre.getBoundingClientRect().top) - originalOffset;
+  if (delta !== 0) pre.scrollTop += delta;
+}
+
+/** 只改源码 <pre> 自身的 scrollTop 让目标行居中，不用 scrollIntoView，避免连带滚动右栏或整页。 */
+export function centerSourceLineInPre(
+  pre: Pick<HTMLPreElement, "scrollTop" | "clientHeight" | "getBoundingClientRect">,
+  lineEl: Pick<HTMLDivElement, "getBoundingClientRect">,
+): void {
+  const preRect = pre.getBoundingClientRect();
+  const lineRect = lineEl.getBoundingClientRect();
+  pre.scrollTop += (lineRect.top - preRect.top) - (pre.clientHeight - lineRect.height) / 2;
+}
+
+export function SourceEvidencePanel({
   client,
   root,
   value,
   sourceRequest,
   onSource,
-  onClose,
-  auditPanel,
-  auditLabel,
-  evidenceFocusToken,
   onFocusButterfly,
   onBlast,
   onTraceFlow,
   onExpandPure,
-}: Props) {
+}: SourceEvidencePanelProps) {
   const [source, setSource] = useState<SourceResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState<"up" | "down" | null>(null);
@@ -301,17 +304,6 @@ export function RightInspector({
   const [expandedFull, setExpandedFull] = useState<boolean>(() => loadInspectorPref(FULL_FILE_STORAGE_KEY));
   /** 节点模式的双标签：边模式固定看引用，节点模式默认看源码。 */
   const [tab, setTab] = useState<"source" | "refs">(value?.type === "edge" ? "refs" : "source");
-  /** 右栏两个主标签：证据与源码（默认）/ 第二主标签（仅传 auditPanel 时出现）。 */
-  const [mainTab, setMainTab] = useState<"evidence" | "audit">("evidence");
-  const hasAudit = auditPanel !== undefined && auditPanel !== null && auditPanel !== false;
-  const showingAudit = hasAudit && mainTab === "audit";
-  const auditTitle = auditLabel?.trim() || "域审计";
-  const evidenceFocusRef = useRef(evidenceFocusToken ?? 0);
-  useEffect(() => {
-    if (evidenceFocusToken === undefined || evidenceFocusToken === evidenceFocusRef.current) return;
-    evidenceFocusRef.current = evidenceFocusToken;
-    setMainTab("evidence");
-  }, [evidenceFocusToken]);
   const [wrapLines, setWrapLines] = useState<boolean>(() => loadInspectorPref(WRAP_STORAGE_KEY));
   const toggleWrapLines = () => {
     setWrapLines((previous) => {
@@ -360,13 +352,14 @@ export function RightInspector({
     expandedFull,
   });
   const sourceMode = initialWindow.mode;
-  const expandChunk = sourceMode === "full" ? FULL_EXPAND_CHUNK : SNIPPET_EXPAND_CHUNK;
+  const expandChunk = SOURCE_EXPAND_CHUNK;
   const symbolEnd = !evidenceMode && selectedNode && selectedNode.kind !== "file"
     ? Math.max(line, selectedNode.end_line || line)
     : line;
 
   useEffect(() => {
     const reqId = ++reqIdRef.current;
+    shouldScrollToTargetRef.current = false;
     setError(null);
     setSource(null);
     setLoadingMore(null);
@@ -376,7 +369,8 @@ export function RightInspector({
     void client.source(file, initialWindow.start, initialWindow.end)
       .then((result) => {
         if (active && reqIdRef.current === reqId) {
-          shouldScrollToTargetRef.current = sourceMode === "full" && line > 1;
+          // evidence / snippet / full 新响应到达后都需要把 active 行带入 <pre> 可视区；80 行展开不经过此分支。
+          shouldScrollToTargetRef.current = true;
           setSource(result);
         }
       })
@@ -396,7 +390,9 @@ export function RightInspector({
   useEffect(() => {
     if (!source || !shouldScrollToTargetRef.current) return;
     shouldScrollToTargetRef.current = false;
-    activeLineRef.current?.scrollIntoView({ block: "center" });
+    const pre = preRef.current;
+    const activeLine = activeLineRef.current;
+    if (pre && activeLine) centerSourceLineInPre(pre, activeLine);
   }, [source]);
 
   // 换选中目标时回到该模式的默认标签：边看引用、节点看源码。
@@ -451,7 +447,6 @@ export function RightInspector({
     const reqId = reqIdRef.current;
     const nextStart = Math.max(1, source.start - expandChunk);
     const nextEnd = source.start - 1;
-    const prevHeight = preRef.current?.scrollHeight ?? 0;
     setLoadingMore("up");
     try {
       let result = await client.source(file, nextStart, nextEnd);
@@ -460,6 +455,14 @@ export function RightInspector({
         const alignedStart = Math.max(1, source.start - result.lines.length);
         result = await client.source(file, alignedStart, nextEnd);
         if (reqIdRef.current !== reqId) return;
+      }
+      const preBefore = preRef.current;
+      let anchorLine: HTMLElement | null = null;
+      let anchorOffset = 0;
+      if (preBefore) {
+        const preTop = preBefore.getBoundingClientRect().top;
+        anchorLine = Array.from(preBefore.querySelectorAll<HTMLElement>(".source-line")).find((el) => el.getBoundingClientRect().bottom > preTop + 1) ?? null;
+        if (anchorLine) anchorOffset = anchorLine.getBoundingClientRect().top - preTop;
       }
       setSource((prev) => (prev ? {
         ...prev,
@@ -470,7 +473,7 @@ export function RightInspector({
       } : prev));
       window.requestAnimationFrame(() => {
         const pre = preRef.current;
-        if (pre) pre.scrollTop += pre.scrollHeight - prevHeight;
+        if (pre && anchorLine) restorePreAnchorPosition(pre, anchorLine, anchorOffset);
       });
     } catch (reason: unknown) {
       if (reqIdRef.current === reqId) {
@@ -660,380 +663,341 @@ export function RightInspector({
     || (selectedNode !== null && (!canContext || tab === "source") && file !== null);
   const contextHint = selectedNode !== null && !canContext ? inspectorContextHint(selectedNode) : null;
 
-  const inspectorMode = value?.type === "edge"
-    ? "edge-mode"
-    : value?.type === "evidence"
-      ? "evidence-mode"
-      : value?.type === "rule"
-        ? "rule-mode"
-        : "node-mode";
   return (
-    <aside className={`right-inspector panel ${inspectorMode}`}>
-      <div className="panel-heading">
-        <strong>{hasAudit ? "检视器" : "证据与源码"}</strong>
-        <div className="heading-actions">
-          <IconButton className="panel-close" label="收起检视器" title="收起检视器 (快捷键 ])" onClick={onClose} />
-        </div>
-      </div>
-      {hasAudit && (
-        <div className="inspector-main-tabs" role="tablist" aria-label="右栏视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!showingAudit}
-            className={!showingAudit ? "active" : ""}
-            onClick={() => setMainTab("evidence")}
-          >证据与源码</button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={showingAudit}
-            className={showingAudit ? "active" : ""}
-            onClick={() => setMainTab("audit")}
-          >{auditTitle}</button>
-        </div>
-      )}
-      {showingAudit ? (
-        <div className="inspector-sections inspector-audit-tab" role="tabpanel" aria-label={auditTitle}>
-          {auditPanel}
-        </div>
-      ) : (
-      <div className="inspector-sections" role="tabpanel" aria-label="证据与源码">
-        {(value !== null || editorLink) && (
-          <section className="inspector-section inspector-object" aria-label="对象头与跳转">
-            {selectedNode && (
-              <div className="definition-card">
-                <div className="definition-title">
-                  <span className="kind-icon">{kindIcon(selectedNode.kind)}</span>
-                  <strong>{selectedNode.label}</strong>
-                  {visibility && <span className={`vis-dot vis-${visibility}`} title={`可见性: ${visibility}`} />}
-                  <span className="kind-badge" title={selectedNode.kind}>{nodeKindLabel(selectedNode.kind)}</span>
-                </div>
-                {selectedNode.parent_scope && <div className="scope-card">作用域 · {selectedNode.parent_scope}</div>}
-                {typeof selectedNode.symbol_count === "number" ? (
-                  <div className="scope-card inspector-scale tabular">
-                    符号数 {selectedNode.symbol_count}
-                    {typeof selectedNode.file_count === "number" ? ` · 文件 ${selectedNode.file_count}` : ""}
-                    {typeof selectedNode.loc === "number" ? ` · 精确 LOC ${selectedNode.loc}` : ""}
-                  </div>
-                ) : (typeof selectedNode.file_count === "number" || typeof selectedNode.loc === "number") ? (
-                  <div className="scope-card inspector-scale tabular">
-                    {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" ? `文件 ${selectedNode.file_count}` : ""}
-                    {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" && typeof selectedNode.loc === "number" ? " · " : ""}
-                    {typeof selectedNode.loc === "number" ? `LOC ${selectedNode.loc}` : ""}
-                  </div>
-                ) : null}
-                {selectedNode.file && (
-                  <div className="location-card tabular">
-                    {selectedNode.kind === "file" && selectedNode.end_line <= selectedNode.line
-                      ? selectedNode.file
-                      : `${selectedNode.file}:${selectedNode.line}–${selectedNode.end_line}`}
-                  </div>
-                )}
-                {selectedNode.signature && <pre className="signature-card">{selectedNode.signature}</pre>}
-                {selectedNode.flow && (
-                  <div className="inspector-flow-facts">
-                    <div className="section-title tabular">流程事实</div>
-                    <div className="flow-fact-row">
-                      <span>泳道</span>
-                      <strong>{selectedNode.flow.lane}</strong>
-                    </div>
-                    {selectedNode.flow.predicate !== null && (
-                      <div className="flow-fact-row">
-                        <span>分支谓词</span>
-                        <code>{selectedNode.flow.predicate}</code>
-                      </div>
-                    )}
-                    {selectedNode.flow.httpStatus !== null && (
-                      <div className="flow-fact-row">
-                        <span>终态</span>
-                        <span className={`flow-fact-status ${httpStatusClass(selectedNode.flow.httpStatus)}`}>
-                          {selectedNode.flow.httpStatus}
-                        </span>
-                      </div>
-                    )}
-                    {selectedNode.flow.dispatchProvenance !== null && (
-                      <div className="flow-fact-row">
-                        <span>多态消歧</span>
-                        <strong>{selectedNode.flow.dispatchProvenance}</strong>
-                      </div>
-                    )}
-                    {selectedNode.flow.backEdge && (
-                      <div className="flow-fact-hint">该节点由环回/递归回边到达，不是主时间轴上的顺序步骤。</div>
-                    )}
-                    {selectedNode.flow.foldedPure && (
-                      <div className="flow-fact-hint">
-                        被折叠的纯工具/胶水函数。
-                        {onExpandPure && (
-                          <button type="button" className="flow-fact-action" onClick={onExpandPure}>展开纯工具节点</button>
-                        )}
-                      </div>
-                    )}
-                    {selectedNode.flow.effects.length > 0 && (
-                      <>
-                        <div className="section-title tabular">状态变更 · {selectedNode.flow.effects.length}</div>
-                        <ul className="flow-effect-list">
-                          {selectedNode.flow.effects.map((effect, index) => (
-                            <li key={`${effect.label}:${index}`} className={`tone-${effect.tone}`}>
-                              <span>{effect.label}</span>
-                              {effect.risk !== null && <em>⚠ {effect.risk}</em>}
-                            </li>
-                          ))}
-                        </ul>
-                      </>
-                    )}
-                  </div>
-                )}
-                {showDegrees && selectedNode?.kind === "domain" && (
-                  <div className="degree-cards tabular">
-                    <span className="degree-static">
-                      跨域连线 {degreeIn ?? 0} 条
-                    </span>
-                  </div>
-                )}
-                {showDegrees && selectedNode?.kind !== "domain" && (
-                  <div className="degree-cards tabular">
-                    {canContext ? (
-                      <>
-                        <button type="button" className="degree-pill-btn" onClick={() => setTab("refs")}>入度 {degreeIn ?? 0}</button>
-                        <button type="button" className="degree-pill-btn" onClick={() => setTab("refs")}>出度 {degreeOut ?? 0}</button>
-                      </>
-                    ) : (
-                      <>
-                        <span className="degree-static">入度 {degreeIn ?? 0}</span>
-                        <span className="degree-static">出度 {degreeOut ?? 0}</span>
-                      </>
-                    )}
-                  </div>
-                )}
-                {actions.length > 0 && (
-                  <div className="inspector-actions">
-                    {actions.map((action) => (
-                      <button key={action.label} type="button" title={action.title} onClick={action.run}>{action.label}</button>
-                    ))}
-                  </div>
-                )}
-                {contextHint && (
-                  <div className="context-filter-hint">{contextHint}</div>
-                )}
+    <div className="inspector-sections source-evidence-panel" role="tabpanel" aria-label="证据与源码">
+      {(value !== null || editorLink) && (
+        <section className="inspector-section inspector-object" aria-label="对象头与跳转">
+          {selectedNode && (
+            <div className="definition-card">
+              <div className="definition-title">
+                <span className="kind-icon">{kindIcon(selectedNode.kind)}</span>
+                <strong>{selectedNode.label}</strong>
+                {visibility && <span className={`vis-dot vis-${visibility}`} title={`可见性: ${visibility}`} />}
+                <span className="kind-badge">{nodeKindLabel(selectedNode.kind)}</span>
               </div>
-            )}
-            {value?.type === "evidence" && evidenceView && (
-              <div className="definition-card inspector-object-card inspector-evidence-head">
-                <div className="definition-title dependency-title">
-                  <strong title={displayUnitPath(evidenceView.src)}>{displayUnitName(evidenceView.src)}</strong>
-                  <span className="dependency-arrow" aria-hidden="true">→</span>
-                  <strong title={displayUnitPath(evidenceView.dst)}>{displayUnitName(evidenceView.dst)}</strong>
+              {selectedNode.parent_scope && <div className="scope-card">代码范围 · {selectedNode.parent_scope}</div>}
+              {typeof selectedNode.symbol_count === "number" ? (
+                <div className="scope-card inspector-scale tabular">
+                  符号数 {selectedNode.symbol_count}
+                  {typeof selectedNode.file_count === "number" ? ` · 文件 ${selectedNode.file_count}` : ""}
+                  {typeof selectedNode.loc === "number" ? ` · 精确 LOC ${selectedNode.loc}` : ""}
                 </div>
-                <div className="dependency-summary tabular">
-                  <span title={`${evidencePairs} 组不同的「来源文件 → 目标文件」`}>涉及 {evidencePairs} 组文件</span>
-                  <span title="这些文件之间的调用、导入、类型引用、清单声明等总次数">共 {evidenceView.total} 处引用</span>
-                  {evidenceView.truncated && (
-                    <span className="dsm-truncated" title="只返回了前一部分证据行">已截断</span>
+              ) : (typeof selectedNode.file_count === "number" || typeof selectedNode.loc === "number") ? (
+                <div className="scope-card inspector-scale tabular">
+                  {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" ? `文件 ${selectedNode.file_count}` : ""}
+                  {selectedNode.kind !== "file" && typeof selectedNode.file_count === "number" && typeof selectedNode.loc === "number" ? " · " : ""}
+                  {typeof selectedNode.loc === "number" ? `LOC ${selectedNode.loc}` : ""}
+                </div>
+              ) : null}
+              {selectedNode.file && (
+                <div className="location-card tabular">
+                  {selectedNode.kind === "file" && selectedNode.end_line <= selectedNode.line
+                    ? selectedNode.file
+                    : `${selectedNode.file}:${selectedNode.line}–${selectedNode.end_line}`}
+                </div>
+              )}
+              {selectedNode.signature && <pre className="signature-card">{selectedNode.signature}</pre>}
+              {selectedNode.flow && (
+                <div className="inspector-flow-facts">
+                  <div className="section-title tabular">流程事实</div>
+                  <div className="flow-fact-row">
+                    <span>泳道</span>
+                    <strong>{selectedNode.flow.lane}</strong>
+                  </div>
+                  {selectedNode.flow.predicate !== null && (
+                    <div className="flow-fact-row">
+                      <span>分支谓词</span>
+                      <code>{selectedNode.flow.predicate}</code>
+                    </div>
+                  )}
+                  {selectedNode.flow.httpStatus !== null && (
+                    <div className="flow-fact-row">
+                      <span>终态</span>
+                      <span className={`flow-fact-status ${httpStatusClass(selectedNode.flow.httpStatus)}`}>
+                        {selectedNode.flow.httpStatus}
+                      </span>
+                    </div>
+                  )}
+                  {selectedNode.flow.dispatchProvenance !== null && (
+                    <div className="flow-fact-row">
+                      <span>多态消歧</span>
+                      <strong>{selectedNode.flow.dispatchProvenance}</strong>
+                    </div>
+                  )}
+                  {selectedNode.flow.backEdge && (
+                    <div className="flow-fact-hint">该节点由环回/递归回边到达，不是主时间轴上的顺序步骤。</div>
+                  )}
+                  {selectedNode.flow.foldedPure && (
+                    <div className="flow-fact-hint">
+                      被折叠的纯工具/胶水函数。
+                      {onExpandPure && (
+                        <button type="button" className="flow-fact-action" onClick={onExpandPure}>展开纯工具节点</button>
+                      )}
+                    </div>
+                  )}
+                  {selectedNode.flow.effects.length > 0 && (
+                    <>
+                      <div className="section-title tabular">状态变更 · {selectedNode.flow.effects.length}</div>
+                      <ul className="flow-effect-list">
+                        {selectedNode.flow.effects.map((effect, index) => (
+                          <li key={`${effect.label}:${index}`} className={`tone-${effect.tone}`}>
+                            <span>{effect.label}</span>
+                            {effect.risk !== null && <em>⚠ {effect.risk}</em>}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                 </div>
-                {evidenceRelationList.length > 0 && (
-                  <div className="dependency-relations" role="group" aria-label="按关系类型筛选引用">
-                    <button
-                      type="button"
-                      className={`relation-chip${relationFilter === "all" ? " active" : ""}`}
-                      aria-pressed={relationFilter === "all"}
-                      title="全部关系类型"
-                      onClick={() => setRelationFilter("all")}
-                    >全部 <b className="tabular">{evidenceView.total}</b></button>
-                    {evidenceRelationList.map((item) => (
-                      <button
-                        key={item.relation}
-                        type="button"
-                        className={`relation-chip${relationFilter === item.relation ? " active" : ""}`}
-                        aria-pressed={relationFilter === item.relation}
-                        title={item.hint}
-                        onClick={() => setRelationFilter(relationFilter === item.relation ? "all" : item.relation)}
-                      >{item.label} <b className="tabular">{item.count}</b></button>
-                    ))}
-                  </div>
-                )}
-                {evidenceHint && (
-                  <div className={`dependency-hint tone-${evidenceHint.tone}`}>
-                    <span aria-hidden="true">ⓘ</span>
-                    <span>{evidenceHint.text}</span>
-                  </div>
-                )}
-              </div>
-            )}
-            {value?.type === "edge" && (
-              <div className="definition-card inspector-object-card">
-                <div className="definition-title">
-                  <strong>{value.title}</strong>
-                  <span className="kind-badge">聚合边</span>
+              )}
+              {showDegrees && selectedNode?.kind === "domain" && (
+                <div className="degree-cards tabular">
+                  <span className="degree-static">
+                    跨域连线 {degreeIn ?? 0} 条
+                  </span>
                 </div>
-                <div className="scope-card">{value.links.length} 条位置证据</div>
-              </div>
-            )}
-            {value?.type === "rule" && (
-              <div className="definition-card inspector-object-card">
-                <div className="definition-title dependency-title">
-                  <strong title={value.rule.from}>{value.rule.from}</strong>
-                  <span className="dependency-arrow" aria-hidden="true">→</span>
-                  <strong title={value.rule.to}>{value.rule.to}</strong>
-                  <span className="kind-badge">缺失规则</span>
+              )}
+              {showDegrees && selectedNode?.kind !== "domain" && (
+                <div className="degree-cards tabular">
+                  {canContext ? (
+                    <>
+                      <button type="button" className="degree-pill-btn" onClick={() => setTab("refs")}>入度 {degreeIn ?? 0}</button>
+                      <button type="button" className="degree-pill-btn" onClick={() => setTab("refs")}>出度 {degreeOut ?? 0}</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="degree-static">入度 {degreeIn ?? 0}</span>
+                      <span className="degree-static">出度 {degreeOut ?? 0}</span>
+                    </>
+                  )}
                 </div>
-                <div className="scope-card">规则允许但代码里没有这条依赖（Absent）</div>
-              </div>
-            )}
-            {!value && file && (
-              <div className="definition-card inspector-object-card">
-                <div className="definition-title">
-                  <strong title={file}>{shortPath(file)}</strong>
-                  <span className="kind-badge">源码定位</span>
+              )}
+              {actions.length > 0 && (
+                <div className="inspector-actions">
+                  {actions.map((action) => (
+                    <button key={action.label} type="button" title={action.title} onClick={action.run}>{action.label}</button>
+                  ))}
                 </div>
-                <div className="location-card tabular">{file}:{line}</div>
-              </div>
-            )}
-            {editorLink && <a className="editor-link" href={editorLink}>在 VS Code 中打开 ↗</a>}
-          </section>
-        )}
-
-        <section className="inspector-section inspector-evidence" aria-label="证据与关系">
-          {!value && <div className="empty-state inspector-empty">点击节点查看定义，点击边查看精确引用行。</div>}
-          {selectedNode?.details?.map((section) => (
-            <div className="inspector-details" key={section.title}>
-              <div className="section-title tabular">{section.title}</div>
-              {section.hint && <div className="context-filter-hint">{section.hint}</div>}
-              {section.items.length === 0 && <div className="empty-state">没有可列出的明细。</div>}
-              {section.items.map((item) => (
-                <button
-                  key={`${item.file ?? ""}:${item.line ?? 0}:${item.label}`}
-                  type="button"
-                  className="detail-row"
-                  disabled={!item.file}
-                  title={item.file ? `跳到 ${item.file}:${item.line ?? 1}` : item.label}
-                  onClick={() => {
-                    if (!item.file) return;
-                    onSource(item.file, item.line ?? 1);
-                  }}
-                >
-                  <span className="detail-label">{shortPath(item.label, 42)}</span>
-                  {item.note && <span className="detail-note tabular">{item.note}</span>}
-                </button>
-              ))}
+              )}
+              {contextHint && (
+                <div className="context-filter-hint">{contextHint}</div>
+              )}
             </div>
-          ))}
-          {value?.type === "evidence" && (
-            <EvidenceTree
-              view={value.view}
-              activeEdgeId={activeEvidenceEdgeId}
-              relationFilter={relationFilter}
-              onSource={(file, line, edgeId) => {
-                if (evidenceView) setSelectedEvidence({ view: evidenceView, edgeId });
-                onSource(file, line);
-                setTab("source");
-              }}
-            />
+          )}
+          {value?.type === "evidence" && evidenceView && (
+            <div className="definition-card inspector-object-card inspector-evidence-head">
+              <div className="definition-title dependency-title">
+                <strong title={displayUnitPath(evidenceView.src)}>{displayUnitName(evidenceView.src)}</strong>
+                <span className="dependency-arrow" aria-hidden="true">→</span>
+                <strong title={displayUnitPath(evidenceView.dst)}>{displayUnitName(evidenceView.dst)}</strong>
+              </div>
+              <div className="dependency-summary tabular">
+                <span title={`${evidencePairs} 组不同的「来源文件 → 目标文件」`}>涉及 {evidencePairs} 组文件</span>
+                <span title="这些文件之间的调用、导入、类型引用、清单声明等总次数">共 {evidenceView.total} 处引用</span>
+                {evidenceView.truncated && (
+                  <span className="dsm-truncated" title="只返回了前一部分证据行">已截断</span>
+                )}
+              </div>
+              {evidenceRelationList.length > 0 && (
+                <div className="dependency-relations" role="group" aria-label="按关系类型筛选引用">
+                  <button
+                    type="button"
+                    className={`relation-chip${relationFilter === "all" ? " active" : ""}`}
+                    aria-pressed={relationFilter === "all"}
+                    title="全部关系类型"
+                    onClick={() => setRelationFilter("all")}
+                  >全部 <b className="tabular">{evidenceView.total}</b></button>
+                  {evidenceRelationList.map((item) => (
+                    <button
+                      key={item.relation}
+                      type="button"
+                      className={`relation-chip${relationFilter === item.relation ? " active" : ""}`}
+                      aria-pressed={relationFilter === item.relation}
+                      title={item.hint}
+                      onClick={() => setRelationFilter(relationFilter === item.relation ? "all" : item.relation)}
+                    >{item.label} <b className="tabular">{item.count}</b></button>
+                  ))}
+                </div>
+              )}
+              {evidenceHint && (
+                <div className={`dependency-hint tone-${evidenceHint.tone}`}>
+                  <span aria-hidden="true">ⓘ</span>
+                  <span>{evidenceHint.text}</span>
+                </div>
+              )}
+            </div>
           )}
           {value?.type === "edge" && (
-            <div className="reference-list">
-              <div className="section-title tabular">全部关系 · {value.links.length}</div>
-              <div className="reference-context" title={value.title}>{value.title}</div>
-              {value.links.map((link, index) => (
-                <RelationCard
-                  key={`${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
-                  link={link}
-                  active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
-                  onSource={onSource}
-                />
-              ))}
-              {value.links.length === 0 && <div className="empty-state">此聚合边没有位置证据。</div>}
+            <div className="definition-card inspector-object-card">
+              <div className="definition-title">
+                <strong>{value.title}</strong>
+                <span className="kind-badge">聚合边</span>
+              </div>
+              <div className="scope-card">{value.links.length} 条位置证据</div>
             </div>
           )}
           {value?.type === "rule" && (
-            <div className="reference-list rule-inspector">
-              <div className="section-title tabular">规则原文</div>
-              <div className="reference-context" title={`${value.title} · 规则允许但代码里没有这条依赖`}>
-                {absentRuleLine(value.rule)}
+            <div className="definition-card inspector-object-card">
+              <div className="definition-title dependency-title">
+                <strong title={value.rule.from}>{value.rule.from}</strong>
+                <span className="dependency-arrow" aria-hidden="true">→</span>
+                <strong title={value.rule.to}>{value.rule.to}</strong>
+                <span className="kind-badge">缺失规则</span>
               </div>
-              <div className="definition-card inspector-object-card">
-                <div className="dependency-summary tabular">
-                  <span>from <code>{value.rule.from}</code></span>
-                  <span>to <code>{value.rule.to}</code></span>
-                </div>
-                <div className="dependency-summary tabular">
-                  <span title="规则允许的依赖关系类型">relations <code>{absentRuleRelations(value.rule)}</code></span>
-                </div>
-                {value.rule.reason && (
-                  <div className="scope-card">reason <code>{value.rule.reason}</code></div>
-                )}
-                <div className="dependency-hint tone-neutral">
-                  <span aria-hidden="true">ⓘ</span>
-                  <span>{ABSENT_RULE_HINT}</span>
-                </div>
+              <div className="scope-card">规则允许但代码里没有这条依赖（Absent）</div>
+            </div>
+          )}
+          {!value && file && (
+            <div className="definition-card inspector-object-card">
+              <div className="definition-title">
+                <strong title={file}>{shortPath(file)}</strong>
+                <span className="kind-badge">源码定位</span>
               </div>
+              <div className="location-card tabular">{file}:{line}</div>
             </div>
           )}
-          {showTabs && (
-            <div className="inspector-tabs" role="tablist" aria-label="源码与引用">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "source"}
-                className={tab === "source" ? "active" : ""}
-                onClick={() => setTab("source")}
-              >源码</button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "refs"}
-                className={tab === "refs" ? "active" : ""}
-                onClick={() => setTab("refs")}
-              >引用 ({referenceCount})</button>
-            </div>
-          )}
-          {selectedNode && canContext && tab === "refs" && (
-            <div className="reference-list">
-              {showDegrees && (
-                <div className="context-filter-hint">
-                  此处展示完整 1 跳上下游引用（不受当前视图过滤或 Top N 折叠影响）。
-                </div>
-              )}
-              {contextLoading && <div className="source-loading"><span className="spinner" />读取 1 跳上下游引用…</div>}
-              {contextError && <div className="source-error">1 跳引用加载失败：{contextError}</div>}
-              <div className="section-title tabular">上游被引用 / 调用方（{references.inbound.length}）</div>
-              {references.inbound.length === 0 && !contextLoading && <div className="empty-state">没有上游引用。</div>}
-              {references.inbound.map((link, index) => (
-                <RelationCard
-                  key={`in-${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
-                  link={link}
-                  active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
-                  onSource={(file, line) => {
-                    onSource(file, line);
-                    setTab("source");
-                  }}
-                />
-              ))}
-              <div className="section-title tabular">下游依赖目标（{references.outbound.length}）</div>
-              {references.outbound.length === 0 && !contextLoading && <div className="empty-state">没有下游依赖。</div>}
-              {references.outbound.map((link, index) => (
-                <RelationCard
-                  key={`out-${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
-                  link={link}
-                  active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
-                  onSource={(file, line) => {
-                    onSource(file, line);
-                    setTab("source");
-                  }}
-                />
-              ))}
-            </div>
-          )}
+          {editorLink && <a className="editor-link" href={editorLink}>在 VS Code 中打开 ↗</a>}
         </section>
-
-        {showSource && (
-          <section className="inspector-section inspector-source" aria-label="源码预览">
-            {sourcePreview}
-          </section>
-        )}
-      </div>
       )}
-    </aside>
+
+      <section className="inspector-section inspector-evidence" aria-label="证据与关系">
+        {!value && <div className="empty-state inspector-empty">点击节点查看定义，点击边查看精确引用行。</div>}
+        {selectedNode?.details?.map((section) => (
+          <div className="inspector-details" key={section.title}>
+            <div className="section-title tabular">{section.title}</div>
+            {section.hint && <div className="context-filter-hint">{section.hint}</div>}
+            {section.items.length === 0 && <div className="empty-state">没有可列出的明细。</div>}
+            {section.items.map((item) => (
+              <button
+                key={`${item.file ?? ""}:${item.line ?? 0}:${item.label}`}
+                type="button"
+                className="detail-row"
+                disabled={!item.file}
+                title={item.file ? `跳到 ${item.file}:${item.line ?? 1}` : item.label}
+                onClick={() => {
+                  if (!item.file) return;
+                  onSource(item.file, item.line ?? 1);
+                }}
+              >
+                <span className="detail-label">{shortPath(item.label, 42)}</span>
+                {item.note && <span className="detail-note tabular">{item.note}</span>}
+              </button>
+            ))}
+          </div>
+        ))}
+        {value?.type === "evidence" && (
+          <EvidenceTree
+            view={value.view}
+            activeEdgeId={activeEvidenceEdgeId}
+            relationFilter={relationFilter}
+            onSource={(file, line, edgeId) => {
+              if (evidenceView) setSelectedEvidence({ view: evidenceView, edgeId });
+              onSource(file, line, edgeId);
+              setTab("source");
+            }}
+          />
+        )}
+        {value?.type === "edge" && (
+          <div className="reference-list">
+            <div className="section-title tabular">全部关系 · {value.links.length}</div>
+            <div className="reference-context" title={value.title}>{value.title}</div>
+            {value.links.map((link, index) => (
+              <RelationCard
+                key={`${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
+                link={link}
+                active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
+                onSource={onSource}
+              />
+            ))}
+            {value.links.length === 0 && <div className="empty-state">此聚合边没有位置证据。</div>}
+          </div>
+        )}
+        {value?.type === "rule" && (
+          <div className="reference-list rule-inspector">
+            <div className="section-title tabular">规则原文</div>
+            <div className="reference-context" title={`${value.title} · 规则允许但代码里没有这条依赖`}>
+              {absentRuleLine(value.rule)}
+            </div>
+            <div className="definition-card inspector-object-card">
+              <div className="dependency-summary tabular">
+                <span>from <code>{value.rule.from}</code></span>
+                <span>to <code>{value.rule.to}</code></span>
+              </div>
+              <div className="dependency-summary tabular">
+                <span title="规则允许的依赖关系类型">relations <code>{absentRuleRelations(value.rule)}</code></span>
+              </div>
+              {value.rule.reason && (
+                <div className="scope-card">reason <code>{value.rule.reason}</code></div>
+              )}
+              <div className="dependency-hint tone-neutral">
+                <span aria-hidden="true">ⓘ</span>
+                <span>{ABSENT_RULE_HINT}</span>
+              </div>
+            </div>
+          </div>
+        )}
+        {showTabs && (
+          <div className="inspector-tabs" role="tablist" aria-label="源码与引用">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "source"}
+              className={tab === "source" ? "active" : ""}
+              onClick={() => setTab("source")}
+            >源码</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "refs"}
+              className={tab === "refs" ? "active" : ""}
+              onClick={() => setTab("refs")}
+            >引用 ({referenceCount})</button>
+          </div>
+        )}
+        {selectedNode && canContext && tab === "refs" && (
+          <div className="reference-list">
+            {showDegrees && (
+              <div className="context-filter-hint">
+                此处展示完整 1 跳上下游引用（不受当前视图过滤或 Top N 折叠影响）。
+              </div>
+            )}
+            {contextLoading && <div className="source-loading"><span className="spinner" />读取 1 跳上下游引用…</div>}
+            {contextError && <div className="source-error">1 跳引用加载失败：{contextError}</div>}
+            <div className="section-title tabular">上游被引用 / 调用方（{references.inbound.length}）</div>
+            {references.inbound.length === 0 && !contextLoading && <div className="empty-state">没有上游引用。</div>}
+            {references.inbound.map((link, index) => (
+              <RelationCard
+                key={`in-${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
+                link={link}
+                active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
+                onSource={(file, line) => {
+                  onSource(file, line);
+                  setTab("source");
+                }}
+              />
+            ))}
+            <div className="section-title tabular">下游依赖目标（{references.outbound.length}）</div>
+            {references.outbound.length === 0 && !contextLoading && <div className="empty-state">没有下游依赖。</div>}
+            {references.outbound.map((link, index) => (
+              <RelationCard
+                key={`out-${link.src}-${link.dst}-${link.file}-${link.line}-${index}`}
+                link={link}
+                active={sourceRequest !== null && sourceRequest.file === link.file && sourceRequest.line === link.line}
+                onSource={(file, line) => {
+                  onSource(file, line);
+                  setTab("source");
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {showSource && (
+        <section className="inspector-section inspector-source" aria-label="源码预览">
+          {sourcePreview}
+        </section>
+      )}
+    </div>
   );
 }

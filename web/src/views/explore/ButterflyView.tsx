@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Handle,
-  Position,
   type Edge,
   type Node,
   type NodeProps,
@@ -18,9 +16,10 @@ import { kindIcon, semanticCategory, shortPath, visibilityOf, type InspectorNode
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { ORTHOGONAL_ROUTING_OPTIONS } from "../../layout/routes";
 import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
+import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { butterflyLegendItems } from "../../components/base/legendItems";
 import { MetricsPopover, ViewContextPath, ViewShell } from "../../components/shell/ViewShell";
-import { GraphStage } from "../../components/shell/GraphStage";
+import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 import { PathQueryPane } from "./PathQueryPane";
 import { butterflyEdgeEndpoints, butterflyEdgeVisual, butterflyNodeKey } from "./butterflyShared";
 
@@ -36,7 +35,6 @@ interface Props {
 
 type CardNode = Node<{
   context: import("../../api/types").ContextNode;
-  direction: "DOWN" | "RIGHT";
   pinned: boolean;
   impactDepth: number | null;
   auditFlag: boolean;
@@ -49,11 +47,9 @@ function ButterflyCard({ data, selected }: NodeProps<CardNode>) {
   const category = semanticCategory(node.kind);
   const visibility = visibilityOf(node.signature);
   const impactTag = impactLabel(data.impactDepth);
-  const targetPos = data.direction === "DOWN" ? Position.Top : Position.Left;
-  const sourcePos = data.direction === "DOWN" ? Position.Bottom : Position.Right;
   return (
     <div className={`symbol-card sem-${category} side-${node.side} ${selected ? "selected" : ""} ${impactClass(data.impactDepth)} ${data.auditFlag ? "audit-flag" : ""}`}>
-      <Handle type="target" position={targetPos} />
+      <DirectedHandles />
       <div className="card-kicker">
         <span>{node.side === "focus" ? "当前焦点" : node.side === "inbound" ? "调用方" : "被调方"} · d{node.depth}</span>
         <span>{node.kind}</span>
@@ -78,7 +74,6 @@ function ButterflyCard({ data, selected }: NodeProps<CardNode>) {
           >展开</button>
         )}
       </div>
-      <Handle type="source" position={sourcePos} />
     </div>
   );
 }
@@ -126,7 +121,7 @@ export function ButterflyView(props: Props) {
 
 function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onEdge }: Props) {
   const [pinned, setPinned] = useState(false);
-  const [direction, setDirection] = useState<"DOWN" | "RIGHT">("RIGHT");
+  const { direction, toggleDirection } = useGraphDirection("RIGHT");
   const [lod, setLod] = useState<"macro" | "mid" | "micro">("mid");
   const params = useMemo(() => butterflyParams(recipe), [recipe]);
   const query = useData(() => client.butterfly(params), [client, params]);
@@ -172,7 +167,6 @@ function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onE
         height: position.height,
         data: {
           context,
-          direction,
           pinned,
           impactDepth: impactDepth(impact, context.id, context.file, context.file),
           auditFlag: auditFlag(audit, context.id, context.file, context.file),
@@ -183,7 +177,7 @@ function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onE
         },
       }];
     });
-  }, [data, layout.positions, direction, pinned, onRecipe, recipe, audit, impact]);
+  }, [data, layout.positions, pinned, onRecipe, recipe, audit, impact]);
 
   // 推荐与焦点投影共用后端类型集合；前端不再维护第二套 kind 白名单。
   const recommendations = data?.recommendations ?? [];
@@ -372,8 +366,7 @@ function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onE
           legendTitle="蝴蝶流图例"
           legendItems={butterflyLegendItems(direction)}
           fitIdentity={fitIdentity}
-          direction={direction}
-          onToggleDirection={() => setDirection((previous) => previous === "DOWN" ? "RIGHT" : "DOWN")}
+          layoutDirection={{ direction, onToggle: toggleDirection }}
           miniMap={baseNodes.length > 6}
           miniMapLabel="符号关系邻域缩略图"
           minZoom={0.15}

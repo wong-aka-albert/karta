@@ -92,6 +92,15 @@ describe("数据模型视口适配（测量感知）", () => {
       hops: 1,
       nodes: [node("container:orders", 0, 0, 300, 420), node("table:users", 500, 58), node("table:orders", 412, 242)],
     })).not.toBe(ownershipIdentity);
+    // 方向身份独立参与签名：即便某次桩布局坐标恰好相同，方向切换也必定触发重新适配。
+    const rightDirection = dataModelFitIdentity({
+      mode: "ownership", focusTable: null, hops: 1, nodes: ownershipNodes, direction: "RIGHT",
+    });
+    const downDirection = dataModelFitIdentity({
+      mode: "ownership", focusTable: null, hops: 1, nodes: ownershipNodes, direction: "DOWN",
+    });
+    expect(rightDirection).toBe(ownershipIdentity);
+    expect(downDirection).not.toBe(rightDirection);
   });
 
   it("hover/选中/overlay 高亮/拖拽样式都不改身份（ReactFlow 的装饰字段不进签名）", () => {

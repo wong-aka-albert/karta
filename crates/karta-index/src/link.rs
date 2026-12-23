@@ -1127,6 +1127,8 @@ mod dropped_tests {
             end_line: 3,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
         graph.add_node(Node {
             id: "src/lib.rs::target".into(),
@@ -1137,6 +1139,8 @@ mod dropped_tests {
             end_line: 7,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
         graph
     }
@@ -1190,6 +1194,8 @@ mod dropped_tests {
             end_line: 1,
             signature: None,
             language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
         });
         let mut other = reference("target", 4);
         other.src = "src/app.rs::boot".into();
@@ -1243,6 +1249,8 @@ mod tests {
             end_line: line,
             signature: None,
             language: Some(language.to_string()),
+            doc: None,
+            deprecated: false,
         }
     }
 
@@ -1737,6 +1745,8 @@ mod tests {
             end_line: 0,
             signature: None,
             language: None,
+            doc: None,
+            deprecated: false,
         });
         graph.add_edge(Edge {
             scope: Default::default(),
@@ -1978,6 +1988,8 @@ mod tests {
             end_line: line,
             signature: Some("GET handler".into()),
             language: Some(language.to_string()),
+            doc: None,
+            deprecated: false,
         }
     }
 
@@ -2632,6 +2644,8 @@ mod tests {
             end_line: 3,
             signature: Some("id: bigint PK".into()),
             language: None,
+            doc: None,
+            deprecated: false,
         });
         let reference = canonical_ref(
             "table:orders",

@@ -23,6 +23,8 @@ fn function(id: &str, label: &str, file: &str, line: u32, end_line: u32) -> Node
         end_line,
         signature: None,
         language: None,
+        doc: None,
+        deprecated: false,
     }
 }
 

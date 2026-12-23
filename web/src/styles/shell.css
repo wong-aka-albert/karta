@@ -45,7 +45,7 @@
 .nav-main:hover, .nav-main:focus-visible { color: var(--text-primary); }
 .nav-split.active .nav-main { color: var(--text-primary); font-weight: 600; }
 .nav-main-label { overflow: hidden; text-overflow: ellipsis; }
-.nav-main-view { max-width: 112px; overflow: hidden; text-overflow: ellipsis; color: var(--accent); font-size: 11.5px; font-weight: 600; }
+.nav-main-view { max-width: 112px; overflow: hidden; text-overflow: ellipsis; color: var(--accent); font-size: 12px; font-weight: 600; }
 .nav-chevron {
   width: 18px; flex: none; display: grid; place-items: center;
   border: 0; border-left: 1px solid transparent; border-radius: 0 4px 4px 0;
@@ -73,31 +73,33 @@
 .nav-menu-item.active { background: var(--accent-bg); }
 .nav-menu-label { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 .nav-menu-item.active .nav-menu-label { color: var(--accent); }
-.nav-menu-desc { color: var(--text-muted); font-size: 11px; line-height: 1.35; }
-.nav-menu-check { position: absolute; top: 6px; right: 8px; color: var(--accent); font-size: 11px; }
+.nav-menu-item.is-empty { opacity: 0.58; }
+.nav-menu-item.is-empty:hover, .nav-menu-item.is-empty:focus-visible { opacity: 1; }
+.nav-menu-desc { color: var(--text-muted); font-size: 12px; line-height: 1.35; }
+.nav-menu-check { position: absolute; top: 6px; right: 8px; color: var(--accent); font-size: 12px; }
 /* 视图工具栏内的跨视图上下文动作（Flow → Path、Contract Handler → Flow） */
 .view-action {
   flex: none; border: 1px solid var(--accent); border-radius: 5px; background: var(--accent-bg);
-  color: var(--accent); padding: 3px 9px; font-size: 11.5px; font-weight: 600;
+  color: var(--accent); padding: 3px 9px; font-size: 12px; font-weight: 600;
   cursor: pointer; white-space: nowrap;
 }
 .view-action:hover { background: var(--bg-hover); }
 
 .breadcrumbs { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .breadcrumbs strong { color: var(--text-primary); font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-.stale-status { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--sem-fn); border-radius: 5px; background: var(--bg-card); color: var(--sem-fn); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.stale-status { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--sem-fn); border-radius: 5px; background: var(--bg-card); color: var(--sem-fn); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
 .stale-status:hover, .stale-status.open { background: var(--bg-hover); }
 /* 只读修复指引：定宽浮层锚在 44px 顶栏下方，绝不在 overflow 的顶栏内部定位 */
 .stale-popover { position: fixed; z-index: 46; width: 320px; max-width: calc(100vw - 24px); padding: 12px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg-card); color: var(--text-secondary); box-shadow: var(--card-shadow); display: flex; flex-direction: column; gap: 8px; }
 .stale-popover .stale-title { color: var(--text-primary); font-size: 12.5px; font-weight: 600; }
-.stale-popover .stale-stats { font-size: 11.5px; }
-.stale-popover .stale-sample { list-style: none; margin: 0; padding: 0; max-height: 132px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-shell); font-family: var(--mono); font-size: 11px; }
+.stale-popover .stale-stats { font-size: 12px; }
+.stale-popover .stale-sample { list-style: none; margin: 0; padding: 0; max-height: 132px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-shell); font-family: var(--mono); font-size: 12px; }
 .stale-popover .stale-sample li { padding: 3px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stale-popover .stale-hint { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.stale-popover .stale-hint { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .stale-popover .stale-hint.error { color: var(--sem-risk); }
 .stale-popover .stale-command { display: flex; align-items: center; gap: 8px; }
-.stale-popover .stale-command code { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-shell); color: var(--text-primary); font-family: var(--mono); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stale-popover button { border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-card); color: var(--text-secondary); font: inherit; font-size: 11.5px; padding: 3px 8px; cursor: pointer; }
+.stale-popover .stale-command code { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-shell); color: var(--text-primary); font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stale-popover button { border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-card); color: var(--text-secondary); font: inherit; font-size: 12px; padding: 3px 8px; cursor: pointer; }
 .stale-popover button:hover { border-color: var(--accent); color: var(--accent); }
 .stale-popover .stale-actions { display: flex; justify-content: flex-end; }
 .overlay-toggles, .recipe-actions { display: flex; gap: 4px; }
@@ -111,7 +113,7 @@
 .overlay-toggles button.active.impact { border-color: var(--sem-risk); color: var(--sem-risk); background: var(--bg-hover); }
 .command-button { display: flex; align-items: center; gap: 14px; }
 
-.workbench-grid { min-height: 0; flex: 1; display: grid; position: relative; }
+.workbench-grid { min-height: 0; flex: 1; width: 100%; display: grid; position: relative; overflow: hidden; }
 .panel { min-height: 0; min-width: 0; background: var(--bg-shell); }
 .pane-resizer {
   position: absolute; top: 0; bottom: 0; width: 6px; z-index: 30;
@@ -146,8 +148,8 @@
 @media (max-width: 980px) {
   .topbar { gap: 6px; padding: 0 8px; }
   .recipe-actions { display: none; }
-  .nav-main { padding: 0 4px 0 6px; font-size: 11.5px; }
-  .nav-main-view { max-width: 72px; font-size: 11px; }
+  .nav-main { padding: 0 4px 0 6px; font-size: 12px; }
+  .nav-main-view { max-width: 72px; font-size: 12px; }
   .nav-chevron { width: 16px; }
   .category-tabs { gap: 1px; }
 }
