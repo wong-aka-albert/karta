@@ -505,39 +505,65 @@ fn actix_attribute(trimmed: &str) -> Option<(String, Vec<String>)> {
 
 /// Rust 显式 `("GET", "/api/x") => …` 分发分支。
 ///
-/// handler 就是分支所在函数(本仓是 `Bridge::api`):内联分发没有独立处理函数名,
-/// 落到分发方法上是可核实的最精确事实。
+/// `=>` 右侧是单次直接转发调用时(如 `self.source(...)`、`handle(...)`、
+/// `handlers::bar(...)`)绑定到该具名处理方;大括号内联块或复杂表达式没有唯一可核实
+/// 的转发目标,保守落到分支所在函数(本仓是 `Bridge::api`)。
 fn scan_match_arms(file: &SourceFile<'_>, builder: &mut Builder<'_>) {
-    for (line, text_line) in text::lines(file.source) {
+    let mut line_offset = 0usize;
+    for (index, raw_line) in file.source.split('\n').enumerate() {
+        let text_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let line = u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX);
         let trimmed = text_line.trim_start();
-        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-            continue;
-        }
-        let mut index = 0usize;
-        while let Some(offset) = text_line.get(index..).and_then(|rest| rest.find('(')) {
-            let open = index.saturating_add(offset);
-            if let Some((method, raw_path)) = match_arm(text_line, open) {
-                emit(builder, "", &raw_path, &method, line, Handler::Inline);
+        let skip =
+            trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
+        if !skip {
+            let mut cursor = 0usize;
+            while let Some(offset) = text_line.get(cursor..).and_then(|rest| rest.find('(')) {
+                let open = cursor.saturating_add(offset);
+                if let Some((method, raw_path, rhs_start)) = match_arm(text_line, open) {
+                    match direct_forward_handler(file.source, line_offset.saturating_add(rhs_start))
+                    {
+                        Some((qualifier, name)) => emit(
+                            builder,
+                            "",
+                            &raw_path,
+                            &method,
+                            line,
+                            Handler::Named {
+                                qualifier: &qualifier,
+                                name: &name,
+                            },
+                        ),
+                        None => emit(builder, "", &raw_path, &method, line, Handler::Inline),
+                    };
+                }
+                cursor = open.saturating_add(1);
             }
-            index = open.saturating_add(1);
         }
+        line_offset = line_offset.saturating_add(raw_line.len()).saturating_add(1);
     }
 }
 
 /// 识别 `("<METHOD>", "<path>") =>` / `(Method::GET, "<path>") =>`。
-fn match_arm(text_line: &str, open: usize) -> Option<(String, String)> {
+///
+/// 返回 `(method, raw_path, rhs_start)`,其中 `rhs_start` 是 `=>` 之后、分支体表达式
+/// 之前的行内字节偏移(允许分支体从下一物理行开始)。
+fn match_arm(text_line: &str, open: usize) -> Option<(String, String, usize)> {
     let close = text::close_paren(text_line, open)?;
     let rest = text_line.get(close + 1..)?;
     let after = text::skip_trivia(rest, 0);
     let rest = rest.get(after..)?;
-    if !rest.starts_with("=>") {
+    let arrow = if rest.starts_with("=>") {
+        0
+    } else {
         // 允许 `if <guard> =>`:守卫里出现 `;`/`,` 说明不是 match 分支。
         let arrow = rest.find("=>")?;
         let guard = rest.get(..arrow)?;
         if guard.contains(';') || guard.contains(',') {
             return None;
         }
-    }
+        arrow
+    };
     let args = text::split_args(text_line, open)?;
     if args.len() < 2 {
         return None;
@@ -553,7 +579,131 @@ fn match_arm(text_line: &str, open: usize) -> Option<(String, String)> {
         }
     };
     let raw_path = text::literal_arg(text_line, args[1])?;
-    Some((method, raw_path))
+    let rhs_start = close
+        .saturating_add(1)
+        .saturating_add(after)
+        .saturating_add(arrow)
+        .saturating_add(2);
+    Some((method, raw_path, rhs_start))
+}
+
+/// 识别匹配分支右侧的**单次直接转发调用**。
+///
+/// 只接受 `foo(...)`、`self.foo(...)`、`mod::foo(...)` 这类完整调用表达式:
+/// - 允许 `=>` 与调用之间换行/注释;
+/// - `self.foo(...)` 剥离字面量 `self`,避免把接收者当成跨文件模块限定符;
+/// - `=> { ... }` 内联块、带后缀的链式调用、包装构造函数或其它复杂表达式返回 `None`,
+///   由调用方保守回退 [`Handler::Inline`],不猜边。
+fn direct_forward_handler(source: &str, start: usize) -> Option<(String, String)> {
+    let bytes = source.as_bytes();
+    let mut cursor = text::skip_trivia(source, start);
+    let (first, end) = text::read_ident(source, cursor)?;
+    let mut segments = vec![first.to_string()];
+    let mut separators: Vec<u8> = Vec::new();
+    cursor = end;
+    loop {
+        let between = text::skip_trivia(source, cursor);
+        if source
+            .get(between..)
+            .is_some_and(|rest| rest.starts_with("::"))
+        {
+            let next = text::skip_trivia(source, between.saturating_add(2));
+            let (segment, end) = text::read_ident(source, next)?;
+            segments.push(segment.to_string());
+            separators.push(b':');
+            cursor = end;
+        } else if bytes.get(between) == Some(&b'.') {
+            let next = text::skip_trivia(source, between.saturating_add(1));
+            let (segment, end) = text::read_ident(source, next)?;
+            segments.push(segment.to_string());
+            separators.push(b'.');
+            cursor = end;
+        } else {
+            cursor = between;
+            break;
+        }
+    }
+    if bytes.get(cursor) != Some(&b'(') {
+        return None;
+    }
+    let name = segments.last()?.clone();
+    if name == "_" || name.starts_with(|ch: char| ch.is_uppercase()) {
+        return None;
+    }
+    if separators.len().saturating_add(1) != segments.len() {
+        return None;
+    }
+    let qualifier = if separators.first() == Some(&b'.') {
+        // 只认 `self.method(...)`;更深的字段/方法链或其它接收者无法唯一确认目标。
+        if segments.first().map(String::as_str) != Some("self") || segments.len() != 2 {
+            return None;
+        }
+        String::new()
+    } else if segments.len() == 1 {
+        if is_rust_expression_keyword(&name) {
+            return None;
+        }
+        String::new()
+    } else {
+        if segments[..segments.len() - 1]
+            .iter()
+            .any(|segment| segment.starts_with(|ch: char| ch.is_uppercase()))
+        {
+            return None;
+        }
+        segments[..segments.len() - 1].join("::")
+    };
+    let close = text::close_paren(source, cursor)?;
+    let after = text::skip_trivia(source, close.saturating_add(1));
+    // 转发调用必须是该分支的完整表达式;`?`/`.await`/运算符等后续一律视为复杂表达式。
+    if !matches!(bytes.get(after), Some(b',') | Some(b'}') | None) {
+        return None;
+    }
+    Some((qualifier, name))
+}
+
+fn is_rust_expression_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "try"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "yield"
+    )
 }
 
 // ---------------------------------------------------------------------------

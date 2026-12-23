@@ -416,7 +416,7 @@ async fn create_user() -> String { "ok".into() }
 }
 
 #[test]
-fn explicit_method_path_match_arms_point_to_the_dispatcher() {
+fn explicit_method_path_match_arms_bind_direct_forwards_and_keep_inline_fallback() {
     let source = r#"
 impl Bridge {
     fn api(&self, method: &str, path: &str) -> Response {
@@ -424,29 +424,137 @@ impl Bridge {
             ("GET", "/api/status") => self.status(),
             ("POST", "/api/overlay/impact") => self.impact(),
             ("GET", "/api/view/arch?x=1") if true => self.arch(),
+            ("GET", "/api/inline") => { self.status() },
+            ("GET", "/api/wrapped") => Ok(self.status()),
+            ("GET", "/api/chain") => self.status().await,
             _ => Response::not_found(),
         }
     }
 }
 "#;
     let nodes = vec![
-        function("f::Bridge::api", "api", "src/api.rs", 3, 10),
+        function("f::Bridge::api", "api", "src/api.rs", 3, 13),
         function("f::Bridge::status", "status", "src/api.rs", 20, 21),
+        function("f::Bridge::impact", "impact", "src/api.rs", 22, 23),
+        function("f::Bridge::arch", "arch", "src/api.rs", 24, 25),
     ];
     let fragment = enrich(Language::Rust, "src/api.rs", source, nodes);
     assert_eq!(
         endpoint_ids(&fragment),
         vec![
+            "endpoint:http:GET:/api/chain",
+            "endpoint:http:GET:/api/inline",
             "endpoint:http:GET:/api/status",
             "endpoint:http:GET:/api/view/arch",
+            "endpoint:http:GET:/api/wrapped",
             "endpoint:http:POST:/api/overlay/impact",
         ]
     );
     let edges = handled_edges(&fragment);
-    assert_eq!(edges.len(), 3);
+    let destinations: Vec<(&str, &str)> = edges
+        .iter()
+        .map(|(src, dst, _)| (src.as_str(), dst.as_str()))
+        .collect();
+    assert_eq!(
+        destinations,
+        vec![
+            ("endpoint:http:GET:/api/chain", "f::Bridge::api"),
+            ("endpoint:http:GET:/api/inline", "f::Bridge::api"),
+            ("endpoint:http:GET:/api/status", "f::Bridge::status"),
+            ("endpoint:http:GET:/api/view/arch", "f::Bridge::arch"),
+            ("endpoint:http:GET:/api/wrapped", "f::Bridge::api"),
+            (
+                "endpoint:http:POST:/api/overlay/impact",
+                "f::Bridge::impact"
+            ),
+        ],
+        "直接转发绑定具名方法,内联块/包装/链式表达式保守回退分发方法: {edges:?}"
+    );
+}
+
+#[test]
+fn explicit_method_path_match_arms_support_direct_forward_forms_and_multiline_calls() {
+    let source = r#"
+impl Bridge {
+    fn api(&self, method: &str, path: &str) -> Response {
+        match (method, path) {
+            ("GET", "/api/source") => self.source(snapshot, &query),
+            ("GET", "/api/plain") => handle_foo(),
+            ("GET", "/api/module") => handlers::bar(req),
+            ("POST", "/api/view/flow/batch-snapshots") => self.flow_batch_snapshots(snapshot, body),
+            ("GET", "/api/view/flow") =>
+                self.flow_view(snapshot, &query),
+            ("GET", "/api/inline-block") => { self.source(snapshot, &query) },
+            _ => Err(ApiError::new(404, "unknown")),
+        }
+    }
+}
+"#;
+    let nodes = vec![
+        function("f::Bridge::api", "api", "src/api.rs", 3, 13),
+        function("f::Bridge::source", "source", "src/api.rs", 20, 21),
+        function("f::handle_foo", "handle_foo", "src/api.rs", 22, 23),
+        function(
+            "f::Bridge::flow_batch_snapshots",
+            "flow_batch_snapshots",
+            "src/api.rs",
+            24,
+            25,
+        ),
+        function("f::Bridge::flow_view", "flow_view", "src/api.rs", 26, 27),
+    ];
+    let fragment = enrich(Language::Rust, "src/api.rs", source, nodes);
+    assert_eq!(
+        endpoint_ids(&fragment),
+        vec![
+            "endpoint:http:GET:/api/inline-block",
+            "endpoint:http:GET:/api/module",
+            "endpoint:http:GET:/api/plain",
+            "endpoint:http:GET:/api/source",
+            "endpoint:http:GET:/api/view/flow",
+            "endpoint:http:POST:/api/view/flow/batch-snapshots",
+        ]
+    );
+    let edges = handled_edges(&fragment);
+    let destinations: Vec<(&str, &str, u32)> = edges
+        .iter()
+        .map(|(src, dst, line)| (src.as_str(), dst.as_str(), *line))
+        .collect();
+    assert_eq!(
+        destinations,
+        vec![
+            ("endpoint:http:GET:/api/inline-block", "f::Bridge::api", 11),
+            ("endpoint:http:GET:/api/plain", "f::handle_foo", 6),
+            ("endpoint:http:GET:/api/source", "f::Bridge::source", 5),
+            (
+                "endpoint:http:GET:/api/view/flow",
+                "f::Bridge::flow_view",
+                9
+            ),
+            (
+                "endpoint:http:POST:/api/view/flow/batch-snapshots",
+                "f::Bridge::flow_batch_snapshots",
+                8
+            ),
+        ],
+        "self.method/foo()/跨行 self.method 绑定具名处理方,内联块回退: {edges:?}"
+    );
+    let cross_file: Vec<&karta_index::UnresolvedRef> = fragment
+        .unresolved
+        .iter()
+        .filter(|reference| reference.relation == Relation::HandledBy)
+        .collect();
+    assert_eq!(cross_file.len(), 1);
+    assert_eq!(cross_file[0].src, "endpoint:http:GET:/api/module");
+    assert_eq!(cross_file[0].name, "bar");
+    assert_eq!(cross_file[0].qualifier, "handlers");
+    assert_eq!(cross_file[0].line, 7);
     assert!(
-        edges.iter().all(|(_, dst, _)| dst == "f::Bridge::api"),
-        "内联分发应指向所在分发方法: {edges:?}"
+        fragment
+            .edges
+            .iter()
+            .all(|edge| !edge.src.ends_with("/api/module")),
+        "跨模块限定转发不能落回外层分发方法"
     );
 }
 

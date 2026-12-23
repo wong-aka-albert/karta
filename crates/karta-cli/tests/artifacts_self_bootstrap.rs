@@ -127,7 +127,8 @@ fn self_bootstrap_http_contract_links_client_and_server() {
     ]);
     assert_eq!(actual, expected, "服务端 /api 路由集合: {http:#?}");
 
-    // 每个端点都必须由真实 handler 处理,且没有"契约漂移"占位节点。
+    // 每个端点都必须由真实 handler 处理,且没有"契约漂移"占位节点:
+    // `=> self.method(...)` 直接转发指向具名方法,内联分支保守落到分发方法。
     let dispatcher = graph
         .nodes()
         .find(|node| node.kind == NodeKind::Method && node.id.ends_with("::Bridge::api"))
@@ -140,7 +141,17 @@ fn self_bootstrap_http_contract_links_client_and_server() {
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)
             .collect();
         assert_eq!(handled.len(), 1, "{} 应恰好一条 handled_by", node.id);
-        assert_eq!(handled[0].dst, dispatcher.id);
+        let expected = match node.id.as_str() {
+            "endpoint:http:GET:/api/source" => "crates/karta-viz-server/src/api.rs::Bridge::source",
+            "endpoint:http:GET:/api/view/flow" => {
+                "crates/karta-viz-server/src/api.rs::Bridge::flow_view"
+            }
+            "endpoint:http:POST:/api/view/flow/batch-snapshots" => {
+                "crates/karta-viz-server/src/api.rs::Bridge::flow_batch_snapshots"
+            }
+            _ => dispatcher.id.as_str(),
+        };
+        assert_eq!(handled[0].dst, expected, "{} 的处理方", node.id);
         let line = source_line(VIZ_API_RS, handled[0].line);
         let path = node.id.rsplit(':').next().unwrap_or("");
         assert!(
