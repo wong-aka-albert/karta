@@ -30,7 +30,10 @@ use karta_index::{
     FileFragment, Mount, UnresolvedRef, canonical_node, canonical_node_with_meta, http_endpoint_id,
     normalize_http_method,
 };
-use karta_model::{Confidence, Edge, Node, NodeKind, Provenance, Relation};
+use karta_model::{
+    Confidence, DataColumnFact, DataRelationFact, DataRelationKind, Edge, FlowFileFacts, Node,
+    NodeKind, Provenance, Relation,
+};
 
 /// 源码静态事实的精度档位:路由注册表、字面量路径/主题、嵌入式 SQL 用法。
 ///
@@ -77,6 +80,8 @@ pub(crate) struct Builder<'a> {
     events: BTreeSet<String>,
     event_uses: BTreeSet<(String, &'static str, String, u32)>,
     mounts: Vec<Mount>,
+    data_columns: Vec<DataColumnFact>,
+    data_relations: Vec<DataRelationFact>,
     /// 本文件已登记的 HTTP 路由(按 method 分桶的段前缀 Trie)。
     ///
     /// 注册与调用在同一个文件里时才有用:客户端拿字面量路径来查这张表,逐段命中
@@ -108,6 +113,8 @@ impl<'a> Builder<'a> {
             events: BTreeSet::new(),
             event_uses: BTreeSet::new(),
             mounts: Vec::new(),
+            data_columns: Vec::new(),
+            data_relations: Vec::new(),
             routes: RouteTrie::default(),
         }
     }
@@ -356,6 +363,57 @@ impl<'a> Builder<'a> {
         });
     }
 
+    /// 登记一条结构化列事实；`table` 为规范 `table:` ID。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn data_column(
+        &mut self,
+        table: &str,
+        name: &str,
+        ty: &str,
+        primary_key: bool,
+        foreign_key: bool,
+        ordinal: u32,
+        total_columns: u32,
+        line: u32,
+    ) {
+        self.data_columns.push(DataColumnFact {
+            table: table.to_string(),
+            name: name.to_string(),
+            ty: ty.to_string(),
+            primary_key,
+            foreign_key,
+            ordinal,
+            total_columns,
+            file: self.file.to_string(),
+            line,
+        });
+    }
+
+    /// 登记一条带列级绑定的外键 / SQL JOIN 事实。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn data_relation(
+        &mut self,
+        kind: DataRelationKind,
+        src_table: &str,
+        dst_table: &str,
+        source_column: Option<&str>,
+        target_column: Option<&str>,
+        line: u32,
+    ) {
+        if src_table == dst_table {
+            return;
+        }
+        self.data_relations.push(DataRelationFact {
+            kind,
+            src_table: src_table.to_string(),
+            dst_table: dst_table.to_string(),
+            source_column: source_column.map(str::to_string),
+            target_column: target_column.map(str::to_string),
+            file: self.file.to_string(),
+            line,
+        });
+    }
+
     /// 产出权威事件通道节点;同一 ID 只留第一次(AsyncAPI 定义方专用)。
     ///
     /// 与 [`Self::table_node`] 同口径:源码里的发布方/消费方只发引用,缺定义由链接阶段
@@ -524,7 +582,11 @@ impl<'a> Builder<'a> {
             nodes: self.nodes,
             edges: self.edges,
             unresolved: self.unresolved,
-            flow_facts: karta_model::FlowFileFacts::default(),
+            flow_facts: FlowFileFacts {
+                data_columns: self.data_columns,
+                data_relations: self.data_relations,
+                ..FlowFileFacts::default()
+            },
             mounts: self.mounts,
         }
     }

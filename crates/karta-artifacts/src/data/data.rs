@@ -16,7 +16,7 @@
 //! 定义,`enrich_source` 的读写/外键全部是未解析引用,由链接阶段汇合或物化。
 
 use karta_index::{ArtifactExtractor, ArtifactFileKind, FileFragment, SourceFile};
-use karta_model::{KartaError, Language, Relation, Result};
+use karta_model::{DataRelationKind, KartaError, Language, Relation, Result};
 
 use super::embedded::{self, LiteralSpan};
 use super::orm::{self};
@@ -100,9 +100,39 @@ fn extract_sql(path: &str, source: &str) -> Result<FileFragment> {
     let mut builder = Builder::new(path, &[]);
     for table in facts.tables {
         builder.table_node(&table.id, table.line, table.signature.as_deref());
+        for column in &table.columns {
+            builder.data_column(
+                &table.id,
+                &column.name,
+                &column.ty,
+                column.primary_key,
+                column.foreign_key,
+                column.ordinal,
+                column.total_columns,
+                column.line,
+            );
+        }
     }
     for foreign in facts.foreign_keys {
         builder.foreign_key(&foreign.child, &foreign.parent, foreign.line);
+        builder.data_relation(
+            DataRelationKind::ForeignKey,
+            &foreign.child,
+            &foreign.parent,
+            foreign.source_column.as_deref(),
+            foreign.target_column.as_deref(),
+            foreign.line,
+        );
+    }
+    for join in facts.joins {
+        builder.data_relation(
+            DataRelationKind::SqlJoin,
+            &join.src_table,
+            &join.dst_table,
+            Some(&join.source_column),
+            Some(&join.target_column),
+            join.line,
+        );
     }
     let file_node = format!("file:{path}");
     for read in facts.reads {

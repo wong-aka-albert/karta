@@ -37,8 +37,9 @@ use karta_view::{
     EventChannelHealth, EventSide, EventsOptions, HierarchyTreeMode, ProposedCheckRequest,
     ProposedVerdict, ReflexionOptions, ReflexionState, architecture_view_with_spec,
     business_flow_view, check_proposed_dependency, compute_domains_with_spec,
-    contracts_view_with_context, contributing_view_with_spec, data_model_view, decision_tree_text,
-    events_view, find_arch_spec, is_business_entry_kind, load_arch_spec, reflexion_view,
+    contracts_view_with_context, contributing_view_with_spec, data_model_view_with_context,
+    decision_tree_text, events_view, find_arch_spec, is_business_entry_kind, load_arch_spec,
+    reflexion_view,
 };
 use serde_json::{Value, json};
 
@@ -711,11 +712,15 @@ pub(super) fn query_tables(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
         erd_hops: 1,
         limit,
     };
-    let ownership = data_model_view(&graph, &options);
+    let spec = current_spec(qctx)?;
+    let effects = graph.flow_index.as_ref().map(|flow| &flow.effect_summary);
+    let ownership = data_model_view_with_context(&graph, effects, spec.as_ref(), &options);
     // 单表查询额外取 1 跳外键邻域:邻表只用来给外键入口定位,不塞进 tables。
     let neighborhood = table.as_ref().map(|_| {
-        data_model_view(
+        data_model_view_with_context(
             &graph,
+            effects,
+            spec.as_ref(),
             &DataModelOptions {
                 mode: DataViewMode::Erd,
                 ..options.clone()
@@ -753,6 +758,8 @@ pub(super) fn query_tables(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
             "readers": readers,
             "writers": writers,
             "foreign_keys": foreign_keys,
+            "columns": node.columns,
+            "column_count": node.column_count,
             "file": node.file,
             "line": node.line,
         }));

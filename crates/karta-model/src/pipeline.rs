@@ -324,6 +324,53 @@ pub struct CallModalityFact {
     pub dynamic: bool,
 }
 
+/// 数据表列的结构化元数据（schema 定义方产出）。
+///
+/// 与节点 `signature` 的文本摘要并行保存：摘要给人读，结构化列给数据模型 L3
+/// 逐行渲染、行级连线端口和后续查询使用。旧图没有这里的字段时按空数组降级。
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DataColumnFact {
+    pub table: String,
+    pub name: String,
+    pub ty: String,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub foreign_key: bool,
+    pub ordinal: u32,
+    /// 该表真实列总数（即使只保留了有上限的前若干列结构化事实）。
+    pub total_columns: u32,
+    pub file: String,
+    pub line: u32,
+}
+
+/// 数据表之间的显式关系种类（独立于图边，由数据提取器随文件事实保存）。
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DataRelationKind {
+    /// Schema 声明外键：`src` 子表 → `dst` 父表。
+    #[default]
+    ForeignKey,
+    /// 源码 SQL `JOIN … ON a.x = b.y`：按查询中左表 → 右表保存。
+    SqlJoin,
+}
+
+/// 一条带列级绑定与精确源码位置的表间关系事实。
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DataRelationFact {
+    pub kind: DataRelationKind,
+    pub src_table: String,
+    pub dst_table: String,
+    pub source_column: Option<String>,
+    pub target_column: Option<String>,
+    pub file: String,
+    pub line: u32,
+}
+
 /// 单文件流程事实；可直接随索引清单增量复用。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -335,6 +382,10 @@ pub struct FlowFileFacts {
     pub exception_mappings: Vec<ExceptionMapping>,
     pub frontend_clients: Vec<ClientInterceptorFact>,
     pub call_modalities: Vec<CallModalityFact>,
+    /// 本文件定义（或嵌入 SQL 用到）的表结构列事实。
+    pub data_columns: Vec<DataColumnFact>,
+    /// 本文件声明/使用的外键与 SQL JOIN 列级事实。
+    pub data_relations: Vec<DataRelationFact>,
 }
 
 impl FlowFileFacts {
@@ -347,6 +398,8 @@ impl FlowFileFacts {
         self.exception_mappings.extend(other.exception_mappings);
         self.frontend_clients.extend(other.frontend_clients);
         self.call_modalities.extend(other.call_modalities);
+        self.data_columns.extend(other.data_columns);
+        self.data_relations.extend(other.data_relations);
         self.normalize();
     }
 
@@ -365,6 +418,10 @@ impl FlowFileFacts {
         normalize!(exception_mappings);
         normalize!(frontend_clients);
         normalize!(call_modalities);
+        self.data_columns.sort();
+        self.data_columns.dedup();
+        self.data_relations.sort();
+        self.data_relations.dedup();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -375,6 +432,8 @@ impl FlowFileFacts {
             && self.exception_mappings.is_empty()
             && self.frontend_clients.is_empty()
             && self.call_modalities.is_empty()
+            && self.data_columns.is_empty()
+            && self.data_relations.is_empty()
     }
 }
 

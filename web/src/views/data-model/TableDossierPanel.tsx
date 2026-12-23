@@ -1,39 +1,45 @@
 /**
- * 数据模型一等视图的右栏「表档案」（通过 RightShell 的专有档案槽位组合）。
+ * 数据模型右栏：L1「全景摘要」/ L3「表档案」随 dataDisplay 切换。
  *
- * 本文件包含:
- * - [`TableDossierPanel`] —当前表的列摘要、DDL/ORM `file:line` 位置、写方/读方清单（含各自
- *   在该表上的真实读写发生行）、多域共写与隐式事实、外键邻接；
- * - 所有点击都落到 `onNode`（对象证据 + 源码）或 `onSource`（精确 `file:line` 源码），
- *   邻表点击同时可写 `dataFocusTable` 让画布与档案保持同一焦点。
- *
- * 硬约束:
- * - 扁平文档流 + 1px 分割线，不套圆角阴影卡片盒，不出现原始字段名/枚举值；
- * - 空节整节不占位（无列摘要不渲染「列定义」、无写方不渲染「写方」、非风险表不渲染风险节、无外键不渲染外键节）；
- * - 隐式表绝不把物化位置伪装成 DDL 定义；焦点表被切片排除时不擅自换成别的表。
+ * 硬约束：
+ * - L1 只留 2×2 健康摘要 + 风险与待核查清单（点击直达 L3），严禁复读全仓表清单；
+ * - L3 不复读列定义：表头 + DDL/ORM 源码直达 + 多域共写冲突拆解置顶 + 关联表摘要按
+ *   FK / JOIN / 同事务 / 协同 分组 + 跳接口契约 + 返回数据全景；空维度整节隐藏。
  */
 
-import type { DataModelView as DataModelProjection } from "../../api/types";
+import type { DataModelView as DataModelProjection, DataModelEdge } from "../../api/types";
 import type { ViewRecipe } from "../../state/recipe";
-import { dataTableRisks, inspectorFromTable, ownershipStatusLabel } from "../../shared/dataModelShared";
-import { shortPath, type InspectorNode } from "../../shared/ui";
 import {
-  dataSliceFilters,
-  parseTableColumns,
-  resolveFocusTable,
+  dataTableSecondaryRisks,
+  inspectorFromTable,
+  isCoopRelation,
+  mergedTableParties,
+  ownershipStatusLabel,
   sliceDataModelView,
-  tableForeignKeys,
-  tableWritersAndReaders,
+  tableRelationEdges,
+  type TableRelationEdge,
+} from "../../shared/dataModelShared";
+import { fileName, shortPath, type InspectorNode } from "../../shared/ui";
+import {
+  backToDataOverview,
+  dataSliceFilters,
+  recipeWithDataFocusTable,
 } from "./dataModelSlice";
 
 export interface TableDossierPanelProps {
-  /** 与主画布同代共享的切片投影（来自 `DataModelView` 的 `onDataData`）。 */
   view: DataModelProjection | null;
   recipe: ViewRecipe;
   onRecipe?(recipe: ViewRecipe): void;
   onNode(node: InspectorNode): void;
   onSource?(file: string, line: number): void;
 }
+
+const RELATION_GROUPS: Array<{ relation: DataModelEdge["relation"]; title: string }> = [
+  { relation: "foreign_key", title: "FK 外键" },
+  { relation: "sql_join", title: "JOIN 列级关联" },
+  { relation: "co_transaction", title: "同事务共写" },
+  { relation: "co_access", title: "同函数协同" },
+];
 
 export function TableDossierPanel({
   view,
@@ -43,96 +49,124 @@ export function TableDossierPanel({
   onSource,
 }: TableDossierPanelProps) {
   if (!view) {
-    return <div className="contract-dossier-empty">正在加载表档案…</div>;
+    return <div className="contract-dossier-empty">正在加载数据…</div>;
+  }
+  const openSite = (file: string, line: number, fallback: InspectorNode): void => {
+    if (onSource) onSource(file, line);
+    else onNode(fallback);
+  };
+
+  if (recipe.dataDisplay === "overview") {
+    const sliced = sliceDataModelView(view, dataSliceFilters(recipe));
+    const summary = sliced.summary;
+    const riskTables = sliced.tables.filter((table) => table.is_shared_write || table.is_implicit);
+    return (
+      <div className="contract-dossier data-overview-dossier" aria-label="全景摘要">
+        <header className="contract-detail-head">
+          <div className="contract-dossier-title">
+            <strong>全景摘要</strong>
+          </div>
+          <p className="contract-fact">数据模型的健康概况；点下方风险条目可直达对应表的单表解剖图。</p>
+        </header>
+
+        <section className="contract-section data-dossier-section" aria-label="数据健康摘要">
+          <h4 className="contract-section-title">数据健康摘要</h4>
+          <div className="data-health-grid">
+            <div className="data-health-cell">
+              <span>总表数</span>
+              <strong className="tabular">{summary.total_tables}</strong>
+            </div>
+            <div className="data-health-cell">
+              <span>单域持有</span>
+              <strong className="tabular">{summary.single_owner_count}</strong>
+            </div>
+            <div className={`data-health-cell${summary.shared_write_count > 0 ? " is-risk" : ""}`}>
+              <span>多域共写</span>
+              <strong className="tabular">{summary.shared_write_count}</strong>
+            </div>
+            <div className={`data-health-cell${summary.implicit_count > 0 ? " is-implicit" : ""}`}>
+              <span>隐式表</span>
+              <strong className="tabular">{summary.implicit_count}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section className="contract-section data-dossier-section" aria-label="风险与待核查">
+          <h4 className="contract-section-title">
+            风险与待核查<span className="contract-section-count tabular">{riskTables.length}</span>
+          </h4>
+          {riskTables.length === 0 ? (
+            <p className="contract-fact">当前筛选范围内没有多域共写或隐式表风险。</p>
+          ) : (
+            <ul className="contract-callers data-risk-list">
+              {riskTables.map((table) => (
+                <li key={table.id}>
+                  <button
+                    type="button"
+                    className="contract-caller"
+                    title={`打开 ${table.label} 的单表解剖图`}
+                    onClick={() => onRecipe?.(recipeWithDataFocusTable(recipe, table.id))}
+                  >
+                    <span className={`contract-caller-module ${table.is_shared_write ? "is-writer" : "is-reader"}`}>
+                      {table.is_shared_write ? "共写" : "隐式"}
+                    </span>
+                    <strong>{table.label}</strong>
+                    <small>
+                      {table.is_shared_write
+                        ? `${table.writer_groups.length} 个写入域${table.is_implicit ? " · 无 DDL" : ""}`
+                        : "仅代码读写 · 暂无表定义"}
+                    </small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+    );
   }
 
-  // 与主画布、左栏目录使用同一纯函数切片，保证三栏口径一致。
-  const sliced = sliceDataModelView(view, dataSliceFilters(recipe));
-  const table = resolveFocusTable(sliced, recipe.dataFocusTable);
+  // L3：按原始投影解析焦点（搜索/风险芯片不应让当前表档案消失）。
+  const table = view.tables.find((item) => item.id === recipe.dataFocusTable || item.label === recipe.dataFocusTable) ?? null;
   if (!table) {
-    const missingFocus = (recipe.dataFocusTable ?? "").trim();
     return (
-      <div className="contract-dossier-empty">
-        {missingFocus
-          ? "当前焦点表不在本筛选投影内，未擅自切换为其它表。"
-          : "在左侧表目录或主画布中选择一张表查看表档案。"}
-        {missingFocus && onRecipe && (
+      <div className="contract-dossier-empty" aria-label="表档案">
+        {recipe.dataFocusTable ? "当前焦点表不在投影里，请返回数据全景重新选择。" : "从数据全景选择一张表查看表档案。"}
+        {onRecipe && (
           <div style={{ marginTop: 8 }}>
-            <button
-              type="button"
-              className="summary-pill"
-              onClick={() => onRecipe({ ...recipe, dataFocusTable: null })}
-            >清除焦点表</button>
+            <button type="button" className="summary-pill" onClick={() => onRecipe(backToDataOverview(recipe))}>
+              ← 返回数据全景
+            </button>
           </div>
         )}
       </div>
     );
   }
 
-  const openSite = (file: string, line: number, fallback: InspectorNode): void => {
-    if (onSource) onSource(file, line);
-    else onNode(fallback);
-  };
-
-  const columns = parseTableColumns(table);
-  const { writers, readers } = tableWritersAndReaders(sliced, table);
-  const foreignKeys = tableForeignKeys(sliced, table);
-  const risks = dataTableRisks(table);
+  const risks = dataTableSecondaryRisks(table);
   const tableInspector = inspectorFromTable(table);
-  const hasRiskFacts = table.is_shared_write || table.is_implicit;
-  const containerLabelById = new Map(sliced.containers.map((container) => [container.id, container.label]));
-
-  const renderPartySection = (
-    title: string,
-    entries: ReturnType<typeof tableWritersAndReaders>["writers"],
-    sideLabel: string,
-    sideClass: string,
-  ) => {
-    if (entries.length === 0) return null;
-    return (
-      <section className="contract-section data-dossier-section" aria-label={title}>
-        <h4 className="contract-section-title">
-          {title}<span className="contract-section-count tabular">{entries.length}</span>
-        </h4>
-        <ul className="contract-callers">
-          {entries.map((entry) => {
-            const groupLabel = containerLabelById.get(entry.party.container_id)
-              ?? entry.party.container_id.replace(/^container:/, "");
-            const siteText = `${entry.site.file}:${entry.site.line}`;
-            return (
-              <li key={`${entry.party.container_id}|${entry.party.id}|${entry.party.side}`}>
-                <button
-                  type="button"
-                  className="contract-caller"
-                  data-party-id={entry.party.id}
-                  title={`${entry.party.label}（${groupLabel}）· ${sideLabel}位置 ${siteText}（点击查看证据与源码）`}
-                  onClick={() => onNode({
-                    id: entry.party.id,
-                    label: entry.party.label,
-                    kind: entry.party.kind,
-                    file: entry.site.file,
-                    line: entry.site.line,
-                    end_line: entry.site.line,
-                  })}
-                >
-                  <span className={`contract-caller-module ${sideClass}`}>{sideLabel}</span>
-                  <strong>{entry.party.label}</strong>
-                  <small className="tabular">{`${shortPath(entry.site.file, 20)}:${entry.site.line}`}</small>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-    );
-  };
+  const parties = mergedTableParties(view, table);
+  const writers = parties.filter((entry) => entry.writer);
+  const writerDomains = new Map<string, typeof writers>();
+  for (const entry of writers) {
+    const bucket = writerDomains.get(entry.group) ?? [];
+    bucket.push(entry);
+    writerDomains.set(entry.group, bucket);
+  }
+  // 固定 1 跳关联摘要；开启「只看精确连线」时不展示推断业务协同。
+  const relationView = recipe.filters.extracted_only
+    ? { ...view, edges: view.edges.filter((edge) => !isCoopRelation(edge)) }
+    : view;
+  const relations = tableRelationEdges(relationView, table);
+  const relationByGroup = new Map<DataModelEdge["relation"], TableRelationEdge[]>();
+  for (const item of [...relations.explicit, ...relations.coop]) {
+    const bucket = relationByGroup.get(item.edge.relation) ?? [];
+    if (!bucketHasEdge(bucket, item.edge)) bucket.push(item);
+    relationByGroup.set(item.edge.relation, bucket);
+  }
 
   return (
-    <div
-      className="contract-dossier data-table-dossier"
-      data-table-id={table.id}
-      aria-label="表档案"
-    >
+    <div className="contract-dossier data-table-dossier" data-table-id={table.id} aria-label="表档案">
       <header className="contract-detail-head">
         <div className="contract-dossier-title">
           <code>{table.label}</code>
@@ -143,18 +177,16 @@ export function TableDossierPanel({
         {risks.length > 0 && (
           <div className="data-risks">
             {risks.map((risk) => (
-              <span key={risk.kind} className={`data-badge risk-${risk.kind}`} title={risk.title}>
-                {risk.label}
-              </span>
+              <span key={risk.kind} className={`data-badge risk-${risk.kind}`} title={risk.title}>{risk.label}</span>
             ))}
           </div>
         )}
         <div className="contract-dossier-meta tabular">
-          <span>读 {table.read_count} · 写 {table.write_count} · 外键 ↑{table.foreign_key_out_count} ↓{table.foreign_key_in_count}</span>
+          <span>读 {table.read_count} · 写 {table.write_count} · 写入域 {table.writer_groups.length} · 已知列 {table.column_count ?? table.columns?.length ?? 0}</span>
         </div>
         {table.is_implicit ? (
-          <p className="contract-fact">隐式表：仓库内无 DDL/ORM 定义，未伪造列结构。</p>
-        ) : table.file ? (
+          <p className="contract-fact">隐式表：仓库内没有 DDL/ORM 定义，以下读写位置来自代码访问。</p>
+        ) : (
           <div className="contract-dossier-actions" style={{ flexWrap: "wrap" }}>
             <span className="contract-fact">DDL/ORM：</span>
             <button
@@ -162,123 +194,170 @@ export function TableDossierPanel({
               className="contract-link"
               title={`查看定义源码 ${table.file}:${table.line}`}
               onClick={() => openSite(table.file, table.line, tableInspector)}
-            >{`${shortPath(table.file, 34)}:${table.line}`}</button>
-            <button
-              type="button"
-              className="contract-link"
-              onClick={() => onNode(tableInspector)}
-            >定义证据</button>
+            >{`${table.file.length <= 32 ? shortPath(table.file, 32) : fileName(table.file)}:${table.line}`}</button>
+            <button type="button" className="contract-link" onClick={() => onNode(tableInspector)}>定义证据</button>
           </div>
-        ) : null}
+        )}
       </header>
 
-      {columns.length > 0 && (
-        <section className="contract-section data-dossier-section" aria-label="列定义">
+      {table.is_shared_write && (
+        <section className="contract-section data-dossier-section" aria-label="多域共写冲突拆解">
           <h4 className="contract-section-title">
-            列定义<span className="contract-section-count tabular">{columns.length}</span>
+            多域共写冲突拆解<span className="contract-section-count tabular">{table.writer_groups.length}</span>
           </h4>
-          <ul className="contract-callers">
-            {columns.map((column, index) => (
-              <li key={`${index}:${column}`}>
-                <button
-                  type="button"
-                  className="contract-caller"
-                  title={`${column} — 点击定位到表定义 ${table.file}:${table.line}`}
-                  onClick={() => openSite(table.file, table.line, tableInspector)}
-                >
-                  <code style={{ fontFamily: "var(--mono)", fontSize: 12, whiteSpace: "pre-wrap", overflowWrap: "anywhere", textAlign: "left" }}>
-                    {column}
-                  </code>
-                </button>
+          <p className="contract-fact">多个业务域同时写入这张表；修改字段或约束前先核对这些写入方。</p>
+          <ul className="contract-callers data-conflict-list">
+            {[...writerDomains.entries()].map(([group, entries]) => (
+              <li key={group} className="data-conflict-domain">
+                <div className="data-conflict-domain-head">
+                  <strong>{group}</strong>
+                  <span className="tabular">{entries.length} 个写函数</span>
+                </div>
+                <ul>
+                  {entries.map((entry) => (
+                    <li key={entry.key}>
+                      <button
+                        type="button"
+                        className="contract-caller"
+                        title={`${entry.party.label} · 写入位置 ${entry.writer?.site.file}:${entry.writer?.site.line}`}
+                        onClick={() => entry.writer && openSite(entry.writer.site.file, entry.writer.site.line, {
+                          id: entry.party.id,
+                          label: entry.party.label,
+                          kind: entry.party.kind,
+                          file: entry.writer.site.file,
+                          line: entry.writer.site.line,
+                          end_line: entry.writer.site.line,
+                        })}
+                      >
+                        <strong>{entry.party.label}</strong>
+                        <small className="tabular">{`${fileName(entry.writer?.site.file ?? "")}:${entry.writer?.site.line ?? ""}`}</small>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      {renderPartySection("写方", writers, "写", "is-writer")}
-      {renderPartySection("读方", readers, "读", "is-reader")}
-
-      {hasRiskFacts && (
-        <section className="contract-section data-dossier-section" aria-label="共写与隐式事实">
-          <h4 className="contract-section-title">共写与隐式事实</h4>
-          {table.is_shared_write && (
-            <p className="contract-fact">
-              多域共写：被 {table.writer_groups.length} 个顶层分组同时写入
-              {table.writer_groups.length > 0 ? `（${table.writer_groups.join("、")}）` : ""}。
-            </p>
-          )}
-          {table.is_implicit && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-              <p className="contract-fact">
-                隐式表：源码里有真实读写操作，但仓库中未扫描到 DDL 或 ORM 表定义。
-              </p>
-              {table.file && (
-                <button
-                  type="button"
-                  className="contract-link"
-                  title={`定位首次读写/物化位置 ${table.file}:${table.line}`}
-                  onClick={() => openSite(table.file, table.line, tableInspector)}
-                >{`读写位置 ${shortPath(table.file, 30)}:${table.line}`}</button>
-              )}
-            </div>
-          )}
+      {RELATION_GROUPS.some((group) => (relationByGroup.get(group.relation)?.length ?? 0) > 0) && (
+        <section className="contract-section data-dossier-section" aria-label="关联表摘要">
+          <h4 className="contract-section-title">关联表摘要</h4>
+          {RELATION_GROUPS.map((group) => {
+            const items = (relationByGroup.get(group.relation) ?? []).filter((item, index, all) =>
+              all.findIndex((candidate) => candidate.neighborId === item.neighborId
+                && candidate.edge.source_column === item.edge.source_column
+                && candidate.edge.target_column === item.edge.target_column) === index);
+            if (items.length === 0) return null;
+            return (
+              <div key={group.relation} className="data-relation-group" data-relation={group.relation}>
+                <h5>{group.title}<span className="tabular">{items.length}</span></h5>
+                <ul className="contract-callers">
+                  {items.map((item, index) => {
+                    const evidence = item.edge.evidence ?? [];
+                    const edge = item.edge;
+                    const neighborInspector: InspectorNode = item.neighbor
+                      ? inspectorFromTable(item.neighbor)
+                      : {
+                        id: item.neighborId,
+                        label: item.neighborLabel,
+                        kind: "db_table",
+                        file: edge.file ?? table.file,
+                        line: edge.line || table.line,
+                        end_line: edge.line || table.line,
+                      };
+                    return (
+                      <li key={`${group.relation}:${item.neighborId}:${index}`}>
+                        <div className="data-relation-row">
+                          <span className="data-relation-dir">
+                            {group.relation === "foreign_key" || group.relation === "sql_join"
+                              ? item.direction === "out" ? "引用" : "被引用"
+                              : "协同"}
+                          </span>
+                          <button
+                            type="button"
+                            className="contract-link"
+                            data-neighbor-table={item.neighborId}
+                            title={`查看 ${item.neighborLabel} 的单表解剖图`}
+                            onClick={() => {
+                              if (item.neighbor && onRecipe) onRecipe(recipeWithDataFocusTable(recipe, item.neighbor.id));
+                              else onNode(neighborInspector);
+                            }}
+                          >{item.neighborLabel}</button>
+                          {(edge.source_column || edge.target_column) && (
+                            <code className="data-relation-columns">{`${edge.source_column ?? "?"} → ${edge.target_column ?? "?"}`}</code>
+                          )}
+                          {edge.file && (
+                            <button
+                              type="button"
+                              className="contract-link tabular data-relation-site"
+                              title={`定位关系源码 ${edge.file}:${edge.line}`}
+                              onClick={() => openSite(edge.file!, edge.line, neighborInspector)}
+                            >{edge.line ? `${fileName(edge.file)}:${edge.line}` : "源码"}</button>
+                          )}
+                        </div>
+                        {evidence.length > 0 && (
+                          <ul className="data-evidence-list">
+                            {evidence.slice(0, 4).map((ev) => (
+                              <li key={`${ev.function}:${ev.file}:${ev.line}`}>
+                                <button
+                                  type="button"
+                                  className="contract-link data-evidence-link"
+                                  title={`定位到 ${ev.label || ev.function} · ${ev.file}:${ev.line}`}
+                                  onClick={() => openSite(ev.file ?? "", ev.line, {
+                                    id: ev.function,
+                                    label: ev.label || ev.function,
+                                    kind: "function",
+                                    file: ev.file ?? "",
+                                    line: ev.line,
+                                    end_line: ev.line,
+                                  })}
+                                >
+                                  <code>{ev.label || ev.function}</code>
+                                  <small className="tabular">{fileName(ev.file ?? "")}:{ev.line}</small>
+                                </button>
+                              </li>
+                            ))}
+                            {evidence.length > 4 && <li className="data-evidence-more">另有 {evidence.length - 4} 个触发函数</li>}
+                          </ul>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
         </section>
       )}
 
-      {foreignKeys.length > 0 && (
-        <section className="contract-section data-dossier-section" aria-label="外键邻接">
-          <h4 className="contract-section-title">
-            外键邻接<span className="contract-section-count tabular">{foreignKeys.length}</span>
-          </h4>
-          <ul className="contract-callers">
-            {foreignKeys.map((item, index) => {
-              const edgeFile = item.edge.file;
-              const neighborInspector: InspectorNode = item.neighbor
-                ? inspectorFromTable(item.neighbor)
-                : {
-                  id: item.neighborId,
-                  label: item.neighborLabel,
-                  kind: "db_table",
-                  file: item.edge.file ?? table.file,
-                  line: item.edge.line || table.line,
-                  end_line: item.edge.line || table.line,
-                };
-              return (
-                <li key={`${item.direction}:${item.neighborId}:${index}`}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                    <span style={{ flex: "none", color: "var(--text-muted)", fontSize: 12 }}>
-                      {item.direction === "out" ? "指向" : "被引用"}
-                    </span>
-                    <button
-                      type="button"
-                      className="contract-link"
-                      data-neighbor-table={item.neighborId}
-                      title={`查看 ${item.neighborLabel} 档案与证据`}
-                      onClick={() => {
-                        if (item.neighbor && onRecipe) {
-                          onRecipe({ ...recipe, dataFocusTable: item.neighbor.id });
-                        }
-                        onNode(neighborInspector);
-                      }}
-                      style={{ flex: "1 1 auto", minWidth: 0, fontWeight: 600 }}
-                    >{item.neighborLabel}</button>
-                    {edgeFile && (
-                      <button
-                        type="button"
-                        className="contract-link tabular"
-                        title={`查看外键定义 ${edgeFile}:${item.edge.line}`}
-                        onClick={() => openSite(edgeFile, item.edge.line, neighborInspector)}
-                        style={{ flex: "none", color: "var(--text-muted)" }}
-                      >{item.edge.line ? `:${item.edge.line}` : "源码"}</button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
+      <footer className="data-dossier-footer">
+        <button
+          type="button"
+          className="contract-link data-to-contracts"
+          title={`在接口契约中查看与 ${table.label} 相关的接口`}
+          onClick={() => onRecipe?.({
+            ...recipe,
+            view: "contracts",
+            contractSearch: table.label,
+            contractDisplay: "overview",
+            contractEndpoint: null,
+            contractGroup: null,
+          })}
+        >在接口契约中查看相关接口 →</button>
+        <button
+          type="button"
+          className="contract-link data-back-overview"
+          onClick={() => onRecipe?.(backToDataOverview(recipe))}
+        >← 返回数据全景</button>
+      </footer>
     </div>
   );
+}
+
+function bucketHasEdge(bucket: TableRelationEdge[] | undefined, edge: DataModelEdge): boolean {
+  if (!bucket) return false;
+  return bucket.some((item) => item.edge.relation === edge.relation && item.edge.src === edge.src && item.edge.dst === edge.dst
+    && item.edge.source_column === edge.source_column && item.edge.target_column === edge.target_column && item.edge.line === edge.line);
 }

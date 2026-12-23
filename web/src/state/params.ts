@@ -135,11 +135,12 @@ export function dataModelParams(recipe: ViewRecipe): DataModelParams {
     hide_tests: recipe.dataHideTests,
     extracted_only: recipe.filters.extracted_only,
     relations: [...DATA_MODEL_RELATIONS],
-    mode: recipe.dataMode,
-    focus_table: recipe.dataFocusTable,
+    // v2 主批次固定请求完整表目录：焦点只用于前端 L3 切片，不把上游收敛成单表。
+    mode: "ownership",
+    focus_table: null,
     scope: recipe.dataScope,
     shared_writes_only: recipe.dataSharedWritesOnly,
-    erd_hops: recipe.dataErdHops,
+    erd_hops: 1,
     limit: recipe.dataLimit,
   };
 }

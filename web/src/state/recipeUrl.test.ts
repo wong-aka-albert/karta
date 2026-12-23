@@ -311,28 +311,30 @@ describe("View Recipe URL 持久化", () => {
     expect(parseRecipe("v=contracts&contract_hide_tests=garbage").contractHideTests).toBe(true);
   });
 
-  it("数据模型字段完整往返：模式/焦点/目录搜索/作用域/共写/跳数/预算/独立隐藏测试", () => {
+  it("数据模型 v2 字段完整往返：层级/焦点/目录搜索/作用域/共写/预算/独立隐藏测试，不再序列化旧画布/跳数", () => {
     const recipe = defaultRecipe();
     recipe.view = "data_model";
-    recipe.dataMode = "erd";
+    recipe.dataDisplay = "table";
     recipe.dataFocusTable = "table:orders";
     recipe.dataSearch = "orders owner";
     recipe.dataScope = "crates/orders";
     recipe.dataSharedWritesOnly = true;
-    recipe.dataErdHops = 2;
     recipe.dataLimit = 40;
     recipe.dataHideTests = false;
     recipe.filters = { ...recipe.filters, relations: [...recipe.filters.relations].sort() };
     const encoded = serializeRecipe(recipe);
     const params = new URLSearchParams(encoded);
     expect(params.get("v")).toBe("data_model");
-    expect(params.has("boundary_mode")).toBe(false);
-    expect(params.get("data_mode")).toBe("erd");
+    expect(params.has("data_mode")).toBe(false);
+    expect(params.has("erd_hops")).toBe(false);
+    expect(params.get("data_display")).toBe("table");
+    expect(params.has("data_overview_mode")).toBe(false);
+    expect(params.has("data_show_coop")).toBe(false);
+    expect(params.has("data_hops")).toBe(false);
     expect(params.get("data_focus_table")).toBe("table:orders");
     expect(params.get("data_query")).toBe("orders owner");
     expect(params.get("data_scope")).toBe("crates/orders");
     expect(params.get("shared_writes_only")).toBe("1");
-    expect(params.get("erd_hops")).toBe("2");
     expect(params.get("data_limit")).toBe("40");
     expect(params.get("data_hide_tests")).toBe("0");
     const decoded = parseRecipe(`#${encoded}`);
@@ -340,22 +342,24 @@ describe("View Recipe URL 持久化", () => {
     expect(serializeRecipe(decoded)).toBe(encoded);
   });
 
-  it("数据模型缺省参数与非法模式/跳数/预算安全收敛", () => {
+  it("数据模型 v2 缺省参数与非法层级/预算安全收敛，旧画布与跳数参数被忽略", () => {
     const decoded = parseRecipe("v=data_model");
     expect(decoded.view).toBe("data_model");
-    expect(decoded.dataMode).toBe("ownership");
+    expect(decoded.dataDisplay).toBe("overview");
     expect(decoded.dataFocusTable).toBeNull();
     expect(decoded.dataSearch).toBe("");
     expect(decoded.dataScope).toBeNull();
     expect(decoded.dataSharedWritesOnly).toBe(false);
     expect(decoded.dataImplicitOnly).toBe(false);
-    expect(decoded.dataErdHops).toBe(1);
     expect(decoded.dataLimit).toBe(80);
     expect(decoded.dataHideTests).toBe(true);
 
-    expect(parseRecipe("v=data_model&data_mode=graph").dataMode).toBe("ownership");
-    expect(parseRecipe("v=data_model&data_mode=erd&erd_hops=9").dataErdHops).toBe(2);
-    expect(parseRecipe("v=data_model&erd_hops=0").dataErdHops).toBe(1);
+    expect(parseRecipe("v=data_model&data_display=erd").dataDisplay).toBe("overview");
+    const legacy = parseRecipe("v=data_model&data_overview_mode=relations&data_show_coop=1&data_hops=2");
+    expect(legacy.dataDisplay).toBe("overview");
+    expect("dataOverviewMode" in legacy).toBe(false);
+    expect("dataShowCoop" in legacy).toBe(false);
+    expect("dataHops" in legacy).toBe(false);
     expect(parseRecipe("v=data_model&data_limit=500").dataLimit).toBe(200);
     expect(parseRecipe("v=data_model&data_limit=1").dataLimit).toBe(10);
     expect(parseRecipe("v=data_model&data_limit=NaN").dataLimit).toBe(80);
@@ -363,7 +367,7 @@ describe("View Recipe URL 持久化", () => {
     expect(parseRecipe("v=data_model&data_hide_tests=garbage").dataHideTests).toBe(true);
     expect(parseRecipe("v=data_model&data_scope=%20%20&data_focus_table=%20").dataScope).toBeNull();
     expect(parseRecipe("v=data_model&data_scope=%20%20").dataFocusTable).toBeNull();
-    expect(parseRecipe("v=contracts").dataMode).toBe("ownership");
+    expect(parseRecipe("v=contracts").dataDisplay).toBe("overview");
   });
 
   it("dataImplicitOnly 默认 false、data_implicit=1 往返、布尔规范化且清空默认", () => {

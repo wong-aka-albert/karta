@@ -18,10 +18,11 @@ pub use contracts::{
     contracts_view_with_context,
 };
 pub use data_model::{
-    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataContainer, DataModelEdge, DataModelOptions,
-    DataModelSummary, DataModelView, DataPartyNode, DataPartySide, DataTableNode, MAX_DATA_EDGES,
-    MAX_DATA_LIMIT, MAX_ERD_HOPS, MIN_DATA_LIMIT, MIN_ERD_HOPS, TableOwnershipStatus,
-    data_model_view,
+    DEFAULT_DATA_LIMIT, DEFAULT_ERD_HOPS, DataColumn, DataContainer, DataEdgeEvidence,
+    DataModelEdge, DataModelOptions, DataModelRelation, DataModelSummary, DataModelView,
+    DataPartyNode, DataPartySide, DataTableNode, MAX_DATA_EDGES, MAX_DATA_LIMIT, MAX_ERD_HOPS,
+    MIN_DATA_LIMIT, MIN_ERD_HOPS, TableOwnershipStatus, data_model_view,
+    data_model_view_with_context,
 };
 pub use events::{
     EventChannelCard, EventContainer, EventEdge, EventPartyNode, EventSide, EventSummary,

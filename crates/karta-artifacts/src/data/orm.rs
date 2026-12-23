@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use karta_index::{FileFragment, canonical_table_name, table_id};
-use karta_model::{Node, NodeKind};
+use karta_model::{DataRelationKind, Node, NodeKind};
 
 use crate::support::builder::Builder;
 use crate::support::text;
@@ -38,20 +38,42 @@ pub(crate) mod diesel {
     pub(crate) fn scan(code: &str, builder: &mut Builder<'_>) {
         let known = known_tables(code);
         let context = code.contains("diesel") || !known.is_empty();
-        for open in macro_openings(code, "table") {
-            if let Some(definition) = parse_table_macro(code, open) {
-                builder.table_node(
-                    &definition.id,
-                    definition.line,
-                    definition.signature.as_deref(),
-                );
-            }
-        }
+        let mut definitions: Vec<Definition> = macro_openings(code, "table")
+            .into_iter()
+            .filter_map(|open| parse_table_macro(code, open))
+            .collect();
         if context {
-            scan_joinable(code, builder);
+            scan_joinable(code, builder, &mut definitions);
             scan_writes(code, &known, builder);
             scan_loads(code, builder);
         }
+        for definition in &definitions {
+            builder.table_node(
+                &definition.id,
+                definition.line,
+                definition.signature.as_deref(),
+            );
+            for (ordinal, column) in definition.columns.iter().enumerate() {
+                builder.data_column(
+                    &definition.id,
+                    &column.name,
+                    &column.ty,
+                    column.primary,
+                    column.foreign,
+                    u32::try_from(ordinal).unwrap_or(u32::MAX),
+                    definition.total_columns,
+                    definition.line,
+                );
+            }
+        }
+    }
+
+    /// Diesel `table!` 的一列（结构化事实）。
+    struct ColumnSeed {
+        name: String,
+        ty: String,
+        primary: bool,
+        foreign: bool,
     }
 
     /// 一张 Diesel 表定义。
@@ -59,6 +81,8 @@ pub(crate) mod diesel {
         id: String,
         line: u32,
         signature: Option<String>,
+        columns: Vec<ColumnSeed>,
+        total_columns: u32,
     }
 
     /// 收集同一文件里能静态确认的表名:`table!` 定义、`use …schema::…` 与
@@ -163,25 +187,36 @@ pub(crate) mod diesel {
             }
             cursor = skip_space(body, pk_close + 1);
         }
-        let columns = if body.as_bytes().get(cursor) == Some(&b'{') {
-            matching(body, cursor, b'{', b'}').and_then(|columns_close| {
-                parse_columns(body.get(cursor + 1..columns_close).unwrap_or(""), &primary)
-            })
+        let (signature, columns, total_columns) = if body.as_bytes().get(cursor) == Some(&b'{') {
+            matching(body, cursor, b'{', b'}').map_or_else(
+                || (None, Vec::new(), 0),
+                |columns_close| {
+                    parse_columns(body.get(cursor + 1..columns_close).unwrap_or(""), &primary)
+                },
+            )
         } else {
-            None
+            (None, Vec::new(), 0)
         };
         Some(Definition {
             id,
             line,
-            signature: columns,
+            signature,
+            columns,
+            total_columns,
         })
     }
 
-    /// 解析 `table!` 的列区:`name -> Type,` 最多 8 列。
-    fn parse_columns(body: &str, primary: &BTreeSet<String>) -> Option<String> {
-        let mut columns: Vec<String> = Vec::new();
+    /// 解析 `table!` 的列区:保留前 20 列结构化事实与摘要，超出附 `+N 列`。
+    fn parse_columns(
+        body: &str,
+        primary: &BTreeSet<String>,
+    ) -> (Option<String>, Vec<ColumnSeed>, u32) {
+        const MAX: usize = crate::data::sql::MAX_DATA_COLUMNS;
+        let mut columns: Vec<ColumnSeed> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        let mut total: usize = 0;
         let mut cursor = 0usize;
-        while cursor < body.len() && columns.len() < 8 {
+        while cursor < body.len() {
             cursor = skip_space(body, cursor);
             while body.as_bytes().get(cursor) == Some(&b',') {
                 cursor = skip_space(body, cursor + 1);
@@ -219,17 +254,35 @@ pub(crate) mod diesel {
                 }
             }
             let raw_type = body.get(type_start..cursor).unwrap_or("");
-            let mut text = format!("{}: {}", name, compact_type(raw_type));
-            if primary.contains(name) {
-                text.push_str(" PK");
+            let ty = compact_type(raw_type);
+            let is_primary = primary.contains(name);
+            total += 1;
+            if columns.len() < MAX {
+                let mut text = format!("{name}: {ty}");
+                if is_primary {
+                    text.push_str(" PK");
+                }
+                texts.push(text);
+                columns.push(ColumnSeed {
+                    name: name.to_string(),
+                    ty,
+                    primary: is_primary,
+                    foreign: false,
+                });
             }
-            columns.push(text);
         }
-        (!columns.is_empty()).then(|| columns.join(", "))
+        let mut signature = (!texts.is_empty()).then(|| texts.join(", "));
+        if total > columns.len()
+            && let Some(signature) = signature.as_mut()
+        {
+            signature.push_str(&format!(" (+{} 列)", total - columns.len()));
+        }
+        let total_columns = u32::try_from(total).unwrap_or(u32::MAX);
+        (signature, columns, total_columns)
     }
 
     /// 扫描 `joinable!(child -> parent (fk));`。
-    fn scan_joinable(code: &str, builder: &mut Builder<'_>) {
+    fn scan_joinable(code: &str, builder: &mut Builder<'_>, definitions: &mut [Definition]) {
         for open in macro_openings(code, "joinable") {
             let Some(close) = matching(code, open, b'(', b')') else {
                 continue;
@@ -245,7 +298,7 @@ pub(crate) mod diesel {
             }
             cursor = skip_space(body, cursor + 2);
             let parent_pos = cursor;
-            let Some((parent_raw, _end)) = ident_chain_at(body, cursor) else {
+            let Some((parent_raw, parent_end)) = ident_chain_at(body, cursor) else {
                 continue;
             };
             let (Some(child), Some(parent)) = (
@@ -257,8 +310,38 @@ pub(crate) mod diesel {
             let (Some(child_id), Some(parent_id)) = (table_id(&child), table_id(&parent)) else {
                 continue;
             };
+            let mut fk_column: Option<String> = None;
+            let after_parent = skip_space(body, parent_end);
+            if body.as_bytes().get(after_parent) == Some(&b'(')
+                && let Some(close) = matching(body, after_parent, b'(', b')')
+            {
+                let inside = body.get(after_parent + 1..close).unwrap_or("");
+                fk_column = first_ident(inside);
+            }
+            if let Some(column) = fk_column.as_deref()
+                && let Some(definition) = definitions.iter_mut().find(|item| item.id == child_id)
+                && let Some(target) = definition
+                    .columns
+                    .iter_mut()
+                    .find(|item| item.name.eq_ignore_ascii_case(column))
+            {
+                target.foreign = true;
+            }
+            let target_column = definitions
+                .iter()
+                .find(|item| item.id == parent_id)
+                .and_then(|item| item.columns.iter().find(|column| column.primary))
+                .map(|column| column.name.clone());
             let line = line_at(code, open + 1 + parent_pos);
             builder.foreign_key(&child_id, &parent_id, line);
+            builder.data_relation(
+                DataRelationKind::ForeignKey,
+                &child_id,
+                &parent_id,
+                fk_column.as_deref(),
+                target_column.as_deref(),
+                line,
+            );
         }
     }
 
@@ -545,6 +628,7 @@ pub(crate) mod prisma {
         name: String,
         ty: String,
         attrs: String,
+        line: u32,
     }
 
     /// 解析 `.prisma`,产出表定义与外键引用。
@@ -582,6 +666,28 @@ pub(crate) mod prisma {
             let signature = signature(model, &by_name, &fk_columns);
             let line = model.mapped.as_ref().map_or(model.line, |(_, line)| *line);
             builder.table_node(&id, line, signature.as_deref());
+            let scalars: Vec<&Field> = model
+                .fields
+                .iter()
+                .filter(|field| !by_name.contains_key(field.ty.as_str()))
+                .collect();
+            let total = u32::try_from(scalars.len()).unwrap_or(u32::MAX);
+            for (ordinal, field) in scalars
+                .iter()
+                .take(crate::data::sql::MAX_DATA_COLUMNS)
+                .enumerate()
+            {
+                builder.data_column(
+                    &id,
+                    &field.name,
+                    &field.ty,
+                    has_id(&field.attrs),
+                    fk_columns.contains(&field.name.to_ascii_lowercase()),
+                    u32::try_from(ordinal).unwrap_or(u32::MAX),
+                    total,
+                    field.line,
+                );
+            }
             for field in &model.fields {
                 if !field.attrs.contains("@relation")
                     || !field.attrs.contains("fields:")
@@ -598,6 +704,18 @@ pub(crate) mod prisma {
                 // 证据行取父表物理定义行(`@@map` 行或 `model` 行):目标名一定出现在
                 // 那一行,`verify` 的表名核对才能对着源码成立。
                 builder.foreign_key(&id, &parent_id, parent_line);
+                let sources = attr_list(&field.attrs, "fields:");
+                let targets = attr_list(&field.attrs, "references:");
+                for (index, source) in sources.iter().enumerate() {
+                    builder.data_relation(
+                        DataRelationKind::ForeignKey,
+                        &id,
+                        &parent_id,
+                        Some(source.as_str()),
+                        targets.get(index).map(String::as_str),
+                        parent_line,
+                    );
+                }
             }
         }
         builder.finish()
@@ -652,7 +770,7 @@ pub(crate) mod prisma {
             if line.starts_with("@@") {
                 continue;
             }
-            if let Some(field) = parse_field(line) {
+            if let Some(field) = parse_field(line, line_number) {
                 model.fields.push(field);
             }
         }
@@ -664,7 +782,7 @@ pub(crate) mod prisma {
     }
 
     /// 解析 `name Type @attrs…`。
-    fn parse_field(line: &str) -> Option<Field> {
+    fn parse_field(line: &str, line_number: u32) -> Option<Field> {
         let (name, rest) = line.split_once(char::is_whitespace)?;
         if !name
             .chars()
@@ -689,45 +807,56 @@ pub(crate) mod prisma {
             name: name.to_string(),
             ty,
             attrs: attrs.to_string(),
+            line: line_number,
         })
     }
 
-    /// 从 `@relation(fields: [a, b], …)` 里取外键列名(小写)。
+    /// 从 `@relation(fields: [...], references: [...])` 取列清单。
+    fn attr_list(attrs: &str, key: &str) -> Vec<String> {
+        let Some(at) = attrs.find(key) else {
+            return Vec::new();
+        };
+        let tail = attrs.get(at + key.len()..).unwrap_or("");
+        let Some(start) = tail.find('[') else {
+            return Vec::new();
+        };
+        let Some(end) = tail.get(start..).and_then(|rest| rest.find(']')) else {
+            return Vec::new();
+        };
+        let list = tail.get(start + 1..start + end).unwrap_or("");
+        list.split(',')
+            .map(|item| item.trim().trim_matches(['"', '\'']).to_string())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    /// 外键列名（小写）。
     fn relation_columns(model: &Model) -> BTreeSet<String> {
         let mut columns = BTreeSet::new();
         for field in &model.fields {
-            let Some(fields_at) = field.attrs.find("fields:") else {
-                continue;
-            };
-            let tail = field.attrs.get(fields_at + "fields:".len()..).unwrap_or("");
-            let Some(start) = tail.find('[') else {
-                continue;
-            };
-            let Some(end) = tail.get(start..).and_then(|rest| rest.find(']')) else {
-                continue;
-            };
-            let list = tail.get(start + 1..start + end).unwrap_or("");
-            for item in list.split(',') {
-                let name = item.trim().trim_matches(['"', '\'']);
-                if !name.is_empty() {
-                    columns.insert(name.to_ascii_lowercase());
-                }
+            for name in attr_list(&field.attrs, "fields:") {
+                columns.insert(name.to_ascii_lowercase());
             }
         }
         columns
     }
 
-    /// 表签名:标量字段前 8 个,`name: Type PK/FK`。
+    /// 表签名:标量字段前 20 个,`name: Type PK/FK`，超出附 `+N 列`。
     fn signature(
         model: &Model,
         by_name: &std::collections::BTreeMap<&str, (&str, u32)>,
         fk_columns: &BTreeSet<String>,
     ) -> Option<String> {
+        let total = model
+            .fields
+            .iter()
+            .filter(|field| !by_name.contains_key(field.ty.as_str()))
+            .count();
         let columns: Vec<String> = model
             .fields
             .iter()
             .filter(|field| !by_name.contains_key(field.ty.as_str()))
-            .take(8)
+            .take(crate::data::sql::MAX_DATA_COLUMNS)
             .map(|field| {
                 let mut text = format!("{}: {}", field.name, field.ty);
                 if has_id(&field.attrs) {
@@ -739,7 +868,12 @@ pub(crate) mod prisma {
                 text
             })
             .collect();
-        (!columns.is_empty()).then(|| columns.join(", "))
+        let shown = columns.len();
+        let mut summary = columns.join(", ");
+        if total > shown {
+            summary.push_str(&format!(" (+{} 列)", total - shown));
+        }
+        (shown > 0).then_some(summary)
     }
 
     /// `@id` 属性(按词边界,避免误认同名前缀)。
@@ -792,7 +926,7 @@ pub(crate) mod sqlalchemy {
             let Some(id) = table_id(&table) else {
                 continue;
             };
-            let mut columns: Vec<String> = Vec::new();
+            let mut parsed: Vec<(u32, Column)> = Vec::new();
             for line_number in table_index + 1..=end {
                 let Some(line) = lines.get(line_number.saturating_sub(1)) else {
                     continue;
@@ -800,6 +934,14 @@ pub(crate) mod sqlalchemy {
                 let Some(column) = parse_column(line) else {
                     continue;
                 };
+                parsed.push((u32::try_from(line_number).unwrap_or(u32::MAX), column));
+            }
+            let total = u32::try_from(parsed.len()).unwrap_or(u32::MAX);
+            let mut signatures: Vec<String> = Vec::new();
+            for (ordinal, (line_number, column)) in parsed.iter().enumerate() {
+                if ordinal >= crate::data::sql::MAX_DATA_COLUMNS {
+                    break;
+                }
                 let mut signature = format!("{}: {}", column.name, column.ty);
                 if column.primary {
                     signature.push_str(" PK");
@@ -807,10 +949,27 @@ pub(crate) mod sqlalchemy {
                 if !column.foreign.is_empty() {
                     signature.push_str(" FK");
                 }
-                if columns.len() < 8 {
-                    columns.push(signature);
-                }
-                for parent in &column.foreign {
+                signatures.push(signature);
+                builder.data_column(
+                    &id,
+                    &column.name,
+                    &column.ty,
+                    column.primary,
+                    !column.foreign.is_empty(),
+                    u32::try_from(ordinal).unwrap_or(u32::MAX),
+                    total,
+                    *line_number,
+                );
+            }
+            let mut signature = (!signatures.is_empty()).then(|| signatures.join(", "));
+            if parsed.len() > signatures.len()
+                && let Some(signature) = signature.as_mut()
+            {
+                signature.push_str(&format!(" (+{} 列)", parsed.len() - signatures.len()));
+            }
+            builder.table_node(&id, table_line, signature.as_deref());
+            for (line_number, column) in &parsed {
+                for (parent, target_column) in &column.foreign {
                     let last = parent.rsplit('.').next().unwrap_or(parent);
                     let Some(parent) = canonical_table_name(last) else {
                         continue;
@@ -818,15 +977,17 @@ pub(crate) mod sqlalchemy {
                     let Some(parent_id) = table_id(&parent) else {
                         continue;
                     };
-                    builder.foreign_key(
+                    builder.foreign_key(&id, &parent_id, *line_number);
+                    builder.data_relation(
+                        DataRelationKind::ForeignKey,
                         &id,
                         &parent_id,
-                        u32::try_from(line_number).unwrap_or(u32::MAX),
+                        Some(&column.name),
+                        (!target_column.is_empty()).then_some(target_column.as_str()),
+                        *line_number,
                     );
                 }
             }
-            let signature = (!columns.is_empty()).then(|| columns.join(", "));
-            builder.table_node(&id, table_line, signature.as_deref());
         }
     }
 
@@ -856,7 +1017,8 @@ pub(crate) mod sqlalchemy {
         name: String,
         ty: String,
         primary: bool,
-        foreign: Vec<String>,
+        /// `(父表, 被引用列)`；目标列缺失时为空串。
+        foreign: Vec<(String, String)>,
     }
 
     fn parse_column(line: &str) -> Option<Column> {
@@ -878,7 +1040,7 @@ pub(crate) mod sqlalchemy {
         let inner = rest.get(call.len()..)?;
         let ty = column_type(inner);
         let primary = rest.contains("primary_key") && rest.contains("True");
-        let foreign = foreign_tables(rest);
+        let foreign = foreign_refs(rest);
         Some(Column {
             name: name.to_string(),
             ty,
@@ -902,8 +1064,8 @@ pub(crate) mod sqlalchemy {
         }
     }
 
-    /// 收集 `ForeignKey("parent.col")` 的父表部分。
-    fn foreign_tables(text: &str) -> Vec<String> {
+    /// 收集 `ForeignKey("parent.col")` 的父表与被引用列。
+    fn foreign_refs(text: &str) -> Vec<(String, String)> {
         let mut tables = Vec::new();
         let mut start = 0usize;
         while let Some(offset) = text[start..].find("ForeignKey(") {
@@ -918,8 +1080,8 @@ pub(crate) mod sqlalchemy {
             let Some(literal) = text::read_string_literal(text, quote) else {
                 break;
             };
-            if let Some((parent, _column)) = literal.value.rsplit_once('.') {
-                tables.push(parent.to_string());
+            if let Some((parent, column)) = literal.value.rsplit_once('.') {
+                tables.push((parent.to_string(), column.to_string()));
             }
             start = literal.end;
         }

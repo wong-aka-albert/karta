@@ -1,37 +1,20 @@
 /**
- * 平级一等视图「数据模型」(`ViewKind = "data_model"`) 的主画布门面。
+ * 数据模型 v2 主画布：L1 数据全景（唯一形态：纯表关系骨架图）↔ L3 固定 1 跳单表解剖图。
  *
- * 本文件包含:
- * - [`DataModelView`] —拥有所有权（业务模块复合容器 + 真实读写函数卡 ↔ 数据表卡）与局部 ERD
- *   （焦点表 1–2 跳外键邻域）的真实 core 投影；通过 `onDataData(view | null)` 把同代 core 投影
- *   上报给装配层，左栏/右栏与本画布调用同一纯函数 `sliceDataModelView` 切片，保证图、目录、计数同口径；
- * - [`DataEmptyPanel`] —诚实空态（本仓无数据库资产 / 筛选后为空 / 焦点缺失），不渲染空 ReactFlow；
- * - 卡片组件 `ContainerCard` / `PartyCard` / `TableCard` / `TableColumnCard`。
- *
- * 硬约束:
- * - 不接收 `onMode`/`onView`，不依赖其它视图的模式状态；不内嵌左目录或右档案；
- * - ELK 只在 Worker 运行（`useElkLayout` + `dataModelLayoutGraph`），公共舞台只用 `GraphStage`；
- * - ownership 模式下 `dataFocusTable` 只驱动前端高亮/选中/档案，不把 core 请求收敛成单表所有权；
- *   ERD 模式下才把 `dataFocusTable` 传给 core 的 `focus_table` 以展开对应局部邻域；
- * - 复合容器 `sections` 坐标链路与 `elevateNodesOnSelect={false}` 保持既有约束；线身/箭头统一由
- *   `ElkOrthogonalEdge` 绘制；视口只在布局身份变化时全图适配一次，焦点表定位由 `FocusTableViewport` 完成。
+ * - 全视图零模式切换器：不设多余视图、图层或跳数开关；点击表目录或双击 L1 表卡进入 L3；
+ * - L1 只放表与显式 FK/JOIN 实线；0 显式关系仓库自动以业务协同虚线兜底（受只看精确连线约束）；
+ * - L3 左列按业务域分组读写方（同函数读写合并），中列焦点表完整列，右列直接关联与协同卡片；
+ * - 画布头左槽纯面包屑、右槽仅公共 `<MetricsPopover>`；
+ * - 真实列绑定 FK/JOIN 走平台 `<RowPortHandles />` 行级端口，其余节点走 `<DirectedHandles />` 降级。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  useReactFlow,
-  useStore,
-  type Edge,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
+import type { Edge, Node, NodeProps } from "@xyflow/react";
 import { dataModelParams } from "../../state/params";
 import type {
   DataClient,
-  DataContainer,
   DataModelEdge,
   DataModelView as DataModelProjection,
-  DataPartyNode,
   DataTableNode,
   PathEdge,
 } from "../../api/types";
@@ -40,209 +23,294 @@ import { BudgetConfirm } from "../../components/base/BudgetConfirm";
 import { dataModelFitIdentity } from "../../components/base/dataModelFit";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
 import { DATA_MODEL_LEGEND_ITEMS } from "../../components/base/legendItems";
-import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
-import {
-  MetricsPopover,
-  ViewContextChip,
-  ViewContextPath,
-  ViewShell,
-} from "../../components/shell/ViewShell";
+import { DirectedHandles, GraphStage, RowPortHandles, type RowPortHandle } from "../../components/shell/GraphStage";
+import { MetricsPopover, ViewContextPath, ViewShell, type MetricItem } from "../../components/shell/ViewShell";
 import { useData } from "../../hooks/useData";
 import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { useInteractiveGraph } from "../../hooks/useInteractiveGraph";
 import {
-  DATA_TABLE_SIZE,
-  DATA_TABLE_SIZE_ERD,
-  dataModelLayoutGraph,
-  dataModelLayoutOptions,
+  L1_TABLE_HEIGHT,
+  L1_TABLE_WIDTH,
+  L3_COOP_HEIGHT,
+  L3_COOP_WIDTH,
+  L3_DOMAIN_PAD_BOTTOM,
+  L3_DOMAIN_PAD_TOP,
+  L3_DOMAIN_PAD_X,
+  L3_PARTY_HEIGHT,
+  L3_PARTY_WIDTH,
+  L3_ROW_HEIGHT,
+  L3_TABLE_BOTTOM,
+  L3_TABLE_HEADER,
+  L3_TABLE_WIDTH,
+  buildL3LayoutPlan,
+  l3LayoutOptions,
+  overviewLayoutOptions,
+  overviewRelationEntries,
+  overviewRelationsLayoutGraph,
+  type L3CoopMeta,
+  type L3LayoutPlan,
+  type L3Link,
+  type L3TablePresentation,
+  type L3ReadWriteMeta,
+  type RowPortHandleSpec,
 } from "../../layout/dataModelGraph";
 import { useElkLayout } from "../../layout/useElkLayout";
 import type { ViewRecipe } from "../../state/recipe";
 import { budgetGate } from "../../shared/budgetShared";
 import {
-  DATA_TABLE_COLUMN_ID,
-  dataActiveNodeCount,
+  columnCount,
   dataBudgetAssessment,
   dataContainerKey,
   dataEdgeLabel,
-  dataEdgeLinks,
   dataEdgeTitle,
   dataEdgeVisual,
   dataEmptyState,
-  dataPartySite,
-  dataTableRisks,
+  dataPartyKey,
+  dataSliceFilters,
+  dataTableSecondaryRisks,
+  findDataTable,
   inspectorFromDataParty,
   inspectorFromTable,
-  mergeDataParties,
+  isCoopRelation,
+  mergedTableParties,
   ownershipStatusLabel,
   pathEdgeFromDataEdge,
-  type DataEmptyState,
-} from "../../shared/dataModelShared";
-import { kindIcon, nodeKindLabel, shortPath, type InspectorNode } from "../../shared/ui";
-import {
-  dataSliceFilters,
-  resetDataModelFilters,
-  resolveFocusTable,
+  relatedDataSlice,
   sliceDataModelView,
+  tableRelationEdges,
+  type DataEmptyState,
+  type DataModelSliceFilters,
+  type MergedTableParty,
+} from "../../shared/dataModelShared";
+import { fileName, kindIcon, nodeKindLabel, type InspectorNode } from "../../shared/ui";
+import {
+  backToDataOverview,
+  resetDataModelFilters,
 } from "./dataModelSlice";
 
-type ContainerNode = Node<{ container: DataContainer } & Record<string, unknown>, "dataContainer">;
-type TableColumnNode = Node<
-  { tableCount: number; foreignKeyCount: number } & Record<string, unknown>,
-  "dataTableColumn"
->;
-interface PartySides {
-  sides: DataPartyNode["side"][];
-  sites: Array<{ side: DataPartyNode["side"]; file: string; line: number }>;
-}
-type PartyNode = Node<
-  { party: DataPartyNode; site: { file: string; line: number } } & PartySides & Record<string, unknown>,
-  "dataParty"
->;
-type TableNode = Node<
-  {
-    table: DataTableNode;
-    erd: boolean;
-    focused: boolean;
-    onExpandErd(table: DataTableNode, hops: number): void;
-  } & Record<string, unknown>,
-  "dataTable"
->;
 type GraphNode = Node<Record<string, unknown>>;
-type DataFlowEdge = Edge<RoutedEdgeData>;
 
-function ContainerCard({ data }: NodeProps<ContainerNode>) {
-  const container = data.container;
-  return (
-    <div className="business-container data-container-card">
-      <strong title={container.path}>{container.label}</strong>
-      <span>
-        {container.table_count} 表 · 读 {container.read_table_count} / 写 {container.write_table_count}
-      </span>
-      <small>{container.party_count} 读写方</small>
-      {container.shared_write_count > 0 && (
-        <small className="data-container-risk">⚠ {container.shared_write_count} 张共写表</small>
-      )}
-    </div>
-  );
+interface OverviewTableData {
+  table: DataTableNode;
 }
 
-function TableColumnCard({ data }: NodeProps<TableColumnNode>) {
-  return (
-    <div className="business-container data-table-column-card">
-      <strong>数据表列</strong>
-      <span>{data.tableCount} 张表 · FK {data.foreignKeyCount}</span>
-      <small>数据表集中在此；卡片可展开 1–2 跳外键关系图</small>
-    </div>
-  );
+interface DomainData {
+  label: string;
+  path: string;
+  warning: boolean;
+  partyCount: number;
 }
 
-function PartyCard({ data, selected }: NodeProps<PartyNode>) {
-  const party = data.party;
-  const site = data.site;
-  const sides = data.sides.length > 0 ? data.sides : [party.side];
-  const where = data.sites.length > 1
-    ? data.sites.map((item) => `${item.side === "reader" ? "读" : "写"} ${shortPath(item.file, 26)}:${item.line}`)
-    : [`${shortPath(site.file, 26)}:${site.line}`];
-  return (
-    <div className={`data-party-card side-${party.side} ${selected ? "selected" : ""}`}>
-      <DirectedHandles />
-      <div className="card-kicker">
-        {sides.map((side) => (
-          <span key={side} className={`data-party-role side-${side}`}>
-            {side === "reader" ? "读 READ" : "写 WRITE"}
-          </span>
-        ))}
-        <span>{kindIcon(party.kind)} {nodeKindLabel(party.kind)}</span>
-      </div>
-      <div className="symbol-title"><strong title={party.label}>{party.label}</strong></div>
-      <div className="card-path" title={data.sites.map((item) => `${item.side} ${item.file}:${item.line}`).join(" / ")}>
-        {where.join(" · ")}
-      </div>
-    </div>
-  );
+interface PartyData {
+  entry: MergedTableParty;
 }
 
-function TableCard({ data, selected }: NodeProps<TableNode>) {
-  const table = data.table;
-  const risks = dataTableRisks(table);
-  const implicit = table.is_implicit;
-  const highlighted = selected || data.focused;
-  return (
-    <div
-      className={`data-table-card status-${table.ownership_status} ${table.is_shared_write ? "is-shared-write" : ""} ${implicit ? "is-implicit" : ""} ${highlighted ? "selected" : ""} ${data.focused ? "is-focus-table" : ""}`}
-      style={data.focused ? { outline: "2px solid var(--accent)", outlineOffset: 2 } : undefined}
-    >
-      <DirectedHandles />
-      <div className="card-kicker">
-        <span className="data-table-name" title={`${table.id} · DDL/ORM ${table.file}:${table.line}`}>
-          {table.label}
-        </span>
-        <span className={`data-ownership status-${table.ownership_status}`}>
-          {ownershipStatusLabel(table.ownership_status)}
-        </span>
-      </div>
-      {data.erd && (
-        <span className="data-hop-badge">{table.hop === 0 ? "焦点" : `${table.hop} 跳`}</span>
-      )}
-      {risks.length > 0 && (
-        <div className="data-risks">
-          {risks.map((risk) => (
-            <span key={risk.kind} className={`data-badge risk-${risk.kind}`} title={risk.title}>
-              {risk.label}
-            </span>
-          ))}
-        </div>
-      )}
-      <div
-        className={`data-columns ${table.columns_summary ? "" : "muted"}`}
-        title={table.columns_summary ?? (implicit ? "代码里有读写，但仓库里没有 DDL/ORM 表定义" : "没有列摘要")}
-      >
-        {table.columns_summary ?? (implicit ? "无列摘要（隐式表）" : "无列摘要")}
-      </div>
-      <div className="data-table-meta tabular">
-        <span>读 {table.read_count} / 写 {table.write_count}</span>
-        <span>写入分组 {table.writer_groups.length}</span>
-        <span>外键 ↑{table.foreign_key_out_count} ↓{table.foreign_key_in_count}</span>
-      </div>
-      <div className="data-table-foot">
-        <span className="data-table-src" title={`${table.file}:${table.line}`}>
-          {shortPath(table.file, 22)}:{table.line}
-        </span>
-        <span className="data-table-actions">
-          <button
-            type="button"
-            className="data-expand nodrag"
-            title={`以 ${table.label} 为焦点展开 1 跳外键`}
-            onClick={(event) => {
-              event.stopPropagation();
-              data.onExpandErd(table, 1);
-            }}
-          >展开1跳ERD</button>
-          <button
-            type="button"
-            className="data-expand nodrag"
-            title={`以 ${table.label} 为焦点展开 2 跳外键`}
-            onClick={(event) => {
-              event.stopPropagation();
-              data.onExpandErd(table, 2);
-            }}
-          >展开2跳ERD</button>
-        </span>
-      </div>
-    </div>
-  );
+interface L3TableData {
+  presentation: L3TablePresentation;
+  ports: RowPortHandleSpec[];
+  focused: boolean;
+  onFocusTable(tableId: string): void;
 }
+
+interface CoopCardData {
+  meta: L3CoopMeta;
+  onEvidence(evidence: { function: string; label?: string; file?: string; line: number }): void;
+}
+
+interface RenderedEdgeData extends RoutedEdgeData {
+  edge?: DataModelEdge;
+  readWrite?: L3ReadWriteMeta;
+  coop?: L3CoopMeta;
+}
+
+type DataFlowEdge = Edge<RenderedEdgeData>;
 
 const nodeTypes = {
-  dataContainer: ContainerCard,
-  dataTableColumn: TableColumnCard,
-  dataParty: PartyCard,
-  dataTable: TableCard,
+  dataOverviewTable: OverviewTableCard,
+  dataDomain: DomainCard,
+  dataParty: L3PartyCard,
+  dataL3Table: L3TableCard,
+  dataCoop: CoopCard,
 };
 const edgeTypes = { elk: ElkOrthogonalEdge };
 
-/** 诚实空态：不渲染空画布假装成功；只提供重置筛选，不耦合跨视图调度回调。 */
+/* ------------------------------- 节点组件 -------------------------------- */
+
+function OverviewTableCard({ data, selected }: NodeProps<Node<OverviewTableData & Record<string, unknown>, "dataOverviewTable">>) {
+  const table = data.table;
+  const risks = dataTableSecondaryRisks(table);
+  return (
+    <div
+      className={`data-overview-table-card status-${table.ownership_status} ${selected ? "selected" : ""} ${table.is_shared_write ? "is-shared-write" : ""} ${table.is_implicit ? "is-implicit" : ""}`}
+      style={{ width: L1_TABLE_WIDTH, height: L1_TABLE_HEIGHT }}
+      title={`${table.label} · 单击锁高亮，双击进入单表解剖图`}
+    >
+      <DirectedHandles />
+      <div className="data-overview-table-head">
+        <code>{table.label}</code>
+        <span className={`data-ownership status-${table.ownership_status}`}>{ownershipStatusLabel(table.ownership_status)}</span>
+      </div>
+      <div className="data-overview-table-meta tabular">
+        <span>读 {table.read_count} / 写 {table.write_count}</span>
+        <span>FK {table.foreign_key_out_count + table.foreign_key_in_count}</span>
+      </div>
+      {risks.length > 0 && (
+        <div className="data-risks">
+          {risks.map((risk) => (
+            <span key={risk.kind} className={`data-badge risk-${risk.kind}`} title={risk.title}>{risk.label}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DomainCard({ data }: NodeProps<Node<DomainData & Record<string, unknown>, "dataDomain">>) {
+  return (
+    <div className={`data-domain-group ${data.warning ? "is-warning" : ""}`} title={data.path}>
+      <div className="data-domain-head">
+        <strong>{data.label}</strong>
+        <span>{data.partyCount} 读写方</span>
+      </div>
+    </div>
+  );
+}
+
+function L3PartyCard({ data, selected }: NodeProps<Node<PartyData & Record<string, unknown>, "dataParty">>) {
+  const entry = data.entry;
+  const party = entry.party;
+  const readerFile = entry.reader ? fileName(entry.reader.site.file) : "";
+  const writerFile = entry.writer ? fileName(entry.writer.site.file) : "";
+  const sameFile = Boolean(readerFile && writerFile && readerFile === writerFile);
+  const siteText = entry.sides.map((side) => {
+    const item = side === "reader" ? entry.reader : entry.writer;
+    if (!item) return "";
+    const role = side === "reader" ? "读" : "写";
+    const name = fileName(item.site.file);
+    return side === "writer" && sameFile
+      ? `${role} :${item.site.line}`
+      : `${role} ${name}:${item.site.line}`;
+  }).filter(Boolean).join(" · ");
+  const siteTitle = entry.sides.map((side) => {
+    const item = side === "reader" ? entry.reader : entry.writer;
+    return item ? `${side === "reader" ? "读" : "写"} ${item.site.file}:${item.site.line}` : "";
+  }).filter(Boolean).join(" · ");
+  return (
+    <div
+      className={`data-l3-party ${entry.writer ? "side-writer" : "side-reader"} ${selected ? "selected" : ""}`}
+      style={{ width: L3_PARTY_WIDTH, height: L3_PARTY_HEIGHT }}
+    >
+      <DirectedHandles />
+      <div className="card-kicker">
+        {entry.writer && <span className="data-party-role side-writer">写</span>}
+        {entry.reader && <span className="data-party-role side-reader">读</span>}
+        <span>{kindIcon(party.kind)} {nodeKindLabel(party.kind)}</span>
+      </div>
+      <div className="symbol-title"><strong title={party.label}>{party.label}</strong></div>
+      <div className="card-path" title={siteTitle}>{siteText}</div>
+    </div>
+  );
+}
+
+function L3TableCard({ data, selected }: NodeProps<Node<L3TableData & Record<string, unknown>, "dataL3Table">>) {
+  const { presentation, focused } = data;
+  const table = presentation.table;
+  const risks = dataTableSecondaryRisks(table);
+  return (
+    <div
+      className={`data-l3-card ${focused ? "is-focus-table" : "is-related-table"} status-${table.ownership_status} ${table.is_shared_write ? "is-shared-write" : ""} ${table.is_implicit ? "is-implicit" : ""} ${selected ? "selected" : ""}`}
+      style={{ width: L3_TABLE_WIDTH, height: presentation.height }}
+      data-table-card={table.id}
+    >
+      <DirectedHandles />
+      <RowPortHandles ports={data.ports as RowPortHandle[]} />
+      <header className="data-l3-card-head" style={{ height: L3_TABLE_HEADER }}>
+        <div className="data-l3-card-title">
+          <code title={table.id}>{table.label}</code>
+          <span className={`data-ownership status-${table.ownership_status}`}>{ownershipStatusLabel(table.ownership_status)}</span>
+          {focused && <span className="data-focus-chip">焦点</span>}
+        </div>
+        <div className="data-l3-card-sub">
+          <span className="tabular">读 {table.read_count} / 写 {table.write_count}</span>
+          <span>已知 {columnCount(table)} 列</span>
+          {risks.slice(0, 1).map((risk) => (
+            <span key={risk.kind} className={`data-badge risk-${risk.kind}`} title={risk.title}>{risk.label}</span>
+          ))}
+          {presentation.hiddenCount > 0 && <span className="data-l3-more">+{presentation.hiddenCount} 列</span>}
+          {!focused && (
+            <button
+              type="button"
+              className="data-focus-link nodrag"
+              title={`切换到 ${table.label} 的单表解剖图`}
+              onClick={(event) => {
+                event.stopPropagation();
+                data.onFocusTable(table.id);
+              }}
+            >聚焦 →</button>
+          )}
+        </div>
+      </header>
+      <div className="data-l3-rows">
+        {table.is_implicit ? (
+          <div className="data-l3-row muted" style={{ height: L3_ROW_HEIGHT }}>暂无表结构定义 · 仅检测到代码读写</div>
+        ) : presentation.columns.length === 0 ? (
+          <div className="data-l3-row muted" style={{ height: L3_ROW_HEIGHT }}>暂无列信息</div>
+        ) : presentation.columns.map((column) => (
+          <div
+            key={column.name}
+            className={`data-l3-row ${column.primary_key ? "is-pk" : ""} ${column.foreign_key ? "is-fk" : ""}`}
+            style={{ height: L3_ROW_HEIGHT }}
+            title={`${column.name}: ${column.ty}${column.primary_key ? " · PK" : ""}${column.foreign_key ? " · FK" : ""}`}
+          >
+            <code className="data-l3-col-name">{column.name}</code>
+            <span className="data-l3-col-type">{column.ty}</span>
+            {column.primary_key && <span className="data-l3-col-flag pk">PK</span>}
+            {column.foreign_key && <span className="data-l3-col-flag fk">FK</span>}
+          </div>
+        ))}
+      </div>
+      <span className="data-l3-height-tail" style={{ height: L3_TABLE_BOTTOM }} aria-hidden="true" />
+    </div>
+  );
+}
+
+function CoopCard({ data }: NodeProps<Node<CoopCardData & Record<string, unknown>, "dataCoop">>) {
+  const { meta } = data;
+  const first = meta.evidence[0];
+  const isTx = meta.edge.relation === "co_transaction";
+  return (
+    <div
+      className={`data-coop-card ${isTx ? "is-transaction" : "is-access"}`}
+      style={{ width: L3_COOP_WIDTH, height: L3_COOP_HEIGHT }}
+      data-coop-neighbor={meta.neighborId}
+      title={dataEdgeTitle(meta.edge)}
+    >
+      <DirectedHandles />
+      <div className="data-coop-head">
+        <span className="data-coop-kind">{isTx ? "同事务" : `协同 · ${meta.evidence.length} 函数`}</span>
+        <code>{meta.neighborLabel}</code>
+      </div>
+      {first && (
+        <button
+          type="button"
+          className="data-coop-evidence nodrag"
+          title={`定位到 ${first.file ?? ""}:${first.line}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            data.onEvidence(first);
+          }}
+        >
+          <span>{first.label || first.function}</span>
+          <small className="tabular">{first.file ? `${fileName(first.file)}:${first.line}` : ""}</small>
+        </button>
+      )}
+      {meta.evidence.length > 1 && <small className="data-coop-more">另有 {meta.evidence.length - 1} 个触发函数</small>}
+    </div>
+  );
+}
+
+/* ------------------------------- 空态面板 -------------------------------- */
+
 export function DataEmptyPanel({
   state,
   recipe,
@@ -277,46 +345,17 @@ export function DataEmptyPanel({
       )}
       {state.kind !== "no_source" && (
         <div className="data-empty-actions">
-          <Button variant="primary" onClick={() => onRecipe(resetDataModelFilters(recipe))}>重置筛选</Button>
+          <Button
+            variant="primary"
+            onClick={() => onRecipe(state.kind === "focus_missing" ? backToDataOverview(recipe) : resetDataModelFilters(recipe))}
+          >{state.kind === "focus_missing" ? "返回数据全景" : "重置筛选"}</Button>
         </div>
       )}
     </div>
   );
 }
 
-/**
- * 焦点表视口定位：布局就绪且焦点表变化时，把视口平滑聚焦到该表。
- * 只在 `tableId` / 焦点坐标变化时触发一次；用户之后手动缩放、平移或点 Fit 不会被反复抢视口。
- */
-function FocusTableViewport({
-  tableId,
-  posX,
-  posY,
-}: {
-  tableId: string | null;
-  posX?: number;
-  posY?: number;
-}) {
-  const { fitView } = useReactFlow();
-  const ready = useStore((state) => (
-    tableId !== null && state.width > 0 && state.height > 0 && state.nodeLookup.has(tableId)
-  ));
-  const lastKeyRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!tableId || !ready || posX === undefined || posY === undefined) return;
-    const key = `${tableId}@${Math.round(posX)},${Math.round(posY)}`;
-    if (lastKeyRef.current === key) return;
-    lastKeyRef.current = key;
-    // 让 LayoutFitController 的全图初次适配先结算，再聚焦焦点表。
-    const timer = window.setTimeout(() => {
-      void fitView({ nodes: [{ id: tableId }], padding: 0.35, maxZoom: 1.05, duration: 180 });
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [fitView, posX, posY, ready, tableId]);
-
-  return null;
-}
+/* -------------------------------- 主视图 --------------------------------- */
 
 export interface DataModelViewProps {
   client: DataClient;
@@ -326,8 +365,28 @@ export interface DataModelViewProps {
   onEdge(title: string, links: PathEdge[]): void;
   onImpact?(targetId: string): void;
   onBusinessEmpty?(empty: boolean): void;
-  /** 将当前同代 core 投影上报给装配层供左栏与「表档案」共享（三栏各自经同一 `sliceDataModelView` 切片）。 */
   onDataData?(view: DataModelProjection | null): void;
+}
+
+function mergeSupplement(base: DataModelProjection, extra: DataModelProjection): DataModelProjection {
+  const tables = [...base.tables];
+  for (const table of extra.tables) {
+    const index = tables.findIndex((item) => item.id === table.id);
+    if (index >= 0) tables[index] = table;
+    else tables.push(table);
+  }
+  const parties = [...base.parties];
+  for (const party of extra.parties) {
+    if (!parties.some((item) => item.id === party.id && item.side === party.side)) parties.push(party);
+  }
+  const edges = [...base.edges];
+  for (const edge of extra.edges) {
+    if (!edges.some((item) => item.relation === edge.relation && item.src === edge.src && item.dst === edge.dst
+      && item.file === edge.file && item.line === edge.line && item.source_column === edge.source_column && item.target_column === edge.target_column)) {
+      edges.push(edge);
+    }
+  }
+  return { ...base, tables, parties, edges };
 }
 
 export function DataModelView({
@@ -336,194 +395,284 @@ export function DataModelView({
   onRecipe,
   onNode,
   onEdge,
-  onImpact,
   onBusinessEmpty,
   onDataData,
 }: DataModelViewProps) {
-  const implicitOnly = recipe.dataImplicitOnly === true;
-  const params = useMemo(() => {
-    const base = dataModelParams(recipe);
-    return {
-      ...base,
-      // ownership 的焦点表只做前端高亮/档案聚焦；ERD 才把焦点表交给 core 展开局部邻域。
-      focus_table: recipe.dataMode === "erd" ? recipe.dataFocusTable : null,
-      // 隐式表筛选是纯前端切片；两枚风险芯片互斥，防御外部状态同时置 true。
-      shared_writes_only: implicitOnly ? false : base.shared_writes_only,
-    };
-  }, [recipe, implicitOnly]);
+  const params = useMemo(() => dataModelParams(recipe), [
+    recipe.dataHideTests,
+    recipe.filters.extracted_only,
+    recipe.dataScope,
+    recipe.dataSharedWritesOnly,
+    recipe.dataLimit,
+  ]);
   const paramsKey = useMemo(() => JSON.stringify(params), [params]);
   const query = useData(() => client.dataModel(params), [client, paramsKey]);
   const raw = query.data;
 
-  const sliceFilters = useMemo(() => dataSliceFilters(recipe), [
+  useEffect(() => { onDataData?.(raw); }, [raw, onDataData]);
+  useEffect(() => () => onDataData?.(null), [onDataData]);
+
+  const sliceFilters = useMemo<DataModelSliceFilters>(() => dataSliceFilters(recipe), [
     recipe.dataSearch,
     recipe.dataImplicitOnly,
     recipe.dataSharedWritesOnly,
   ]);
-  const projected = useMemo(
-    () => (raw ? sliceDataModelView(raw, sliceFilters) : null),
-    [raw, sliceFilters],
+  const filteredView = useMemo(() => (raw ? sliceDataModelView(raw, sliceFilters) : null), [raw, sliceFilters]);
+  const inTable = recipe.dataDisplay === "table";
+  const needsSupplement = Boolean(raw?.truncated && inTable && recipe.dataFocusTable);
+  const supplementKey = needsSupplement
+    ? JSON.stringify({ ...params, focus_table: recipe.dataFocusTable, erd_hops: 1 })
+    : "";
+  const supplement = useData(
+    () => (needsSupplement && recipe.dataFocusTable
+      ? client.dataModel({ ...params, focus_table: recipe.dataFocusTable, erd_hops: 1 })
+      : Promise.resolve(null)),
+    [client, supplementKey],
   );
+  const displayView = useMemo<DataModelProjection | null>(() => {
+    if (!raw) return null;
+    return needsSupplement && supplement.data ? mergeSupplement(raw, supplement.data) : raw;
+  }, [raw, needsSupplement, supplement.data]);
 
-  // 向装配层同步同代 core 投影（loading/error 时为 null；搜索/隐式切片由各栏用同一纯函数派生，
-  // 既不重发 core 请求，也不把「搜索 0 命中」误报成仓库没有数据表导致顶栏菜单灰掉），卸载时清空。
-  useEffect(() => {
-    onDataData?.(raw);
-  }, [raw, onDataData]);
-  useEffect(() => () => onDataData?.(null), [onDataData]);
-
-  const coreEmpty = useMemo(
-    () => (raw ? dataEmptyState(raw, recipe) : null),
-    [raw, recipe],
-  );
-  const empty = useMemo<DataEmptyState | null>(() => {
-    if (!projected) return null;
-    if (coreEmpty) return coreEmpty;
-    if (projected.tables.length > 0) return null;
-    const applied: string[] = [];
-    if ((recipe.dataSearch ?? "").trim()) applied.push(`搜索「${(recipe.dataSearch ?? "").trim()}」`);
-    if (implicitOnly) applied.push("仅隐式表");
-    if (recipe.dataSharedWritesOnly && !implicitOnly) applied.push("仅多域共写");
-    return {
-      kind: "filtered",
-      title: "当前筛选条件下没有匹配的数据表",
-      detail: applied.length > 0
-        ? `已生效筛选：${applied.join("、")}。清空搜索或取消风险芯片即可恢复真实投影。`
-        : "当前切片没有保留任何数据表；重置筛选后重新请求真实投影。",
-      hints: [],
-      sources: [],
-    };
-  }, [projected, coreEmpty, recipe.dataSearch, recipe.dataSharedWritesOnly, implicitOnly]);
-  const hasEmpty = empty !== null;
+  const coreEmpty = useMemo(() => (raw ? dataEmptyState(raw, recipe) : null), [raw, recipe]);
   const noSource = coreEmpty?.kind === "no_source";
+  useEffect(() => { onBusinessEmpty?.(noSource); }, [noSource, onBusinessEmpty]);
 
-  useEffect(() => {
-    onBusinessEmpty?.(noSource);
-  }, [noSource, onBusinessEmpty]);
+  const focus = useMemo(
+    () => (inTable && displayView ? findDataTable(displayView.tables, recipe.dataFocusTable) : null),
+    [inTable, displayView, recipe.dataFocusTable],
+  );
+  const focusId = focus?.id ?? null;
 
-  const [fitRequest, setFitRequest] = useState(0);
   const { direction, toggleDirection } = useGraphDirection("RIGHT");
-  const assessment = useMemo(() => (projected ? dataBudgetAssessment(projected) : null), [projected]);
+  const [fitRequest, setFitRequest] = useState(0);
   const [forcedData, setForcedData] = useState<DataModelProjection | null>(null);
-  const gate = budgetGate(assessment, forcedData !== null && forcedData === projected);
+  const assessment = useMemo(
+    () => (filteredView && recipe.dataDisplay === "overview" ? dataBudgetAssessment(filteredView) : null),
+    [filteredView, recipe.dataDisplay],
+  );
+  const gate = budgetGate(assessment, forcedData !== null && forcedData === filteredView);
   const budgetHolds = gate !== "render";
 
-  const graph = useMemo(
-    () => (projected && !budgetHolds && !hasEmpty && projected.tables.length > 0
-      ? dataModelLayoutGraph(projected)
-      : null),
-    [hasEmpty, budgetHolds, projected],
-  );
-  const layoutOptions = useMemo(() => dataModelLayoutOptions(direction), [direction]);
-  const layout = useElkLayout(graph, layoutOptions);
-  const links = useMemo(() => (projected ? dataEdgeLinks(projected) : []), [projected]);
-  const focusTable = useMemo(
-    () => resolveFocusTable(projected, recipe.dataFocusTable),
-    [projected, recipe.dataFocusTable],
-  );
-  const focusTableId = focusTable?.id ?? null;
+  // 「只看精确连线」开启时不展示推断业务协同边（L1 兜底与 L3 下区同样受约束）。
+  const relationsSource = useMemo<DataModelProjection | null>(() => {
+    if (!displayView) return null;
+    if (!recipe.filters.extracted_only) return displayView;
+    return { ...displayView, edges: displayView.edges.filter((edge) => !isCoopRelation(edge)) };
+  }, [displayView, recipe.filters.extracted_only]);
 
-  const expandErd = useCallback((table: DataTableNode, hops: number) => {
-    const nextHops = hops === 2 ? 2 : 1;
-    if (recipe.dataMode === "erd" && recipe.dataFocusTable === table.id && recipe.dataErdHops === nextHops) {
-      return;
-    }
-    onRecipe({
-      ...recipe,
-      dataMode: "erd",
-      dataFocusTable: table.id,
-      dataErdHops: nextHops,
-    });
+  const l3Plan = useMemo<L3LayoutPlan | null>(() => {
+    if (!inTable || !relationsSource || !focus) return null;
+    const slice = relatedDataSlice(relationsSource, focus.id, 1);
+    return buildL3LayoutPlan(relationsSource, slice, direction);
+  }, [inTable, relationsSource, focus, direction]);
+
+  const overviewGraph = useMemo(() => {
+    if (inTable || !filteredView || filteredView.tables.length === 0) return null;
+    return overviewRelationsLayoutGraph(filteredView, direction, recipe.filters.extracted_only);
+  }, [inTable, filteredView, direction, recipe.filters.extracted_only]);
+
+  const layoutGraph = inTable ? (l3Plan?.graph ?? null) : overviewGraph;
+  const layoutOptions = useMemo(
+    () => (inTable ? l3LayoutOptions(direction) : overviewLayoutOptions(direction)),
+    [inTable, direction],
+  );
+  const layout = useElkLayout(budgetHolds ? null : layoutGraph, layoutOptions);
+
+  const focusTable = useCallback((tableId: string) => {
+    if (recipe.dataDisplay === "table" && recipe.dataFocusTable === tableId) return;
+    onRecipe({ ...recipe, dataDisplay: "table", dataFocusTable: tableId });
   }, [onRecipe, recipe]);
 
+  const onEvidence = useCallback((evidence: { function: string; label?: string; file?: string; line: number }) => {
+    onNode({
+      id: evidence.function,
+      label: evidence.label || evidence.function,
+      kind: "function",
+      file: evidence.file ?? "",
+      line: evidence.line,
+      end_line: evidence.line,
+    });
+  }, [onNode]);
+
   const baseNodes = useMemo<GraphNode[]>(() => {
-    if (!projected || budgetHolds) return [];
-    const erd = projected.mode === "erd";
-    const result: GraphNode[] = [];
-    const tableSize = erd ? DATA_TABLE_SIZE_ERD : DATA_TABLE_SIZE;
-    const columnPosition = layout.positions[DATA_TABLE_COLUMN_ID];
-    if (!erd) {
-      for (const container of projected.containers) {
-        const key = dataContainerKey(container.id);
-        const position = layout.positions[key];
+    if (budgetHolds) return [];
+    if (!inTable) {
+      if (!filteredView || !overviewGraph) return [];
+      const nodes: GraphNode[] = [];
+      for (const table of filteredView.tables) {
+        const position = layout.positions[table.id];
         if (!position) continue;
-        result.push({
-          id: key,
-          type: "dataContainer",
+        nodes.push({
+          id: table.id,
+          type: "dataOverviewTable",
           position: { x: position.x, y: position.y },
-          width: position.width,
-          height: position.height,
-          zIndex: 0,
-          data: { container },
+          width: position.width || L1_TABLE_WIDTH,
+          height: position.height || L1_TABLE_HEIGHT,
+          data: { table },
         });
       }
-      if (columnPosition) {
-        result.push({
-          id: DATA_TABLE_COLUMN_ID,
-          type: "dataTableColumn",
-          position: { x: columnPosition.x, y: columnPosition.y },
-          width: columnPosition.width,
-          height: columnPosition.height,
-          zIndex: 0,
-          data: {
-            tableCount: projected.tables.length,
-            foreignKeyCount: projected.summary.foreign_key_count,
-          },
-        });
-      }
+      return nodes;
     }
-    for (const table of projected.tables) {
-      const position = layout.positions[table.id];
-      if (!position || (!erd && !columnPosition)) continue;
-      const focused = focusTableId === table.id;
-      result.push({
-        id: table.id,
-        type: "dataTable",
-        position: { x: position.x, y: position.y },
-        width: position.width || tableSize.width,
-        height: position.height || tableSize.height,
-        ...(erd ? {} : { parentId: DATA_TABLE_COLUMN_ID, extent: "parent" as const }),
-        zIndex: focused ? 3 : 1,
-        selected: focused,
-        data: { table, erd, focused, onExpandErd: expandErd },
+    if (!l3Plan || !displayView || !focus) return [];
+    const nodes: GraphNode[] = [];
+    const entries = mergedTableParties(displayView, focus);
+    const entryByNode = new Map(entries.map((entry) => [dataPartyKey(entry.party), entry]));
+    const containers = new Map(displayView.containers.map((container) => [container.id, container]));
+    // ELK 以扁平分区排出左列读写方；这里按业务域成员的包围盒合成 React Flow 父容器。
+    const domainOrigins = new Map<string, { x: number; y: number }>();
+    for (const domain of l3Plan.domains) {
+      const members = domain.partyIds
+        .map((partyId) => layout.positions[partyId])
+        .filter((position): position is NonNullable<typeof position> => Boolean(position));
+      if (members.length === 0) continue;
+      const firstEntry = entries.find((entry) => dataContainerKey(entry.containerId) === domain.id);
+      if (!firstEntry) continue;
+      const minX = Math.min(...members.map((member) => member.x));
+      const minY = Math.min(...members.map((member) => member.y));
+      const maxX = Math.max(...members.map((member) => member.x + (member.width || L3_PARTY_WIDTH)));
+      const maxY = Math.max(...members.map((member) => member.y + (member.height || L3_PARTY_HEIGHT)));
+      const x = minX - L3_DOMAIN_PAD_X;
+      const y = minY - L3_DOMAIN_PAD_TOP;
+      const width = maxX - minX + L3_DOMAIN_PAD_X * 2;
+      const height = maxY - minY + L3_DOMAIN_PAD_TOP + L3_DOMAIN_PAD_BOTTOM;
+      domainOrigins.set(domain.id, { x, y });
+      const container = containers.get(domain.containerId);
+      const label = container?.label ?? firstEntry.group.split("/").filter(Boolean).pop() ?? firstEntry.group;
+      const warning = focus.is_shared_write && focus.writer_groups.includes(firstEntry.group);
+      nodes.push({
+        id: domain.id,
+        type: "dataDomain",
+        position: { x, y },
+        width,
+        height,
+        zIndex: 0,
+        selectable: false,
+        data: { label, path: container?.path ?? firstEntry.group, warning, partyCount: domain.partyIds.length } satisfies DomainData,
       });
     }
-    if (!erd) {
-      for (const merged of mergeDataParties(projected.parties)) {
-        const primary = merged.primary;
-        const position = layout.positions[merged.key];
-        const parentKey = dataContainerKey(primary.container_id);
-        if (!position || !layout.positions[parentKey]) continue;
+    for (const entry of entries) {
+      const id = dataPartyKey(entry.party);
+      const absolute = layout.positions[id];
+      const parentId = dataContainerKey(entry.containerId);
+      const origin = domainOrigins.get(parentId);
+      if (!absolute || !origin) continue;
+      nodes.push({
+        id,
+        type: "dataParty",
+        position: { x: absolute.x - origin.x, y: absolute.y - origin.y },
+        width: absolute.width || L3_PARTY_WIDTH,
+        height: absolute.height || L3_PARTY_HEIGHT,
+        parentId,
+        extent: "parent",
+        zIndex: 2,
+        data: { entry: entryByNode.get(id) ?? entry } satisfies PartyData,
+      });
+    }
+    const tableIds = [focus.id, ...l3Plan.slice.related.map((item) => item.table.id)];
+    for (const tableId of tableIds) {
+      const position = layout.positions[tableId];
+      const presentation = l3Plan.presentations.get(tableId);
+      if (!position || !presentation) continue;
+      nodes.push({
+        id: tableId,
+        type: "dataL3Table",
+        position: { x: position.x, y: position.y },
+        width: position.width || L3_TABLE_WIDTH,
+        height: position.height || presentation.height,
+        zIndex: tableId === focus.id ? 3 : 1,
+        data: {
+          presentation,
+          ports: l3Plan.portsByTable.get(tableId) ?? [],
+          focused: tableId === focus.id,
+          onFocusTable: focusTable,
+        } satisfies L3TableData,
+      });
+    }
+    for (const [id, meta] of l3Plan.coopCards) {
+      const position = layout.positions[id];
+      if (!position) continue;
+      nodes.push({
+        id,
+        type: "dataCoop",
+        position: { x: position.x, y: position.y },
+        width: position.width || L3_COOP_WIDTH,
+        height: position.height || L3_COOP_HEIGHT,
+        zIndex: 1,
+        data: { meta, onEvidence } satisfies CoopCardData,
+      });
+    }
+    return nodes;
+  }, [budgetHolds, displayView, filteredView, focus, focusTable, inTable, l3Plan, layout.positions, onEvidence, overviewGraph]);
+
+  const baseEdges = useMemo<DataFlowEdge[]>(() => {
+    if (budgetHolds) return [];
+    const placedNodes = new Set(baseNodes.map((node) => node.id));
+    if (!inTable) {
+      if (!filteredView) return [];
+      const result: DataFlowEdge[] = [];
+      for (const { edge, id } of overviewRelationEntries(filteredView, recipe.filters.extracted_only)) {
+        if (!placedNodes.has(edge.src) || !placedNodes.has(edge.dst)) continue;
+        const route = layout.edges[id];
+        const visual = dataEdgeVisual(edge);
         result.push({
-          id: merged.key,
-          type: "dataParty",
-          position: { x: position.x, y: position.y },
-          width: position.width,
-          height: position.height,
-          parentId: parentKey,
-          extent: "parent",
-          zIndex: 2,
+          id,
+          type: "elk",
+          source: edge.src,
+          target: edge.dst,
           data: {
-            party: primary,
-            site: dataPartySite(projected, primary),
-            sides: merged.sides,
-            sites: merged.parties.map((item) => ({ side: item.side, ...dataPartySite(projected, item) })),
+            ...edge,
+            ...(route ? { route } : {}),
+            arrow: visual.arrow,
+            labelClass: `edge-${edge.relation}`,
+          },
+          label: dataEdgeLabel(edge),
+          className: `data-edge data-edge-${edge.relation}`,
+          style: {
+            stroke: visual.stroke,
+            strokeWidth: visual.strokeWidth,
+            opacity: visual.opacity,
+            ...(visual.strokeDasharray ? { strokeDasharray: visual.strokeDasharray } : {}),
           },
         });
       }
+      return result;
     }
-    return result;
-  }, [budgetHolds, expandErd, focusTableId, layout.positions, projected]);
-
-  const baseEdges = useMemo<DataFlowEdge[]>(() => {
-    if (!projected || budgetHolds) return [];
-    const placed = new Set(baseNodes.map((node) => node.id));
-    return links
-      .filter((link) => placed.has(link.source) && placed.has(link.target))
-      .map((link) => {
-        const route = layout.edges[link.id];
+    if (!l3Plan) return [];
+    const result: DataFlowEdge[] = [];
+    for (const link of l3Plan.links as L3Link[]) {
+      if (!placedNodes.has(link.source) || !placedNodes.has(link.target)) continue;
+      const route = layout.edges[link.id];
+      if (link.readWrite) {
+        const rw = link.readWrite;
+        const hasWriter = rw.sides.includes("writer");
+        const visual = dataEdgeVisual({ relation: hasWriter ? "writes_table" : "reads_table", confidence: rw.edge.confidence });
+        result.push({
+          id: link.id,
+          type: "elk",
+          source: link.source,
+          target: link.target,
+          data: {
+            ...rw.edge,
+            ...(route ? { route } : {}),
+            readWrite: rw,
+            arrow: visual.arrow,
+            labelClass: `edge-${hasWriter ? "writes_table" : "reads_table"}`,
+          },
+          label: rw.label,
+          className: `data-edge data-edge-${hasWriter ? "writes_table" : "reads_table"}`,
+          style: {
+            stroke: visual.stroke,
+            strokeWidth: hasWriter ? Math.max(2.1, visual.strokeWidth) : visual.strokeWidth,
+            opacity: visual.opacity,
+            ...(hasWriter ? {} : visual.strokeDasharray ? { strokeDasharray: visual.strokeDasharray } : {}),
+          },
+        });
+        continue;
+      }
+      if (link.coop && link.edge) {
         const visual = dataEdgeVisual(link.edge);
-        return {
+        result.push({
           id: link.id,
           type: "elk",
           source: link.source,
@@ -531,10 +680,12 @@ export function DataModelView({
           data: {
             ...link.edge,
             ...(route ? { route } : {}),
+            edge: link.edge,
+            coop: link.coop,
             arrow: visual.arrow,
             labelClass: `edge-${link.edge.relation}`,
           },
-          label: dataEdgeLabel(link.edge),
+          label: link.label,
           className: `data-edge data-edge-${link.edge.relation}`,
           style: {
             stroke: visual.stroke,
@@ -542,101 +693,138 @@ export function DataModelView({
             opacity: visual.opacity,
             ...(visual.strokeDasharray ? { strokeDasharray: visual.strokeDasharray } : {}),
           },
-        };
-      });
-  }, [baseNodes, budgetHolds, layout.edges, links, projected]);
-
-  const interaction = useInteractiveGraph(baseNodes, baseEdges);
-  const { selectNode, clearSelection } = interaction;
-  const lastSyncedFocusRef = useRef<string | null>(null);
-  useEffect(() => {
-    const previous = lastSyncedFocusRef.current;
-    if (focusTableId === previous) return;
-    lastSyncedFocusRef.current = focusTableId;
-    if (focusTableId && baseNodes.some((node) => node.id === focusTableId)) {
-      selectNode(focusTableId);
-    } else if (previous !== null) {
-      clearSelection();
+        });
+        continue;
+      }
+      if (link.edge) {
+        const visual = dataEdgeVisual(link.edge);
+        result.push({
+          id: link.id,
+          type: "elk",
+          source: link.source,
+          target: link.target,
+          ...(link.sourceHandle ? { sourceHandle: link.sourceHandle } : {}),
+          ...(link.targetHandle ? { targetHandle: link.targetHandle } : {}),
+          data: {
+            ...link.edge,
+            ...(route ? { route } : {}),
+            edge: link.edge,
+            arrow: visual.arrow,
+            labelClass: `edge-${link.edge.relation}`,
+          },
+          label: link.label,
+          className: `data-edge data-edge-${link.edge.relation}`,
+          style: {
+            stroke: visual.stroke,
+            strokeWidth: visual.strokeWidth,
+            opacity: visual.opacity,
+            ...(visual.strokeDasharray ? { strokeDasharray: visual.strokeDasharray } : {}),
+          },
+        });
+      }
     }
-  }, [baseNodes, clearSelection, focusTableId, selectNode]);
+    return result;
+  }, [baseNodes, budgetHolds, filteredView, inTable, l3Plan, layout.edges, recipe.filters.extracted_only]);
 
-  const fitIdentity = useMemo(
-    () => (projected
-      ? dataModelFitIdentity({
-          mode: projected.mode,
-          focusTable: projected.focus_table ?? recipe.dataFocusTable ?? null,
-          hops: projected.erd_hops,
-          nodes: baseNodes,
-          direction,
-        })
-      : null),
-    [baseNodes, direction, projected, recipe.dataFocusTable],
-  );
+  const interaction = useInteractiveGraph<GraphNode, DataFlowEdge>(baseNodes, baseEdges, null, { softNodeFocus: true });
+  // 切换焦点表/返回全景时清除上一张表的画布选中，避免旧节点描边与右栏旧证据残留。
+  const lastFocusRef = useRef<string | null | undefined>(undefined);
+  const clearSelection = interaction.clearSelection;
+  useEffect(() => {
+    if (lastFocusRef.current === focusId) return;
+    lastFocusRef.current = focusId;
+    clearSelection();
+  }, [focusId, clearSelection]);
   const resetLayout = interaction.resetLayout;
   const resetLayoutAndFit = useCallback(() => {
     resetLayout();
     setFitRequest((previous) => previous + 1);
   }, [resetLayout]);
 
-  const focusPosition = focusTableId ? layout.positions[focusTableId] : undefined;
-  const erd = projected?.mode === "erd";
-  const partyCardCount = projected ? mergeDataParties(projected.parties).length : 0;
-  const contextPath = projected ? (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-      <ViewContextPath
-        items={[
-          { label: erd ? "外键关系图" : "读写所有权", title: "当前数据模型投影方式", current: !focusTable },
-          ...(focusTable ? [{ label: focusTable.label, title: focusTable.id, current: true }] : []),
-        ]}
+  const fitIdentity = useMemo(() => (
+    layoutGraph && baseNodes.length > 0
+      ? dataModelFitIdentity({
+        mode: recipe.dataDisplay,
+        focusTable: focusId,
+        hops: 1,
+        nodes: baseNodes,
+        direction,
+      })
+      : null
+  ), [layoutGraph, baseNodes, recipe.dataDisplay, focusId, direction]);
+
+  /* ------------------------------ 头部与控制 ----------------------------- */
+  const projectedForHeader = inTable ? displayView : filteredView;
+  const focusRelations = inTable && focus && relationsSource ? tableRelationEdges(relationsSource, focus) : null;
+  const overviewMetrics: MetricItem[] = filteredView ? (() => {
+    const summary = filteredView.summary;
+    const tx = summary.co_transaction_count ?? 0;
+    const access = summary.co_access_count ?? 0;
+    return [
+      { label: "总表数", value: summary.total_tables },
+      { label: "单域持有", value: summary.single_owner_count, tone: "good" },
+      { label: "多域共写", value: summary.shared_write_count, tone: summary.shared_write_count > 0 ? "risk" : "muted" },
+      { label: "隐式表", value: summary.implicit_count, tone: summary.implicit_count > 0 ? "warn" : "muted" },
+      { label: "显式外键 FK", value: summary.foreign_key_count ?? 0, hint: "Schema 外键实线" },
+      { label: "SQL JOIN", value: summary.sql_join_count ?? 0, hint: "源码 JOIN ON 列级实线" },
+      {
+        label: "业务协同",
+        value: recipe.filters.extracted_only ? 0 : tx + access,
+        hint: recipe.filters.extracted_only ? "只看精确连线已隐藏推断协同" : `同事务 ${tx} · 同函数共读 ${access}`,
+      },
+    ];
+  })() : [];
+  const focusMetrics: MetricItem[] = focus && focusRelations ? (() => {
+    const tx = focusRelations.coop.filter((item) => item.edge.relation === "co_transaction").length;
+    const access = focusRelations.coop.filter((item) => item.edge.relation === "co_access").length;
+    return [
+      {
+        label: "所有权状态",
+        value: ownershipStatusLabel(focus.ownership_status),
+        tone: focus.is_shared_write ? "risk" : focus.is_implicit ? "warn" : "good",
+      },
+      { label: "读调用", value: focus.read_count },
+      { label: "写调用", value: focus.write_count },
+      { label: "写入域", value: focus.writer_groups.length },
+      { label: "已知列", value: columnCount(focus) },
+      { label: "外键 ↑引用", value: focus.foreign_key_out_count, hint: "本表 → 父表" },
+      { label: "外键 ↓被引用", value: focus.foreign_key_in_count, hint: "子表 → 本表" },
+      { label: "业务协同", value: focusRelations.coop.length, hint: `同事务 ${tx} · 同函数 ${access}` },
+    ];
+  })() : [];
+
+  const summaryPopover = projectedForHeader && !noSource ? (
+    inTable && focus ? (
+      <MetricsPopover
+        title="单表解剖图指标"
+        summary={`读 ${focus.read_count} · 写 ${focus.write_count}`}
+        metrics={focusMetrics}
       />
-      {focusTable && (
-        <ViewContextChip
-          label={erd ? "焦点表" : "已选表"}
-          value={focusTable.label}
-          clearLabel="清除焦点表"
-          onClear={() => onRecipe({ ...recipe, dataFocusTable: null })}
-        />
-      )}
-    </div>
+    ) : filteredView ? (
+      <MetricsPopover
+        title="数据全景指标"
+        summary={`${filteredView.summary.total_tables} 表 · ${filteredView.summary.shared_write_count} 共写`}
+        metrics={overviewMetrics}
+      />
+    ) : undefined
   ) : undefined;
 
-  const summaryPill = projected && !noSource ? (
-    <MetricsPopover
-      title="数据模型摘要"
-      summary={erd
-        ? `${projected.tables.length} 表 · ${projected.summary.foreign_key_count} 外键 · ${projected.summary.shared_write_count} 共写`
-        : `${projected.tables.length} 表 · ${partyCardCount} 读写方 · ${projected.summary.shared_write_count} 共写`}
-      metrics={[
-        { label: "当前切片表数", value: projected.tables.length, hint: "与左栏表目录、主画布表格严格同一口径" },
-        { label: "多域共写风险", value: projected.summary.shared_write_count, hint: "被 ≥2 个顶层业务分组写入的表", tone: projected.summary.shared_write_count > 0 ? "warn" : "default" },
-        { label: "隐式表", value: projected.summary.implicit_count, hint: "代码有读写但无 DDL/ORM 定义" },
-        { label: "单域持有表", value: projected.summary.single_owner_count },
-        { label: "只读表", value: projected.summary.read_only_count },
-        { label: "外键关系", value: projected.summary.foreign_key_count, hint: "外键（子表 → 父表），仅统计两端都在切片内的真实外键" },
-        { label: "读写方（合并同函数）", value: partyCardCount, hint: erd ? "ERD 模式不输出读写方卡片" : "同一函数既读又写只算一张卡" },
-        { label: "上游 core 总量（限量前）", value: raw?.summary.total_tables ?? 0, hint: projected.truncated ? `上游表预算上限 ${recipe.dataLimit} 已截断` : "上游未截断", tone: projected.truncated ? "warn" : "default" },
-        { label: "当前焦点表", value: focusTable?.label ?? projected.focus_table ?? "未指定", hint: erd ? `${projected.erd_hops} 跳局部外键邻域` : "点击左栏目录或表卡聚焦" },
-        { label: "图活跃节点", value: dataActiveNodeCount(projected) },
-      ]}
-    >
-      {projected.truncated && (
-        <div className="metrics-note">
-          上游投影按表预算截断（当前已展示 {projected.tables.length} 张切片表）；可通过搜索或风险筛选缩小范围。
-        </div>
-      )}
-    </MetricsPopover>
+  const contextPath = projectedForHeader ? (
+    <ViewContextPath
+      items={inTable && focus
+        ? [
+          {
+            label: "数据全景",
+            title: "返回 L1 数据全景",
+            onClick: () => onRecipe(backToDataOverview(recipe)),
+          },
+          { label: focus.label, title: focus.id, current: true },
+        ]
+        : [{ label: "数据全景", title: "L1 数据全景", current: true }]}
+    />
   ) : undefined;
 
-  const primaryAction = focusTable ? (
-    <button
-      type="button"
-      className="view-action"
-      title={`以 ${focusTable.label} 为震源运行影响面查询`}
-      onClick={() => onImpact?.(focusTable.id)}
-    >影响面</button>
-  ) : undefined;
-
-  const hints = projected && !empty ? projected.hints : [];
+  const hints = filteredView && !coreEmpty ? filteredView.hints : [];
   const banner = hints.length > 0 ? (
     <div className="view-banner warning" role="status">
       {hints.map((hint, index) => <span key={`${index}-${hint}`}>！{hint}</span>)}
@@ -645,90 +833,134 @@ export function DataModelView({
 
   if (query.error) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
+      <ViewShell className="data-model-view" ariaLabel="数据模型" {...(contextPath ? { contextPath } : {})}>
         <div className="view-message error">数据模型查询失败：{query.error}</div>
       </ViewShell>
     );
   }
-  if (!projected || query.loading) {
+  if (!raw || query.loading) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
+      <ViewShell className="data-model-view" ariaLabel="数据模型" {...(contextPath ? { contextPath } : {})}>
         <div className="view-message"><span className="spinner" />正在投影数据模型…</div>
       </ViewShell>
     );
   }
+  if (coreEmpty) {
+    return (
+      <ViewShell className="data-model-view" ariaLabel="数据模型">
+        <div className="data-model-canvas"><DataEmptyPanel state={coreEmpty} recipe={recipe} onRecipe={onRecipe} /></div>
+      </ViewShell>
+    );
+  }
+
+  const filteredEmpty = !inTable && filteredView !== null && filteredView.tables.length === 0;
+  const missingFocus = inTable && focus === null;
+  const legendItems = DATA_MODEL_LEGEND_ITEMS;
 
   return (
     <ViewShell
       className="data-model-view"
       ariaLabel="数据模型"
       {...(contextPath ? { contextPath } : {})}
-      {...(summaryPill ? { summaryPill } : {})}
-      {...(primaryAction ? { primaryAction } : {})}
+      {...(summaryPopover ? { summaryPill: summaryPopover } : {})}
       {...(banner ? { banner } : {})}
     >
-      <div className="data-model-canvas">
+      <div className="data-model-canvas" data-data-display={recipe.dataDisplay}>
         {gate === "block" ? (
           <div className="view-message error">{assessment?.message}</div>
         ) : gate === "confirm" ? (
-          <BudgetConfirm message={assessment?.message ?? ""} onForce={() => setForcedData(projected)} />
-        ) : empty ? (
-          <DataEmptyPanel state={empty} recipe={recipe} onRecipe={onRecipe} />
+          <BudgetConfirm message={assessment?.message ?? ""} onForce={() => setForcedData(filteredView)} />
+        ) : filteredEmpty && filteredView ? (
+          <DataEmptyPanel
+            state={{
+              kind: "filtered",
+              title: "当前筛选条件下没有匹配的数据表",
+              detail: "搜索与风险芯片同时作用于左栏目录与 L1 数据全景；清空搜索或取消风险芯片即可恢复。",
+              hints: [],
+              sources: [],
+            }}
+            recipe={recipe}
+            onRecipe={onRecipe}
+          />
+        ) : missingFocus ? (
+          <DataEmptyPanel
+            state={{
+              kind: "focus_missing",
+              title: "当前焦点表不在投影里",
+              detail: "可能被截断或已从仓库移除；返回数据全景重新选择表。",
+              hints: [],
+              sources: [],
+            }}
+            recipe={recipe}
+            onRecipe={onRecipe}
+          />
         ) : layout.loading ? (
-          <div className="view-message"><span className="spinner" />正在布局{erd ? "局部外键关系图" : "读写所有权图"}…</div>
+          <div className="view-message"><span className="spinner" />正在布局{inTable ? "单表解剖图" : "数据全景"}…</div>
         ) : layout.error ? (
           <div className="view-message error">ELK 布局失败：{layout.error}</div>
         ) : (
           <GraphStage<GraphNode, DataFlowEdge>
             nodes={interaction.nodes}
             edges={interaction.edges}
-            nodeTypes={nodeTypes}
+            nodeTypes={nodeTypes as unknown as import("@xyflow/react").NodeTypes}
             edgeTypes={edgeTypes}
             interaction={interaction}
-            onPaneClick={() => {
-              if (recipe.dataMode !== "erd" && recipe.dataFocusTable) {
-                onRecipe({ ...recipe, dataFocusTable: null });
-              }
-            }}
             onReset={resetLayoutAndFit}
             onNodeClick={(node) => {
-              const payload = node.data as {
-                table?: DataTableNode;
-                party?: DataPartyNode;
-              };
+              const payload = node.data as Partial<L3TableData & PartyData & OverviewTableData & CoopCardData>;
+              if (payload.presentation) {
+                onNode(inspectorFromTable(payload.presentation.table));
+                return;
+              }
               if (payload.table) {
-                onRecipe({
-                  ...recipe,
-                  dataFocusTable: payload.table.id,
-                  ...(recipe.dataMode === "erd" ? { dataErdHops: recipe.dataErdHops === 2 ? 2 : 1 } : {}),
-                });
                 onNode(inspectorFromTable(payload.table));
                 return;
               }
-              if (payload.party) {
-                onNode(inspectorFromDataParty(projected, payload.party));
+              if (payload.entry) {
+                const entry = payload.entry;
+                const primary = entry.writer ?? entry.reader;
+                if (primary) onNode(inspectorFromDataParty(displayView ?? filteredView!, primary.party));
+                return;
               }
+              if (payload.meta?.evidence?.[0]) onEvidence(payload.meta.evidence[0]);
+            }}
+            onNodeDoubleClick={(node) => {
+              const payload = node.data as Partial<L3TableData & OverviewTableData>;
+              if (payload.table) {
+                focusTable(payload.table.id);
+                return;
+              }
+              if (payload.presentation && !payload.focused) focusTable(payload.presentation.table.id);
             }}
             onEdgeClick={(edge) => {
-              const model = edge.data as (DataModelEdge & RoutedEdgeData) | undefined;
-              if (model) onEdge(dataEdgeTitle(model), [pathEdgeFromDataEdge(model)]);
+              const model = edge.data as RenderedEdgeData | undefined;
+              if (!model) return;
+              if (model.readWrite) {
+                const rw = model.readWrite;
+                const title = `${rw.label} · ${rw.partyLabel} → ${inTable && focus ? focus.label : ""}`;
+                onEdge(title, [pathEdgeFromDataEdge(rw.edge)]);
+                return;
+              }
+              if (model.coop) {
+                const evidence = model.coop.evidence[0];
+                if (evidence) onEvidence(evidence);
+                else if (model.coop.edge) onEdge(dataEdgeTitle(model.coop.edge), [pathEdgeFromDataEdge(model.coop.edge)]);
+                return;
+              }
+              const actual = model.edge ?? (model as unknown as DataModelEdge);
+              if (actual?.relation) onEdge(dataEdgeTitle(actual), [pathEdgeFromDataEdge(actual)]);
             }}
             legendTitle="数据模型图例"
-            legendItems={DATA_MODEL_LEGEND_ITEMS}
+            legendItems={legendItems}
             layoutDirection={{ direction, onToggle: toggleDirection }}
             fitIdentity={fitIdentity}
             fitRequest={fitRequest}
-            fitPadding={0.08}
-            miniMap={baseNodes.length > 6}
+            fitPadding={0.1}
+            miniMap={inTable ? baseNodes.length > 12 : baseNodes.length > 6}
             miniMapLabel="数据模型缩略图"
-            minZoom={0.04}
+            minZoom={0.06}
             maxZoom={1.8}
-          >
-            <FocusTableViewport
-              tableId={focusTableId}
-              {...(focusPosition ? { posX: focusPosition.x, posY: focusPosition.y } : {})}
-            />
-          </GraphStage>
+          />
         )}
       </div>
     </ViewShell>

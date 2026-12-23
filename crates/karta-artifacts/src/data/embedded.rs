@@ -17,7 +17,7 @@
 //! 出现在表位置的占位会变成非法标识符,由 SQL 解析器自然否决。
 
 use karta_index::SourceFile;
-use karta_model::Language;
+use karta_model::{DataRelationKind, Language};
 
 use super::sql::{self};
 use crate::support::builder::Builder;
@@ -500,6 +500,17 @@ fn apply_sql(sql_text: &str, literal: &LiteralSpan, builder: &mut Builder<'_>) {
     for write in facts.writes {
         let line = base_line.saturating_add(write.line.saturating_sub(1));
         builder.write_table(&write.id, line);
+    }
+    for join in facts.joins {
+        let line = base_line.saturating_add(join.line.saturating_sub(1));
+        builder.data_relation(
+            DataRelationKind::SqlJoin,
+            &join.src_table,
+            &join.dst_table,
+            Some(&join.source_column),
+            Some(&join.target_column),
+            line,
+        );
     }
 }
 

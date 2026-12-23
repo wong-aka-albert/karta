@@ -67,7 +67,8 @@ export function exportParams(recipe: ViewRecipe, format: ExportFormat): ExportPa
       // 旧版领域类型模型前端视图已下线；保留后端旧导出视图的纯透传兼容。
       return base;
     case "data_model":
-      return { ...base, scope: recipe.dataScope, mode: recipe.dataMode };
+      // 导出协议仍消费旧 mode 字样；v2 的 L1 全景对应全量表投影，L3 对应聚焦表。
+      return { ...base, scope: recipe.dataScope, mode: recipe.dataDisplay === "table" ? "erd" : "ownership" };
     case "reflexion":
       // 业务域边界导出为模块四态规则视图；作用域沿用当前聚焦域。
       return { ...base, scope: recipe.focus };

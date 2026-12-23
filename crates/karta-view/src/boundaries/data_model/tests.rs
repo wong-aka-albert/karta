@@ -283,6 +283,9 @@ fn classifies_single_owner_read_only_shared_write_and_implicit_tables() {
             single_owner_count: 2,
             read_only_count: 2,
             foreign_key_count: 2,
+            sql_join_count: 0,
+            co_transaction_count: 0,
+            co_access_count: 0,
         }
     );
     assert_eq!(view.total_count, 6);

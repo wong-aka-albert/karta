@@ -22,6 +22,7 @@ pub(crate) fn canonical_graph(graph: &Graph) -> Graph {
     let mut canonical = Graph::from_parts(nodes, edges);
     canonical.set_hierarchy(graph.hierarchy().to_vec());
     canonical.set_cochange(graph.cochange.clone());
+    canonical.set_flow_index(graph.flow_index.clone());
     canonical
 }
 

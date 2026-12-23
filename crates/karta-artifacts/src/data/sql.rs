@@ -19,15 +19,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlparser::ast::{
-    AlterTableOperation, ColumnDef, ColumnOption, Expr, FromTable, FunctionArg, FunctionArgExpr,
-    FunctionArguments, IndexColumn, Join, ObjectName, OnConflictAction, OnInsert, Query, Select,
-    SetExpr, Spanned, Statement, TableConstraint, TableFactor, TableObject, TableWithJoins,
-    UpdateTableFromKind,
+    AlterTableOperation, BinaryOperator, ColumnDef, ColumnOption, Expr, FromTable, FunctionArg,
+    FunctionArgExpr, FunctionArguments, IndexColumn, Join, JoinConstraint, JoinOperator,
+    ObjectName, OnConflictAction, OnInsert, Query, Select, SetExpr, Spanned, Statement,
+    TableConstraint, TableFactor, TableObject, TableWithJoins, UpdateTableFromKind,
 };
 use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 
 use karta_index::{canonical_table_name, table_id};
+
+/// 列摘要与结构化列共用的单表上限（放宽自旧的 8 列）。
+pub(crate) const MAX_DATA_COLUMNS: usize = 20;
+
+/// 一张表的结构化列事实（仅 schema 定义可产出）。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ColumnFact {
+    pub name: String,
+    pub ty: String,
+    pub primary_key: bool,
+    pub foreign_key: bool,
+    pub ordinal: u32,
+    pub total_columns: u32,
+    pub line: u32,
+}
 
 /// 一张表的定义事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +51,10 @@ pub(crate) struct TableDef {
     pub id: String,
     /// 定义所在行(表标识符真实出现处)。
     pub line: u32,
-    /// 前 8 列摘要;没有列定义时为 `None`。
+    /// 前 20 列摘要（超出附 `+N 列`）；没有列定义时为 `None`。
     pub signature: Option<String>,
+    /// 结构化列（最多 [`MAX_DATA_COLUMNS`] 列，`total_columns` 保留真实总数）。
+    pub columns: Vec<ColumnFact>,
 }
 
 /// 一次读/写表事实。
@@ -56,7 +73,21 @@ pub(crate) struct ForeignKeyFact {
     pub child: String,
     /// 父表规范 ID。
     pub parent: String,
+    /// 子表外键列（列级/表级声明中的真实列名）。
+    pub source_column: Option<String>,
+    /// 父表被引用列（`REFERENCES parent(col)` 的 col）。
+    pub target_column: Option<String>,
     /// 父表标识符(`REFERENCES <parent>`)真实出现行。
+    pub line: u32,
+}
+
+/// 源码 SQL `JOIN … ON` 中一组等值列绑定。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct JoinFact {
+    pub src_table: String,
+    pub dst_table: String,
+    pub source_column: String,
+    pub target_column: String,
     pub line: u32,
 }
 
@@ -67,6 +98,8 @@ pub(crate) struct SqlFacts {
     pub tables: Vec<TableDef>,
     /// 外键(去重排序)。
     pub foreign_keys: Vec<ForeignKeyFact>,
+    /// SQL JOIN 等值列事实(去重排序)。
+    pub joins: Vec<JoinFact>,
     /// 读表(去重排序)。
     pub reads: Vec<TableUse>,
     /// 写表(去重排序)。
@@ -134,6 +167,7 @@ fn parse_any(source: &str) -> Option<Vec<Statement>> {
 struct FactsBuilder {
     tables: BTreeMap<String, TableDef>,
     foreign_keys: BTreeSet<ForeignKeyFact>,
+    joins: BTreeSet<JoinFact>,
     reads: BTreeSet<TableUse>,
     writes: BTreeSet<TableUse>,
 }
@@ -143,6 +177,7 @@ impl FactsBuilder {
         SqlFacts {
             tables: self.tables.into_values().collect(),
             foreign_keys: self.foreign_keys.into_iter().collect(),
+            joins: self.joins.into_iter().collect(),
             reads: self.reads.into_iter().collect(),
             writes: self.writes.into_iter().collect(),
             parsed,
@@ -153,7 +188,14 @@ impl FactsBuilder {
         self.tables.entry(def.id.clone()).or_insert(def);
     }
 
-    fn foreign_key(&mut self, child: &str, parent: &str, line: u32) {
+    fn foreign_key(
+        &mut self,
+        child: &str,
+        parent: &str,
+        source_column: Option<&str>,
+        target_column: Option<&str>,
+        line: u32,
+    ) {
         if child == parent {
             // 自引用外键没有可落的有向边(核心链接阶段跳过自环),不制造死引用。
             return;
@@ -161,8 +203,17 @@ impl FactsBuilder {
         self.foreign_keys.insert(ForeignKeyFact {
             child: child.to_string(),
             parent: parent.to_string(),
+            source_column: source_column.map(str::to_string),
+            target_column: target_column.map(str::to_string),
             line,
         });
+    }
+
+    fn join(&mut self, fact: JoinFact) {
+        if fact.src_table == fact.dst_table {
+            return;
+        }
+        self.joins.insert(fact);
     }
 
     fn read(&mut self, use_fact: TableUse) {
@@ -279,6 +330,12 @@ fn collect_statement(
                     id: id.clone(),
                     line,
                     signature: table_signature(&create.columns, &create.constraints),
+                    columns: collect_columns(
+                        &create.columns,
+                        &create.constraints,
+                        context,
+                        statement_line(statement, context),
+                    ),
                 });
                 collect_create_table_keys(
                     id,
@@ -460,7 +517,7 @@ enum UseKind {
     Write,
 }
 
-/// 收集 `FROM`/`JOIN` 组合。
+/// 收集 `FROM`/`JOIN` 组合：照旧收集读写，同时从 `ON` 等值条件提取列级 JOIN 事实。
 fn collect_table_with_joins(
     table: &TableWithJoins,
     kind: UseKind,
@@ -470,9 +527,131 @@ fn collect_table_with_joins(
 ) {
     let fallback = context.base_line;
     collect_table_factor(&table.relation, kind, ctes, context, fallback, facts);
+    let mut aliases: BTreeMap<String, (String, String)> = BTreeMap::new();
+    register_factor_alias(&table.relation, &mut aliases, ctes);
     for join in &table.joins {
+        register_factor_alias(&join.relation, &mut aliases, ctes);
         collect_join(join, ctes, context, facts);
+        if let JoinConstraint::On(expr) = join_constraint(join) {
+            collect_join_on(expr, &aliases, context, facts);
+        }
     }
+}
+
+/// 记住表因子可用的限定符：显式别名优先，同时保留物理表名（`schema.table` 的最后一段）。
+fn register_factor_alias(
+    factor: &TableFactor,
+    aliases: &mut BTreeMap<String, (String, String)>,
+    ctes: &BTreeSet<String>,
+) {
+    match factor {
+        TableFactor::Table {
+            name, alias, args, ..
+        } => {
+            if args.is_some() {
+                return;
+            }
+            let Some((id, short)) = canonical_id(name) else {
+                return;
+            };
+            if ctes.contains(&short) {
+                return;
+            }
+            if let Some(alias) = alias {
+                aliases.insert(
+                    alias.name.value.to_ascii_lowercase(),
+                    (id.clone(), short.clone()),
+                );
+            }
+            aliases
+                .entry(short.to_ascii_lowercase())
+                .or_insert((id.clone(), short.clone()));
+            aliases.insert(id.clone(), (id, short));
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            register_factor_alias(&table_with_joins.relation, aliases, ctes);
+        }
+        TableFactor::Pivot { table, .. }
+        | TableFactor::Unpivot { table, .. }
+        | TableFactor::MatchRecognize { table, .. } => register_factor_alias(table, aliases, ctes),
+        _ => {}
+    }
+}
+
+fn join_constraint(join: &Join) -> &JoinConstraint {
+    match &join.join_operator {
+        JoinOperator::Join(c)
+        | JoinOperator::Inner(c)
+        | JoinOperator::Left(c)
+        | JoinOperator::LeftOuter(c)
+        | JoinOperator::Right(c)
+        | JoinOperator::RightOuter(c)
+        | JoinOperator::FullOuter(c)
+        | JoinOperator::Semi(c)
+        | JoinOperator::LeftSemi(c)
+        | JoinOperator::RightSemi(c)
+        | JoinOperator::Anti(c)
+        | JoinOperator::LeftAnti(c)
+        | JoinOperator::RightAnti(c)
+        | JoinOperator::StraightJoin(c)
+        | JoinOperator::AsOf { constraint: c, .. } => c,
+        JoinOperator::CrossJoin | JoinOperator::CrossApply | JoinOperator::OuterApply => {
+            &JoinConstraint::None
+        }
+    }
+}
+
+type AliasScope = BTreeMap<String, (String, String)>;
+
+/// 在一段 `ON` 表达式里递归找 `a.col = b.col`；只认能由当前 FROM/JOIN 别名解析的两侧。
+fn collect_join_on(
+    expr: &Expr,
+    aliases: &AliasScope,
+    context: &Context<'_>,
+    facts: &mut FactsBuilder,
+) {
+    match expr {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => {
+            if let (Some((src, src_col)), Some((dst, dst_col))) = (
+                resolve_column(left, aliases),
+                resolve_column(right, aliases),
+            ) && src != dst
+            {
+                let line = context.span_line(expr.span()).unwrap_or(context.base_line);
+                facts.join(JoinFact {
+                    src_table: src,
+                    dst_table: dst,
+                    source_column: src_col,
+                    target_column: dst_col,
+                    line,
+                });
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            collect_join_on(left, aliases, context, facts);
+            collect_join_on(right, aliases, context, facts);
+        }
+        Expr::Nested(inner) => collect_join_on(inner, aliases, context, facts),
+        _ => {}
+    }
+}
+
+/// 将 `alias.column`（或 `schema.table.column`）解析到真实表 ID 与列名；无别名不猜。
+fn resolve_column(expr: &Expr, aliases: &AliasScope) -> Option<(String, String)> {
+    let parts = match expr {
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => parts,
+        _ => return None,
+    };
+    let column = parts.last()?.value.clone();
+    let qualifier = parts.get(parts.len() - 2)?.value.to_ascii_lowercase();
+    let (table_id, _) = aliases.get(&qualifier)?;
+    Some((table_id.clone(), column))
 }
 
 /// JOIN 的右表恒为读取。
@@ -740,7 +919,7 @@ fn collect_function_args(
     }
 }
 
-/// `CREATE TABLE` 的列级与表级外键。
+/// `CREATE TABLE` 的列级与表级外键（保留源列/目标列绑定）。
 fn collect_create_table_keys(
     child: &str,
     columns: &[ColumnDef],
@@ -757,7 +936,7 @@ fn collect_create_table_keys(
     }
 }
 
-/// 列级 `REFERENCES <parent>`。
+/// 列级 `REFERENCES <parent>(<column>)`。
 fn collect_column_fk(
     child: &str,
     column: &ColumnDef,
@@ -766,16 +945,27 @@ fn collect_column_fk(
     facts: &mut FactsBuilder,
 ) {
     for option in &column.options {
-        if let ColumnOption::ForeignKey { foreign_table, .. } = &option.option
+        if let ColumnOption::ForeignKey {
+            foreign_table,
+            referred_columns,
+            ..
+        } = &option.option
             && let Some((parent, _)) = canonical_id(foreign_table)
         {
             let line = context.name_line(foreign_table, fallback);
-            facts.foreign_key(child, &parent, line);
+            let target = referred_columns.first().map(|ident| ident.value.as_str());
+            facts.foreign_key(
+                child,
+                &parent,
+                Some(column.name.value.as_str()),
+                target,
+                line,
+            );
         }
     }
 }
 
-/// 表级 `FOREIGN KEY (...) REFERENCES <parent>`。
+/// 表级 `FOREIGN KEY (<columns>) REFERENCES <parent>(<columns>)`。
 fn collect_table_constraint_fk(
     child: &str,
     constraint: &TableConstraint,
@@ -783,16 +973,66 @@ fn collect_table_constraint_fk(
     fallback: u32,
     facts: &mut FactsBuilder,
 ) {
-    if let TableConstraint::ForeignKey { foreign_table, .. } = constraint
+    if let TableConstraint::ForeignKey {
+        columns,
+        foreign_table,
+        referred_columns,
+        ..
+    } = constraint
         && let Some((parent, _)) = canonical_id(foreign_table)
     {
         let line = context.name_line(foreign_table, fallback);
-        facts.foreign_key(child, &parent, line);
+        if columns.is_empty() {
+            facts.foreign_key(child, &parent, None, None, line);
+            return;
+        }
+        for (index, column) in columns.iter().enumerate() {
+            let target = referred_columns
+                .get(index)
+                .map(|ident| ident.value.as_str());
+            facts.foreign_key(child, &parent, Some(column.value.as_str()), target, line);
+        }
     }
 }
 
-/// `CREATE TABLE` 的列摘要:前 8 列 `name: type PK/FK`。
-fn table_signature(columns: &[ColumnDef], constraints: &[TableConstraint]) -> Option<String> {
+/// 收集结构化列（最多 [`MAX_DATA_COLUMNS`] 列；真实总数写入每行 `total_columns`）。
+fn collect_columns(
+    columns: &[ColumnDef],
+    constraints: &[TableConstraint],
+    context: &Context<'_>,
+    fallback: u32,
+) -> Vec<ColumnFact> {
+    let Some((primary, foreign)) = column_flags(columns, constraints) else {
+        return Vec::new();
+    };
+    let total = u32::try_from(columns.len()).unwrap_or(u32::MAX);
+    columns
+        .iter()
+        .take(MAX_DATA_COLUMNS)
+        .enumerate()
+        .map(|(index, column)| {
+            let lower = column.name.value.to_ascii_lowercase();
+            ColumnFact {
+                name: column.name.value.clone(),
+                ty: normalize_type(&column.data_type.to_string()),
+                primary_key: primary.contains(&lower),
+                foreign_key: foreign.contains(&lower),
+                ordinal: u32::try_from(index).unwrap_or(u32::MAX),
+                total_columns: total,
+                line: context.span_line(column.span()).unwrap_or(fallback),
+            }
+        })
+        .collect()
+}
+
+/// 列级/表级 PK、FK 列名集合（统一小写比较）。
+fn column_flags(
+    columns: &[ColumnDef],
+    constraints: &[TableConstraint],
+) -> Option<(BTreeSet<String>, BTreeSet<String>)> {
+    if columns.is_empty() {
+        return None;
+    }
     let mut primary: BTreeSet<String> = BTreeSet::new();
     let mut foreign: BTreeSet<String> = BTreeSet::new();
     for column in columns {
@@ -825,12 +1065,16 @@ fn table_signature(columns: &[ColumnDef], constraints: &[TableConstraint]) -> Op
             _ => {}
         }
     }
-    if columns.is_empty() {
-        return None;
-    }
-    let summary: Vec<String> = columns
+    Some((primary, foreign))
+}
+
+/// `CREATE TABLE` 的列摘要:前 20 列 `name: type PK/FK`，超出附 `+N 列`。
+fn table_signature(columns: &[ColumnDef], constraints: &[TableConstraint]) -> Option<String> {
+    let (primary, foreign) = column_flags(columns, constraints)?;
+    let total = columns.len();
+    let columns: Vec<String> = columns
         .iter()
-        .take(8)
+        .take(MAX_DATA_COLUMNS)
         .map(|column| {
             let mut text = format!(
                 "{}: {}",
@@ -846,7 +1090,12 @@ fn table_signature(columns: &[ColumnDef], constraints: &[TableConstraint]) -> Op
             text
         })
         .collect();
-    Some(summary.join(", "))
+    let mut summary = columns.join(", ");
+    let shown = columns.len();
+    if total > shown {
+        summary.push_str(&format!(" (+{} 列)", total - shown));
+    }
+    Some(summary)
 }
 
 /// 主键/外键列名统一按小写比较。
@@ -1042,12 +1291,46 @@ mod tests {
     }
 
     #[test]
-    fn table_signature_keeps_first_eight_columns() {
-        let source = "CREATE TABLE wide (c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT);";
-        let facts = analyze(source);
+    fn table_signature_keeps_first_twenty_columns_and_reports_overflow() {
+        let cols: Vec<String> = (1..=23).map(|i| format!("c{i} INT")).collect();
+        let source = format!("CREATE TABLE wide ({});", cols.join(", "));
+        let facts = analyze(&source);
         let signature = facts.tables[0].signature.as_deref().expect("签名");
-        assert!(signature.contains("c8: int"), "{signature}");
-        assert!(!signature.contains("c9"), "{signature}");
+        assert!(signature.contains("c20: int"), "{signature}");
+        assert!(!signature.contains("c21:"), "{signature}");
+        assert!(signature.contains("+3 列"), "{signature}");
+        assert_eq!(facts.tables[0].columns.len(), 20);
+        assert_eq!(facts.tables[0].columns[0].total_columns, 23);
+    }
+
+    #[test]
+    fn joins_keep_alias_qualified_column_bindings_and_real_line() {
+        let source = "SELECT o.id, p.sku
+FROM orders o
+JOIN order_items oi ON oi.order_id = o.id
+JOIN products p ON p.id = oi.product_id;";
+        let facts = analyze(source);
+        let pairs: Vec<(&str, &str, &str, &str, u32)> = facts
+            .joins
+            .iter()
+            .map(|j| {
+                (
+                    j.src_table.as_str(),
+                    j.dst_table.as_str(),
+                    j.source_column.as_str(),
+                    j.target_column.as_str(),
+                    j.line,
+                )
+            })
+            .collect();
+        assert!(
+            pairs.contains(&("table:order_items", "table:orders", "order_id", "id", 3)),
+            "{pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("table:products", "table:order_items", "id", "product_id", 4)),
+            "{pairs:?}"
+        );
     }
 
     #[test]

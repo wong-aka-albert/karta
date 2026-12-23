@@ -59,11 +59,12 @@ export const EVENTS_LEGEND_ITEMS: readonly LegendItem[] = [
 
 /** 数据模型：表所有权、读写方向、外键、局部 ERD 与共写告警。 */
 export const DATA_MODEL_LEGEND_ITEMS: readonly LegendItem[] = [
-  { swatch: "solid", color: "var(--data-read)", label: "读表 · reads_table" },
-  { swatch: "solid", color: "var(--data-write)", label: "写表 · writes_table" },
-  { swatch: "dashed", color: "var(--sem-trait)", label: "外键 · foreign_key" },
+  { swatch: "solid", color: "var(--data-write)", label: "写：真实函数写入表" },
+  { swatch: "dashed", color: "var(--data-read)", label: "读：真实函数读取表" },
+  { swatch: "solid", color: "var(--data-fk)", label: "FK：Schema 外键列级实线" },
+  { swatch: "solid", color: "var(--data-read)", label: "JOIN：源码 SQL 等值列级实线" },
+  { swatch: "dashed", color: "var(--text-muted)", label: "同事务 / 协同 · N 函数：推断虚线（仅无显式关系表对）" },
   { swatch: "text", symbol: "⚠", color: "var(--sem-risk)", label: "多域共写：≥2 个顶层分组写入同一张表" },
-  { swatch: "text", symbol: "·", label: "所有权视图看读写方；局部 ERD 围绕焦点表展开外键" },
 ];
 
 /** 蝴蝶流：双向调用上下文的方向与线型。 */

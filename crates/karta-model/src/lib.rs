@@ -38,7 +38,8 @@ pub use hierarchy::{
 };
 pub use language::Language;
 pub use pipeline::{
-    CallModalityFact, ClientInterceptorFact, DiBinding, EffectKind, EntryKind, ExceptionMapping,
-    FlowFileFacts, MayThrowFact, MiddlewareBinding, MiddlewareScope, PipelineSlot, PipelineStage,
-    PipelineStep, RawEffect, RequestPipelineIr, StateScope, TxPropagation,
+    CallModalityFact, ClientInterceptorFact, DataColumnFact, DataRelationFact, DataRelationKind,
+    DiBinding, EffectKind, EntryKind, ExceptionMapping, FlowFileFacts, MayThrowFact,
+    MiddlewareBinding, MiddlewareScope, PipelineSlot, PipelineStage, PipelineStep, RawEffect,
+    RequestPipelineIr, StateScope, TxPropagation,
 };

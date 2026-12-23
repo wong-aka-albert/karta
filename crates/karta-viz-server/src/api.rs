@@ -23,7 +23,7 @@ use karta_view::{
     HierarchyTreeMode, IncrementalDomainCache, TreemapMode, TreemapOptions,
     apply_arch_patch_atomic, arch_init_draft, architecture_view_with_spec, audit_overlay,
     business_flow_view, business_flow_view_from_icfg, butterfly_view, contracts_view_with_context,
-    contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
+    contributing_view_with_spec, data_model_view_with_context, domain_alignment_view_scoped,
     domain_model_view_with_spec, dsm_view, events_view, export_view, find_arch_spec, human_patch,
     impact_overlay, is_business_entry_kind, load_arch_spec, parse_arch_spec, preview_arch_patch,
     sha256_hex, treemap_view_with_spec,
@@ -484,8 +484,16 @@ impl Bridge {
                     "erd" => DataViewMode::Erd,
                     _ => return Err(ApiError::new(400, "mode 仅支持 ownership/erd")),
                 };
-                let view = data_model_view(
+                let spec = self.current_spec()?;
+                let effects = snapshot
+                    .graph
+                    .flow_index
+                    .as_ref()
+                    .map(|flow| &flow.effect_summary);
+                let view = data_model_view_with_context(
                     &snapshot.graph,
+                    effects,
+                    spec.as_ref(),
                     &DataModelOptions {
                         filters: filters(&query, defaults.filters)?,
                         mode,

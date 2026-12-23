@@ -3,6 +3,7 @@ import {
   Background,
   Handle,
   MiniMap,
+  Position,
   ReactFlow,
   type Edge,
   type EdgeTypes,
@@ -64,6 +65,44 @@ export function DirectedHandles({
     <>
       {target && <Handle type="target" position={positions.target} {...connectable} />}
       {source && <Handle type="source" position={positions.source} {...connectable} />}
+    </>
+  );
+}
+
+/** GraphStage 平台行级端口：只承载真实列绑定边的固定行句柄。 */
+export interface RowPortHandle {
+  id: string;
+  type: "source" | "target";
+  side: "left" | "right" | "top" | "bottom";
+  /** left/right 为相对卡片顶部的 y；top/bottom 为相对卡片左侧的 x。 */
+  offset: number;
+}
+
+/** 公共 `<RowPortHandles />`：行级端口统一由平台承载，业务节点不再手写 `<Handle>`。 */
+export function RowPortHandles({ ports }: { ports: readonly RowPortHandle[] }) {
+  const positions = {
+    left: Position.Left,
+    right: Position.Right,
+    top: Position.Top,
+    bottom: Position.Bottom,
+  } as const;
+  return (
+    <>
+      {ports.map((port) => {
+        const style = port.side === "left" || port.side === "right"
+          ? { top: port.offset }
+          : { left: port.offset };
+        return (
+          <Handle
+            key={port.id}
+            id={port.id}
+            type={port.type}
+            position={positions[port.side]}
+            className={`row-port-handle row-port-${port.side}`}
+            style={style}
+          />
+        );
+      })}
     </>
   );
 }

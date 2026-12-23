@@ -492,10 +492,10 @@ pub(crate) fn from_data_model(view: &DataModelView) -> Diagram {
     for edge in &view.edges {
         // 读写边的起点是读写方;外键边的两端都是表,保持裸 ID。
         let src = match edge.relation {
-            karta_model::graph::Relation::ReadsTable => {
+            crate::DataModelRelation::ReadsTable => {
                 sided_endpoint(&[(&reader_ids, "reader")], &edge.src, "reader")
             }
-            karta_model::graph::Relation::WritesTable => {
+            crate::DataModelRelation::WritesTable => {
                 sided_endpoint(&[(&writer_ids, "writer")], &edge.src, "writer")
             }
             _ => edge.src.clone(),
@@ -504,7 +504,10 @@ pub(crate) fn from_data_model(view: &DataModelView) -> Diagram {
             src,
             dst: edge.dst.clone(),
             label: edge.relation.as_str().to_string(),
-            dashed: edge.relation != karta_model::graph::Relation::ForeignKey,
+            dashed: !matches!(
+                edge.relation,
+                crate::DataModelRelation::ForeignKey | crate::DataModelRelation::SqlJoin
+            ),
             warning: false,
         });
     }

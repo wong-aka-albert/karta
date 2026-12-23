@@ -122,19 +122,19 @@ describe("Contract Handler → Flow 上下文快捷动作", () => {
 });
 
 describe("契约资源 → 数据模型 / 异步事件跨视图对象跳转", () => {
-  it("点接口读写的表进入 data_model + dataMode=erd + dataFocusTable", () => {
+  it("点接口读写的表直接进入 data_model 的 L3 单表解剖图并聚焦 dataFocusTable", () => {
     const recipe = {
       ...defaultRecipe(),
       view: "contracts" as const,
       contractEndpoint: "endpoint:http:GET:/api/orders",
-      dataMode: "ownership" as const,
+      dataDisplay: "overview" as const,
       dataFocusTable: null,
     };
     const next = dataModelFromTable(recipe, "  table:orders  ");
     expect(next).toEqual({
       ...recipe,
       view: "data_model",
-      dataMode: "erd",
+      dataDisplay: "table",
       dataFocusTable: "table:orders",
     });
     expect(next?.contractEndpoint).toBe(recipe.contractEndpoint);

@@ -1266,8 +1266,37 @@ export interface ContractsView {
   total_count: number;
 }
 
-/** 数据模型视图模式；与 Rust `DataViewMode` 的 `snake_case` 序列化一致。 */
+/** 兼容旧 Bridge 的内部投影模式；v2 前端状态不再暴露该切刀。 */
 export type DataViewMode = "ownership" | "erd";
+
+/** 数据模型层级：L1 全景 / L3 单表解剖图（无 L2）。 */
+export type DataDisplay = "overview" | "table";
+/** L1 全景色：资产网格 / 纯表骨架关系图。 */
+
+/** 数据模型边类型：读写、显式关系与业务协同。 */
+export type DataModelRelation =
+  | "reads_table"
+  | "writes_table"
+  | "foreign_key"
+  | "sql_join"
+  | "co_transaction"
+  | "co_access";
+
+/** 结构化列（真实 schema 抽取）。 */
+export interface DataColumn {
+  name: string;
+  ty: string;
+  primary_key: boolean;
+  foreign_key: boolean;
+}
+
+/** 业务协同边触发函数证据。 */
+export interface DataEdgeEvidence {
+  function: string;
+  label?: string;
+  file?: string;
+  line: number;
+}
 
 /**
  * 一张表的所有权结论；与 Rust `TableOwnershipStatus` 一致。
@@ -1314,6 +1343,9 @@ export interface DataModelSummary {
   single_owner_count: number;
   read_only_count: number;
   foreign_key_count: number;
+  sql_join_count?: number;
+  co_transaction_count?: number;
+  co_access_count?: number;
 }
 
 /** 业务模块复合容器（由真实读/写参与方按顶层分组聚合）。 */
@@ -1341,6 +1373,10 @@ export interface DataTableNode {
   signature?: string;
   /** 列摘要；隐式表没有真实 DDL，因此缺省。 */
   columns_summary?: string;
+  /** 结构化列；隐式表恒为空。 */
+  columns?: DataColumn[];
+  /** 真实已知列总数（结构化列可能只保留前 20 列）。 */
+  column_count?: number;
   /** 代码里有读写但仓库无 DDL/ORM 定义。 */
   is_implicit: boolean;
   /** 是否被多个顶层分组共写（隐式表也保留这条风险）。 */
@@ -1375,10 +1411,17 @@ export interface DataPartyNode {
 export interface DataModelEdge {
   src: string;
   dst: string;
-  relation: Relation;
+  relation: DataModelRelation;
   confidence: Confidence;
   file?: string;
   line: number;
+  /** FK / SQL JOIN 的源列与目标列。 */
+  source_column?: string;
+  target_column?: string;
+  /** 业务协同的触发函数证据列表。 */
+  evidence?: DataEdgeEvidence[];
+  /** 同事务共写的事务入口函数 ID。 */
+  transaction_entry?: string;
 }
 
 /** Rust `DataModelView` 的完整投影。 */

@@ -97,7 +97,7 @@ export function dataModelFromTable(
 ): ViewRecipe | null {
   const dataFocusTable = table?.trim();
   if (!dataFocusTable) return null;
-  return { ...recipe, view: "data_model", dataMode: "erd", dataFocusTable };
+  return { ...recipe, view: "data_model", dataDisplay: "table", dataFocusTable };
 }
 
 /** 接口契约事件资源 → 异步事件通道目录，并聚焦对应通道。 */

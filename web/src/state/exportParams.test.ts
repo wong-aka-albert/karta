@@ -57,7 +57,7 @@ describe("导出参数与 Markdown 围栏", () => {
     });
 
     recipe.view = "data_model";
-    recipe.dataMode = "erd";
+    recipe.dataDisplay = "table";
     expect(exportParams(recipe, "d2")).toEqual({
       view: "data_model",
       format: "d2",
@@ -97,11 +97,11 @@ describe("导出参数与 Markdown 围栏", () => {
     expect(fence.trimEnd().endsWith("<!-- karta:end -->")).toBe(true);
   });
 
-  it("数据模型只在非默认模式时写 mode", () => {
+  it("数据模型导出兼容旧 mode：L1 全景为默认 ownership，L3 单表写 erd", () => {
     const recipe = defaultRecipe();
     recipe.view = "data_model";
     expect(markdownFence(recipe, "d2", "a -> b")).not.toContain("mode=");
-    recipe.dataMode = "erd";
+    recipe.dataDisplay = "table";
     expect(markdownFence(recipe, "d2", "a -> b")).toContain("mode=erd");
   });
 });

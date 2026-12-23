@@ -31,9 +31,9 @@ use karta_view::{
     EventsOptions, ExportFormat, ExportRequest, ExportView, ExportViewOptions, FlowSnapshotBundle,
     HierarchyTreeMode, IncrementalDomainCache, TreemapOptions, arch_init_draft, architecture_view,
     audit_overlay, business_flow_view, butterfly_view, contracts_view_with_context,
-    contributing_view, contributing_view_with_spec, data_model_view, domain_alignment_view_scoped,
-    domain_model_view_with_spec, dsm_view, events_view, export_view, human_patch, impact_overlay,
-    treemap_view_with_spec,
+    contributing_view, contributing_view_with_spec, data_model_view_with_context,
+    domain_alignment_view_scoped, domain_model_view_with_spec, dsm_view, events_view, export_view,
+    human_patch, impact_overlay, treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -226,7 +226,22 @@ impl VizEngine {
     /// 数据模型与表读写所有权图;纯内存投影,不读 `.sql`/ORM 文件,也不解析 SQL。
     pub fn data_model(&self, options_json: &str) -> Result<String, JsValue> {
         let options: DataModelOptions = parse_or_default(options_json)?;
-        to_json(data_model_view(&self.graph, &options))
+        let spec = self
+            .domain_cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.spec().cloned());
+        let effects = self
+            .graph
+            .flow_index
+            .as_ref()
+            .map(|flow| &flow.effect_summary);
+        to_json(data_model_view_with_context(
+            &self.graph,
+            effects,
+            spec.as_ref(),
+            &options,
+        ))
     }
 
     /// 按过滤器、树模式与原始边 ID 展开无损证据树。
@@ -1711,7 +1726,7 @@ mod tests {
     fn engine_projects_data_model_purely_in_memory() {
         use karta_index::table_id;
         use karta_model::{Confidence, Edge, Node};
-        use karta_view::{DataViewMode, data_model_view};
+        use karta_view::DataViewMode;
 
         let mut graph = Graph::new();
         let mut add_table = |name: &str, file: &str, line: u32, signature: Option<&str>| {
@@ -1857,8 +1872,14 @@ mod tests {
 
         // 与直接调用核心投影逐字节一致:WASM 只做 JSON 适配,不加自己的口径。
         let options = "{\"mode\":\"erd\",\"focus_table\":\"users\",\"erd_hops\":1}";
-        let direct = data_model_view(
+        let direct = data_model_view_with_context(
             &engine.graph,
+            engine
+                .graph
+                .flow_index
+                .as_ref()
+                .map(|flow| &flow.effect_summary),
+            None,
             &DataModelOptions {
                 mode: DataViewMode::Erd,
                 focus_table: Some("users".into()),

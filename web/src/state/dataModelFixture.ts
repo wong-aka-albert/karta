@@ -10,7 +10,7 @@
  * - 真实读写函数边、外键边、`file:line` 与读/写发生行（`site_line`）。
  */
 
-import type { DataModelView } from "../../api/types";
+import type { DataModelView } from "../api/types";
 
 export const richDataModelFixture: DataModelView = {
   mode: "ownership",
@@ -22,6 +22,9 @@ export const richDataModelFixture: DataModelView = {
     single_owner_count: 1,
     read_only_count: 1,
     foreign_key_count: 3,
+    sql_join_count: 1,
+    co_transaction_count: 1,
+    co_access_count: 1,
   },
   containers: [
     {
@@ -47,7 +50,13 @@ export const richDataModelFixture: DataModelView = {
       file: "db/migrations/001_orders.sql", line: 12,
       signature: "id: bigint PK, amount: numeric(10,2), customer_id: bigint FK",
       columns_summary: "id: bigint PK, amount: numeric(10,2), customer_id: bigint FK",
-      is_implicit: false, is_shared_write: true, read_count: 1, write_count: 2,
+      columns: [
+        { name: "id", ty: "bigint", primary_key: true, foreign_key: false },
+        { name: "amount", ty: "numeric(10,2)", primary_key: false, foreign_key: false },
+        { name: "customer_id", ty: "bigint", primary_key: false, foreign_key: true },
+      ],
+      column_count: 3,
+      is_implicit: false, is_shared_write: true, read_count: 2, write_count: 2,
       writer_groups: ["billing", "checkout"], reader_groups: ["checkout"],
       foreign_key_out_count: 1, foreign_key_in_count: 1, degree: 6, hop: 0,
       container_id: "container:orders", group: "orders",
@@ -56,6 +65,11 @@ export const richDataModelFixture: DataModelView = {
       id: "table:users", label: "users", ownership_status: "read_only",
       file: "src/models/user.rs", line: 4, signature: "id: bigint PK, email: varchar(255)",
       columns_summary: "id: bigint PK, email: varchar(255)",
+      columns: [
+        { name: "id", ty: "bigint", primary_key: true, foreign_key: false },
+        { name: "email", ty: "varchar(255)", primary_key: false, foreign_key: false },
+      ],
+      column_count: 2,
       is_implicit: false, is_shared_write: false, read_count: 1, write_count: 0,
       writer_groups: [], reader_groups: ["reports"],
       foreign_key_out_count: 0, foreign_key_in_count: 2, degree: 3, hop: 1,
@@ -72,16 +86,23 @@ export const richDataModelFixture: DataModelView = {
     {
       id: "table:idempotency_keys", label: "idempotency_keys", ownership_status: "implicit_only",
       file: "src/checkout/cache.ts", line: 6, signature: "implicit_table",
-      is_implicit: true, is_shared_write: false, read_count: 0, write_count: 1,
-      writer_groups: ["checkout"], reader_groups: [],
+      is_implicit: true, is_shared_write: false, read_count: 1, write_count: 1,
+      writer_groups: ["checkout"], reader_groups: ["billing"],
       foreign_key_out_count: 0, foreign_key_in_count: 0, degree: 1, hop: 0,
       container_id: "container:idempotency_keys", group: "idempotency_keys",
     },
     {
       id: "table:order_items", label: "order_items", ownership_status: "single_owner",
       file: "db/migrations/002_order_items.sql", line: 1,
-      signature: "id: bigint PK, order_id: bigint FK, sku: text",
-      columns_summary: "id: bigint PK, order_id: bigint FK, sku: text",
+      signature: "id: bigint PK, order_id: bigint FK, user_id: bigint FK, sku: text",
+      columns_summary: "id: bigint PK, order_id: bigint FK, user_id: bigint FK, sku: text",
+      columns: [
+        { name: "id", ty: "bigint", primary_key: true, foreign_key: false },
+        { name: "order_id", ty: "bigint", primary_key: false, foreign_key: true },
+        { name: "user_id", ty: "bigint", primary_key: false, foreign_key: true },
+        { name: "sku", ty: "text", primary_key: false, foreign_key: false },
+      ],
+      column_count: 4,
       is_implicit: false, is_shared_write: false, read_count: 0, write_count: 1,
       writer_groups: ["billing"], reader_groups: [],
       foreign_key_out_count: 2, foreign_key_in_count: 0, degree: 3, hop: 1,
@@ -160,16 +181,39 @@ export const richDataModelFixture: DataModelView = {
       confidence: "EXTRACTED", file: "src/checkout/orders.ts", line: 62,
     },
     {
+      src: "src/billing/orders.ts::createOrder", dst: "table:idempotency_keys", relation: "reads_table",
+      confidence: "EXTRACTED", file: "src/billing/orders.ts", line: 43,
+    },
+    {
       src: "table:orders", dst: "table:users", relation: "foreign_key",
       confidence: "EXTRACTED", file: "db/migrations/001_orders.sql", line: 18,
+      source_column: "customer_id", target_column: "id",
     },
     {
       src: "table:order_items", dst: "table:orders", relation: "foreign_key",
       confidence: "EXTRACTED", file: "db/migrations/002_order_items.sql", line: 6,
+      source_column: "order_id", target_column: "id",
     },
     {
       src: "table:order_items", dst: "table:users", relation: "foreign_key",
       confidence: "EXTRACTED", file: "db/migrations/002_order_items.sql", line: 9,
+      source_column: "user_id", target_column: "id",
+    },
+    {
+      src: "table:orders", dst: "table:order_items", relation: "sql_join",
+      confidence: "EXTRACTED", file: "src/checkout/reporting.ts", line: 22,
+      source_column: "id", target_column: "order_id",
+    },
+    {
+      src: "table:orders", dst: "table:audit_logs", relation: "co_transaction",
+      confidence: "INFERRED", file: "src/billing/orders.ts", line: 44,
+      transaction_entry: "src/billing/orders.ts::createOrder",
+      evidence: [{ function: "src/billing/orders.ts::createOrder", label: "createOrder", file: "src/billing/orders.ts", line: 44 }],
+    },
+    {
+      src: "table:orders", dst: "table:idempotency_keys", relation: "co_access",
+      confidence: "INFERRED", file: "src/billing/orders.ts", line: 43,
+      evidence: [{ function: "src/billing/orders.ts::createOrder", label: "createOrder", file: "src/billing/orders.ts", line: 43 }],
     },
   ],
   truncated: false,
@@ -189,6 +233,9 @@ export const richErdFixture: DataModelView = {
     single_owner_count: 0,
     read_only_count: 1,
     foreign_key_count: 3,
+    sql_join_count: 0,
+    co_transaction_count: 0,
+    co_access_count: 0,
   },
   containers: [],
   tables: [

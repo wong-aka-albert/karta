@@ -19,6 +19,48 @@ const VIEW_FILES = [
   "flow/FlowView.tsx",
 ] as const;
 
+/** 取每个视图 summaryPill 的定义/传参片段，用于守卫画布头右槽只承载公共指标胶囊。 */
+function summaryPillRegions(source: string): string[] {
+  const regions: string[] = [];
+  for (const match of source.matchAll(/(?:const\s+summaryPill\s*=\s*|summaryPill=\{)/g)) {
+    const start = (match.index ?? 0) + match[0].length;
+    if (match[0].includes("const")) {
+      let depth = 0;
+      let end = source.length;
+      for (let index = start; index < source.length; index += 1) {
+        const ch = source[index];
+        if (ch === "(") depth += 1;
+        else if (ch === ")") depth -= 1;
+        else if (ch === ";" && depth <= 1) { end = index; break; }
+      }
+      regions.push(source.slice(start, end));
+      continue;
+    }
+    let depth = 1;
+    let end = start;
+    for (; end < source.length; end += 1) {
+      if (source[end] === "{") depth += 1;
+      else if (source[end] === "}") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    regions.push(source.slice(start, end));
+  }
+  // 也解析 `{ summaryPill: summaryPopover }` 这类通过局部变量传入的别名定义。
+  const names = new Set<string>();
+  for (const match of source.matchAll(/summaryPill\s*[:=]\s*\{?\s*([A-Za-z_$][\w$]*)/g)) names.add(match[1]!);
+  for (const name of names) {
+    if (name === "summaryPill") continue;
+    const declaration = new RegExp(`const\\s+${name}\\s*=\\s*`).exec(source);
+    if (!declaration) continue;
+    const start = declaration.index + declaration[0].length;
+    const end = source.indexOf(";\n", start);
+    regions.push(source.slice(start, end === -1 ? source.length : end));
+  }
+  return regions;
+}
+
 function productionSources(directory: string, prefix = ""): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -506,5 +548,50 @@ describe("工作台重建后的布局契约", () => {
     expect(definitionSource).not.toMatch(/\bmerged(?:Handler|HandlerId)\b/);
     const flowSource = stripComments(read("views/contracts/contractsDiagnostic/flow.ts"));
     expect(flowSource).not.toMatch(/\bmerged(?:Handler|HandlerId)\b/);
+  });
+
+  it("画布头右槽只允许公共 MetricsPopover：禁止任何视图往 summaryPill 塞 segmented-control 或多按钮工具条", () => {
+    for (const file of VIEW_FILES) {
+      const source = stripComments(read(`views/${file}`));
+      if (!source.includes("summaryPill")) continue;
+      expect(source, `${file} 使用 summaryPill 时必须消费公共 MetricsPopover`).toContain("MetricsPopover");
+      const regions = summaryPillRegions(source);
+      expect(regions.length, `${file} 应能定位 summaryPill 片段`).toBeGreaterThan(0);
+      for (const region of regions) {
+        expect(region, `${file} 的 summaryPill 不得塞入分段开关`).not.toContain("segmented-control");
+        expect(region, `${file} 的 summaryPill 不得塞入工具条容器`).not.toMatch(/className="[^"]*(?:toolbar|head-tools|header-tools|tools)[^"]*"/);
+        expect(region, `${file} 的 summaryPill 不得塞入多按钮工具条`).not.toMatch(/<button/);
+        expect(region, `${file} 的 summaryPill 不得用裸 span/div 替代公共 MetricsPopover`).not.toMatch(/<(?:span|div)/);
+      }
+    }
+    const dataModel = stripComments(read("views/data-model/DataModelView.tsx"));
+    for (const forbidden of [
+      "data-v2-head-tools", "data-overview-modes", "data-coop-toggle", "data-hops-toggle",
+      'summary-pill data-v2-metrics', '<span className="summary-pill',
+    ]) expect(dataModel, `DataModelView 画布头不应残留 ${forbidden}`).not.toContain(forbidden);
+  });
+
+  it("DataModelView 使用公共 <MetricsPopover>，L1 唯一纯表骨架图、L3 固定 1 跳且无旧资产网格/叠加/跳数废案", () => {
+    const source = stripComments(read("views/data-model/DataModelView.tsx"));
+    expect(source).toContain("MetricsPopover");
+    expect(source).toContain("<MetricsPopover");
+    expect(source).toContain("summaryPopover");
+    expect(source).toContain("relatedDataSlice(relationsSource, focus.id, 1)");
+    expect(source).toContain("overviewRelationsLayoutGraph(filteredView, direction, recipe.filters.extracted_only)");
+    for (const retired of [
+      "L1AssetGrid",
+      "dataOverviewMode",
+      "dataShowCoop",
+      "dataHops",
+      "data-overview-mode",
+      "data-v2-head-tools",
+      "segmented-control",
+      "data-overview-modes",
+      "data-coop-toggle",
+      "data-hops-toggle",
+      "已选表",
+    ]) {
+      expect(source, `DataModelView 不应保留旧废案 ${retired}`).not.toContain(retired);
+    }
   });
 });

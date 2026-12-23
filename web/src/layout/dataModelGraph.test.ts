@@ -1,409 +1,225 @@
 import { describe, expect, it } from "vitest";
 import ELK from "elkjs/lib/elk.bundled.js";
-import type {
-  DataContainer,
-  DataModelEdge,
-  DataModelView,
-  DataPartyNode,
-  DataTableNode,
-} from "../api/types";
+import type { DataModelView } from "../api/types";
 import {
-  DATA_TABLE_COLUMN_ID,
-  dataContainerKey,
-  dataPartyKey,
-} from "../shared/dataModelShared";
-import {
-  DATA_MODEL_LAYOUT_OPTIONS,
-  dataModelLayoutGraph,
-  dataModelLayoutOptions,
-  erdLayoutGraph,
-  ownershipLayoutGraph,
+  L1_TABLE_HEIGHT,
+  L1_TABLE_WIDTH,
+  L3_DOMAIN_MIN_GAP,
+  L3_DOMAIN_PAD_BOTTOM,
+  L3_DOMAIN_PAD_TOP,
+  L3_DOMAIN_PAD_X,
+  L3_NEIGHBOR_MAX_COLUMNS,
+  L3_PARTY_HEIGHT,
+  L3_PARTY_WIDTH,
+  L3_TABLE_HEADER,
+  L3_TABLE_WIDTH,
+  buildL3LayoutPlan,
+  l3LayoutOptions,
+  l3RowCenterY,
+  l3TablePresentation,
+  overviewCoopFallback,
+  overviewLayoutOptions,
+  overviewRelationEntries,
+  overviewRelationsLayoutGraph,
 } from "./dataModelGraph";
 import { extractElkLayout } from "./routes";
-import type { LayoutPosition } from "./types";
+import { richDataModelFixture } from "../state/dataModelFixture";
+import { relatedDataSlice, tableColumns } from "../shared/dataModelShared";
 
-function table(overrides: Partial<DataTableNode> = {}): DataTableNode {
-  return {
-    id: "table:orders",
-    label: "orders",
-    ownership_status: "shared_write",
-    file: "db/migrations/001_init.sql",
-    line: 12,
-    signature: "id: bigint PK, user_id: bigint FK",
-    columns_summary: "id: bigint PK, user_id: bigint FK",
-    is_implicit: false,
-    is_shared_write: true,
-    read_count: 1,
-    write_count: 2,
-    writer_groups: ["crates/orders", "crates/billing"],
-    reader_groups: ["crates/reports"],
-    foreign_key_out_count: 1,
-    foreign_key_in_count: 0,
-    degree: 4,
-    hop: 0,
-    container_id: "container:db",
-    group: "db",
-    ...overrides,
-  };
-}
+describe("L1 表关系图：唯一纯表骨架", () => {
+  it("只放表节点；默认仅显式 FK/JOIN 实线，不再手动叠加业务协同", () => {
+    const explicit = overviewRelationsLayoutGraph(richDataModelFixture);
+    expect(explicit.children?.every((node) => node.id.startsWith("table:"))).toBe(true);
+    expect(explicit.children).toHaveLength(5);
+    expect(explicit.children!.every((node) => node.width === L1_TABLE_WIDTH && node.height === L1_TABLE_HEIGHT)).toBe(true);
+    const relations = (explicit.edges ?? []).map((edge) => edge.id);
+    expect(relations).toHaveLength(4); // 3 FK + 1 SQL JOIN
+    // 严禁把读写函数混入 L1 骨架；也不默认堆放业务协同虚线。
+    expect((explicit.edges ?? []).every((edge) => !String(edge.sources?.[0]).includes("::") && !String(edge.targets?.[0]).includes("::"))).toBe(true);
+    const options = overviewLayoutOptions("DOWN");
+    expect(options["elk.direction"]).toBe("DOWN");
+    expect(options["elk.partitioning.activate"]).toBeUndefined();
+  });
 
-function party(side: DataPartyNode["side"], overrides: Partial<DataPartyNode> = {}): DataPartyNode {
-  const group = side === "reader" ? "crates/reports" : "crates/orders";
-  return {
-    side,
-    container_id: `container:${group}`,
-    id: `${group}/src/lib.rs::touch_orders`,
-    label: "touch_orders",
-    kind: "function",
-    file: `${group}/src/lib.rs`,
-    line: 40,
-    site_line: 57,
-    ...overrides,
-  };
-}
-
-function container(path: string, overrides: Partial<DataContainer> = {}): DataContainer {
-  return {
-    id: `container:${path}`,
-    label: path.split("/").at(-1) ?? path,
-    path,
-    table_count: 1,
-    read_table_count: 0,
-    write_table_count: 1,
-    shared_write_count: 1,
-    party_count: 1,
-    ...overrides,
-  };
-}
-
-const writer = party("writer");
-const reader = party("reader");
-const users = table({
-  id: "table:users",
-  label: "users",
-  ownership_status: "single_owner",
-  is_shared_write: false,
-  read_count: 0,
-  write_count: 1,
-  writer_groups: ["crates/users"],
-  reader_groups: [],
-  foreign_key_out_count: 0,
-  foreign_key_in_count: 1,
-});
-/** 只有 DDL、没有任何读写方的表:必须留在数据表列里，不能被甩到左侧容器栏。 */
-const auditLog = table({
-  id: "table:audit_log",
-  label: "audit_log",
-  ownership_status: "read_only",
-  is_shared_write: false,
-  read_count: 0,
-  write_count: 0,
-  writer_groups: [],
-  reader_groups: [],
-  foreign_key_out_count: 0,
-  foreign_key_in_count: 0,
-  degree: 0,
-});
-
-const readEdge: DataModelEdge = {
-  src: reader.id,
-  dst: "table:orders",
-  relation: "reads_table",
-  confidence: "EXTRACTED",
-  file: reader.file,
-  line: reader.site_line,
-};
-const writeEdge: DataModelEdge = {
-  src: writer.id,
-  dst: "table:orders",
-  relation: "writes_table",
-  confidence: "EXTRACTED",
-  file: writer.file,
-  line: writer.site_line,
-};
-const foreignKey: DataModelEdge = {
-  src: "table:orders",
-  dst: "table:users",
-  relation: "foreign_key",
-  confidence: "EXTRACTED",
-  file: "db/migrations/001_init.sql",
-  line: 14,
-};
-
-function sampleView(overrides: Partial<DataModelView> = {}): DataModelView {
-  return {
-    mode: "ownership",
-    erd_hops: 1,
-    summary: {
-      total_tables: 3,
-      shared_write_count: 1,
-      implicit_count: 0,
-      single_owner_count: 1,
-      read_only_count: 1,
-      foreign_key_count: 1,
-    },
-    containers: [container("crates/billing"), container("crates/orders"), container("crates/reports")],
-    tables: [table(), users, auditLog],
-    parties: [reader, writer],
-    edges: [readEdge, writeEdge, foreignKey],
-    truncated: false,
-    total_count: 3,
-    hints: [],
-    ...overrides,
-  };
-}
-
-describe("数据模型 ELK 布局输入", () => {
-  it("所有权模式：左业务模块容器（含读写方）、右数据表列，边挂在 root", () => {
-    const graph = ownershipLayoutGraph(sampleView());
-    expect(graph.children?.map((node) => node.id)).toEqual([
-      dataContainerKey("container:crates/billing"),
-      dataContainerKey("container:crates/orders"),
-      dataContainerKey("container:crates/reports"),
-      DATA_TABLE_COLUMN_ID,
-    ]);
-    // 参与方只挂在自己的模块容器里；数据表列装全部表（含没有任何边的 DDL 表）。
-    expect(graph.children?.[1]?.children?.map((node) => node.id)).toEqual([dataPartyKey(writer)]);
-    expect(graph.children?.[2]?.children?.map((node) => node.id)).toEqual([dataPartyKey(reader)]);
-    expect(graph.children?.[3]?.children?.map((node) => node.id)).toEqual([
-      "table:orders",
-      "table:users",
-      "table:audit_log",
-    ]);
-    expect(graph.edges?.map((edge) => [edge.id, edge.sources, edge.targets])).toEqual([
-      ["e0", [dataPartyKey(reader)], ["table:orders"]],
-      ["e1", [dataPartyKey(writer)], ["table:orders"]],
-      ["e2", ["table:orders"], ["table:users"]],
+  it("0 显式关系仓库自动以业务协同虚线兜底，但受只看精确连线约束", () => {
+    const noExplicit: DataModelView = {
+      ...richDataModelFixture,
+      summary: { ...richDataModelFixture.summary, foreign_key_count: 0, sql_join_count: 0 },
+      edges: richDataModelFixture.edges.filter((edge) => edge.relation !== "foreign_key" && edge.relation !== "sql_join"),
+    };
+    const fallback = overviewRelationsLayoutGraph(noExplicit, "RIGHT");
+    expect(fallback.edges).toHaveLength(2);
+    expect(overviewCoopFallback(noExplicit)).toBe(true);
+    expect(overviewCoopFallback(noExplicit, true)).toBe(false);
+    const exact = overviewRelationsLayoutGraph(noExplicit, "RIGHT", true);
+    expect(exact.edges ?? []).toHaveLength(0);
+    // 有显式关系的仓库不自动叠加协同。
+    expect(overviewCoopFallback(richDataModelFixture)).toBe(false);
+    expect(overviewRelationEntries(richDataModelFixture).map((item) => item.edge.relation)).toEqual([
+      "foreign_key", "foreign_key", "foreign_key", "sql_join",
     ]);
   });
 
-  it("ERD 模式：只有表与外键，不出现模块容器或读写参与方", () => {
-    const graph = erdLayoutGraph(sampleView({ mode: "erd", parties: [] }));
-    expect(graph.children?.map((node) => node.id)).toEqual([
-      "table:orders",
-      "table:users",
-      "table:audit_log",
-    ]);
-    expect(graph.edges?.map((edge) => [edge.sources, edge.targets])).toEqual([
-      [["table:orders"], ["table:users"]],
-    ]);
-    // 读写边即使传进 ERD 也不会被画出来。
-    const withReadWrite = erdLayoutGraph(sampleView({ mode: "erd" }));
-    expect(withReadWrite.edges?.map((edge) => edge.id)).toEqual(["e2"]);
-  });
-
-  it("dataModelLayoutGraph 按 mode 分流，两种模式不会共用同一份坐标输入", () => {
-    const ownership = dataModelLayoutGraph(sampleView());
-    const erd = dataModelLayoutGraph(sampleView({ mode: "erd" }));
-    expect(ownership.children?.some((node) => node.id === DATA_TABLE_COLUMN_ID)).toBe(true);
-    expect(erd.children?.some((node) => node.id === DATA_TABLE_COLUMN_ID)).toBe(false);
-    expect(erd.children).toHaveLength(3);
-  });
-
-  it("端点缺失的边不进入布局（不产生悬空线）", () => {
-    const graph = ownershipLayoutGraph(sampleView({
-      parties: [writer],
-      edges: [readEdge, writeEdge, foreignKey],
-    }));
-    expect(graph.edges?.map((edge) => edge.id)).toEqual(["e1", "e2"]);
+  it("真实 ELK 可完成纯表布局并给出每条边的正交路由", async () => {
+    const graph = overviewRelationsLayoutGraph(richDataModelFixture);
+    const elk = new ELK();
+    const laidOut = await elk.layout(graph, { layoutOptions: overviewLayoutOptions("RIGHT") });
+    const { positions, edges } = extractElkLayout(laidOut);
+    for (const table of richDataModelFixture.tables) expect(positions[table.id]).toBeDefined();
+    expect(Object.keys(edges)).toHaveLength(graph.edges?.length ?? 0);
   });
 });
 
-describe("数据模型真实 ELK 布局", () => {
-  it("所有权：容器在左、数据表列在右，读写方落在容器内部", async () => {
-    const view = sampleView();
-    const laidOut = await new ELK().layout(
-      ownershipLayoutGraph(view),
-      { layoutOptions: DATA_MODEL_LAYOUT_OPTIONS },
+describe("L3 三列、行级端口与紧凑列", () => {
+  it("焦点展示全部列；邻表最多 6 列且优先保留 PK 与活跃 FK/JOIN 列", () => {
+    const wide = {
+      ...richDataModelFixture.tables[4]!,
+      columns: [
+        { name: "c1", ty: "int", primary_key: false, foreign_key: false },
+        { name: "c2", ty: "int", primary_key: false, foreign_key: false },
+        { name: "c3", ty: "int", primary_key: false, foreign_key: false },
+        { name: "id", ty: "bigint", primary_key: true, foreign_key: false },
+        { name: "c5", ty: "int", primary_key: false, foreign_key: false },
+        { name: "c6", ty: "int", primary_key: false, foreign_key: false },
+        { name: "c7", ty: "int", primary_key: false, foreign_key: false },
+        { name: "order_id", ty: "bigint", primary_key: false, foreign_key: true },
+        { name: "c9", ty: "int", primary_key: false, foreign_key: false },
+      ],
+      column_count: 9,
+    };
+    const focus = l3TablePresentation(wide, true, new Set(["order_id"]));
+    expect(focus.columns).toHaveLength(9);
+    expect(focus.hiddenCount).toBe(0);
+    const neighbor = l3TablePresentation(wide, false, new Set(["order_id"]));
+    expect(neighbor.columns).toHaveLength(L3_NEIGHBOR_MAX_COLUMNS);
+    expect(neighbor.columns.map((column) => column.name)).toContain("id");
+    expect(neighbor.columns.map((column) => column.name)).toContain("order_id");
+    expect(neighbor.hiddenCount).toBe(3);
+    expect(neighbor.columns.map((column) => column.name)).toEqual(["c1", "c2", "c3", "id", "c5", "order_id"]);
+    expect(l3RowCenterY(neighbor.columns, "id")).toBe(L3_TABLE_HEADER + 3 * 24 + 12);
+    expect(l3RowCenterY(neighbor.columns, "missing")).toBeNull();
+  });
+
+  it("L3 规划：左域容器分组读写方、中焦点、右关联；只有 AST 列绑定的 FK/JOIN 启用 FIXED_POS", () => {
+    const slice = relatedDataSlice(richDataModelFixture, "table:orders", 1);
+    const plan = buildL3LayoutPlan(richDataModelFixture, slice, "RIGHT");
+    const ids = plan.graph.children!.map((node) => node.id);
+    expect(ids.some((id) => id.startsWith("party:"))).toBe(true);
+    expect(plan.domains.map((domain) => domain.id)).toEqual(["domain:container:billing", "domain:container:checkout"]);
+    expect(plan.graph.children!.some((node) => node.children?.length)).toBe(false);
+    expect(ids).toContain("table:orders");
+    expect(ids).toContain("table:users");
+    expect(ids).toContain("coop:0");
+    expect(plan.links.filter((link) => link.readWrite).length).toBeGreaterThan(0);
+    expect(plan.links.find((link) => link.readWrite?.label === "写")?.readWrite?.partyLabel).toBe("createOrder");
+
+    const focusNode = plan.graph.children!.find((node) => node.id === "table:orders")!;
+    expect(focusNode.layoutOptions?.["elk.portConstraints"]).toBe("FIXED_POS");
+    expect(focusNode.layoutOptions?.["elk.partitioning.partition"]).toBe("1");
+    expect(focusNode.ports?.length).toBeGreaterThan(0);
+    const ports = plan.portsByTable.get("table:orders")!;
+    const fkOrdersUsers = plan.links.find((link) => link.edge?.relation === "foreign_key" && link.edge.src === "table:orders")!;
+    expect(fkOrdersUsers.sourceHandle).toBeTruthy();
+    const sourcePort = ports.find((port) => port.id === fkOrdersUsers.sourceHandle)!;
+    expect(sourcePort.side).toBe("right");
+    expect(sourcePort.offset).toBe(l3RowCenterY(tableColumns(richDataModelFixture.tables[0]!), "customer_id"));
+    const usersNode = plan.graph.children!.find((node) => node.id === "table:users")!;
+    expect(usersNode.ports?.some((port) => port.id === fkOrdersUsers.targetHandle && port.layoutOptions?.["elk.port.side"] === "WEST")).toBe(true);
+
+    // 缺少列元数据/列绑定：诚实降级默认句柄，不伪造 port，也不设置 FIXED_POS。
+    const degraded = {
+      ...richDataModelFixture,
+      tables: richDataModelFixture.tables.map((table) => {
+        if (table.id !== "table:users") return table;
+        const { columns: _columns, columns_summary: _summary, ...rest } = table;
+        return { ...rest, column_count: 0 };
+      }),
+      edges: richDataModelFixture.edges.map((edge) => {
+        if (edge.relation !== "foreign_key" || edge.dst !== "table:users") return edge;
+        const { target_column: _target, ...rest } = edge;
+        return rest;
+      }),
+    };
+    const degradedPlan = buildL3LayoutPlan(
+      degraded,
+      relatedDataSlice(degraded, "table:orders", 1),
+      "RIGHT",
     );
-    const extracted = extractElkLayout(laidOut);
+    const implicitNode = degradedPlan.graph.children!.find((node) => node.id === "table:users")!;
+    expect(implicitNode.ports).toBeUndefined();
+    expect(implicitNode.layoutOptions?.["elk.portConstraints"]).toBeUndefined();
+    expect(degradedPlan.portsByTable.get("table:users")).toBeUndefined();
 
-    const ordersContainer = extracted.positions[dataContainerKey("container:crates/orders")];
-    const reportsContainer = extracted.positions[dataContainerKey("container:crates/reports")];
-    const column = extracted.positions[DATA_TABLE_COLUMN_ID];
-    expect(ordersContainer).toBeDefined();
-    expect(reportsContainer).toBeDefined();
-    expect(column).toBeDefined();
-
-    // 分层方向 RIGHT：所有模块容器都排在数据表列左侧。
-    for (const side of [ordersContainer!, reportsContainer!]) {
-      expect(side.x + side.width).toBeLessThanOrEqual(column!.x + 0.5);
-    }
-
-    // 参与方与表都带父容器，sections 已按容器原点转成绝对坐标。
-    const writerPosition = extracted.positions[dataPartyKey(writer)];
-    const readerPosition = extracted.positions[dataPartyKey(reader)];
-    expect(writerPosition).toMatchObject({ parent: dataContainerKey("container:crates/orders") });
-    expect(readerPosition).toMatchObject({ parent: dataContainerKey("container:crates/reports") });
-    for (const table of view.tables) {
-      expect(extracted.positions[table.id]).toMatchObject({ parent: DATA_TABLE_COLUMN_ID });
-      const position = extracted.positions[table.id]!;
-      expect(position.x).toBeGreaterThanOrEqual(0);
-      expect(position.x + position.width).toBeLessThanOrEqual(column!.width + 0.5);
-    }
-
-    const writeRoute = extracted.edges.e1;
-    const readRoute = extracted.edges.e0;
-    const fkRoute = extracted.edges.e2;
-    expect(writeRoute?.points.length).toBeGreaterThanOrEqual(2);
-    expect(readRoute?.points.length).toBeGreaterThanOrEqual(2);
-    expect(fkRoute?.points.length).toBeGreaterThanOrEqual(2);
-
-    // 写边起点在写方容器内、终点落在数据表列的绝对范围内。
-    const writeStart = writeRoute!.points[0]!;
-    const writeEnd = writeRoute!.points.at(-1)!;
-    expect(writeStart.x).toBeGreaterThanOrEqual(ordersContainer!.x + writerPosition!.x);
-    const ordersPosition = extracted.positions["table:orders"]!;
-    expect(writeEnd.x).toBeGreaterThanOrEqual(column!.x + ordersPosition.x);
+    // 协同边不进行级端口；它挂在焦点 → 协同卡片上。
+    const coopLink = plan.links.find((link) => link.coop)!;
+    expect(coopLink.source).toBe("table:orders");
+    expect(coopLink.target).toMatch(/^coop:/);
+    expect(coopLink.sourceHandle).toBeUndefined();
+    expect(coopLink.targetHandle).toBeUndefined();
+    expect(plan.coopCards.get(coopLink.target)?.edge.relation).toBe("co_transaction");
   });
 
-  it("ERD：焦点切片内的表都有坐标，外键边有真实路由点", async () => {
-    const view = sampleView({ mode: "erd", parties: [] });
-    const laidOut = await new ELK().layout(
-      erdLayoutGraph(view),
-      { layoutOptions: DATA_MODEL_LAYOUT_OPTIONS },
-    );
-    const extracted = extractElkLayout(laidOut);
-    for (const table of view.tables) {
-      expect(extracted.positions[table.id]).toBeDefined();
-    }
-    const route = extracted.edges.e2;
+  it("方向切换：LR 用左右端口，TB 合法回退上下端口", () => {
+    const slice = relatedDataSlice(richDataModelFixture, "table:orders", 1);
+    const lr = buildL3LayoutPlan(richDataModelFixture, slice, "RIGHT");
+    const tb = buildL3LayoutPlan(richDataModelFixture, slice, "DOWN");
+    const lrSides = new Set([...lr.portsByTable.values()].flat().map((port) => port.side));
+    const tbSides = new Set([...tb.portsByTable.values()].flat().map((port) => port.side));
+    expect([...lrSides].every((side) => side === "left" || side === "right")).toBe(true);
+    expect([...tbSides].every((side) => side === "top" || side === "bottom")).toBe(true);
+    expect(l3LayoutOptions("DOWN")["elk.direction"]).toBe("DOWN");
+    expect(l3LayoutOptions("RIGHT")["elk.partitioning.activate"]).toBe("true");
+  });
+
+  it("真实 ELK FIXED_POS 布局：域容器→焦点→关联列有序，显式边路由从行端口出发", async () => {
+    const slice = relatedDataSlice(richDataModelFixture, "table:orders", 1);
+    const plan = buildL3LayoutPlan(richDataModelFixture, slice, "RIGHT");
+    const elk = new ELK();
+    const laidOut = await elk.layout(plan.graph, { layoutOptions: l3LayoutOptions("RIGHT") });
+    const { positions, edges } = extractElkLayout(laidOut);
+    const party = positions[plan.domains[0]!.partyIds[0]!]!;
+    const focus = positions["table:orders"]!;
+    const users = positions["table:users"]!;
+    expect(party.x).toBeLessThan(focus.x);
+    expect(focus.x).toBeLessThan(users.x);
+    expect(positions["table:orders"]!.width).toBe(L3_TABLE_WIDTH);
+    expect(edges[plan.links.find((link) => link.readWrite)!.id]?.points.length).toBeGreaterThanOrEqual(2);
+    const fk = plan.links.find((link) => link.edge?.relation === "foreign_key" && link.edge.src === "table:orders")!;
+    const route = edges[fk.id];
     expect(route?.points.length).toBeGreaterThanOrEqual(2);
-    // 外键方向永远是子表 → 父表：起点在 orders 一侧（LEFT 分层的第一列）。
-    const start = route!.points[0]!;
-    const end = route!.points.at(-1)!;
-    expect(start.x).toBeLessThanOrEqual(end.x);
+    // 起点应落在焦点卡片行端口坐标附近（ELK route 起点位于卡片边界端口）。
+    const expectedY = focus.y + l3RowCenterY(tableColumns(richDataModelFixture.tables[0]!), "customer_id")!;
+    expect(Math.abs((route!.points[0]?.y ?? -999) - expectedY)).toBeLessThan(2);
+
+    // 前端合成的业务域容器必须零重叠且相邻间距 ≥ 12px：用与 DataModelView 相同的包围盒公式核对。
+    const domainBoxes = plan.domains.map((domain) => {
+      const members = domain.partyIds.map((partyId) => positions[partyId]!);
+      return {
+        left: Math.min(...members.map((member) => member.x)) - L3_DOMAIN_PAD_X,
+        right: Math.max(...members.map((member) => member.x + (member.width ?? L3_PARTY_WIDTH))) + L3_DOMAIN_PAD_X,
+        top: Math.min(...members.map((member) => member.y)) - L3_DOMAIN_PAD_TOP,
+        bottom: Math.max(...members.map((member) => member.y + (member.height ?? L3_PARTY_HEIGHT))) + L3_DOMAIN_PAD_BOTTOM,
+      };
+    }).sort((left, right) => left.top - right.top);
+    expect(domainBoxes).toHaveLength(2);
+    for (let index = 1; index < domainBoxes.length; index += 1) {
+      const gap = domainBoxes[index]!.top - domainBoxes[index - 1]!.bottom;
+      expect(gap).toBeGreaterThanOrEqual(L3_DOMAIN_MIN_GAP);
+    }
   });
 });
 
-interface TestRect { x: number; y: number; width: number; height: number }
-
-function absoluteRect(positions: Record<string, LayoutPosition>, id: string): TestRect {
-  const position = positions[id];
-  if (!position) throw new Error(`缺少布局节点 ${id}`);
-  let x = position.x;
-  let y = position.y;
-  let parent = position.parent;
-  while (parent) {
-    const owner = positions[parent];
-    if (!owner) throw new Error(`缺少父容器 ${parent}`);
-    x += owner.x;
-    y += owner.y;
-    parent = owner.parent;
-  }
-  return { x, y, width: position.width, height: position.height };
-}
-
-function pointDistanceToRect(point: { x: number; y: number }, rect: TestRect): number {
-  const dx = Math.max(rect.x - point.x, 0, point.x - (rect.x + rect.width));
-  const dy = Math.max(rect.y - point.y, 0, point.y - (rect.y + rect.height));
-  return Math.hypot(dx, dy);
-}
-
-function expectLeavesInsideAndDisjoint(rects: TestRect[], parentPairs: Array<[TestRect, TestRect]> = []): void {
-  for (const [child, parent] of parentPairs) {
-    expect(child.x).toBeGreaterThanOrEqual(parent.x - 0.5);
-    expect(child.y).toBeGreaterThanOrEqual(parent.y - 0.5);
-    expect(child.x + child.width).toBeLessThanOrEqual(parent.x + parent.width + 0.5);
-    expect(child.y + child.height).toBeLessThanOrEqual(parent.y + parent.height + 0.5);
-  }
-  for (let i = 0; i < rects.length; i += 1) {
-    for (let j = i + 1; j < rects.length; j += 1) {
-      const a = rects[i]!;
-      const b = rects[j]!;
-      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-      const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-      expect(overlapX > 0.5 && overlapY > 0.5, `叶卡重叠: ${JSON.stringify([a, b])}`).toBe(false);
-    }
-  }
-}
-
-describe("数据模型方向布局（真实 ELK + 绝对坐标路由）", () => {
-  it("dataModelLayoutOptions 设方向且不改默认 RIGHT 常量", () => {
-    const original = { ...DATA_MODEL_LAYOUT_OPTIONS };
-    const down = dataModelLayoutOptions("DOWN");
-    const right = dataModelLayoutOptions("RIGHT");
-    expect(down["elk.direction"]).toBe("DOWN");
-    expect(right["elk.direction"]).toBe("RIGHT");
-    expect(down).not.toBe(DATA_MODEL_LAYOUT_OPTIONS);
-    down["elk.spacing.nodeNode"] = "999";
-    expect(DATA_MODEL_LAYOUT_OPTIONS).toEqual(original);
-    expect(DATA_MODEL_LAYOUT_OPTIONS["elk.direction"]).toBe("RIGHT");
+describe("L3 小图预算", () => {
+  it("切片只含焦点与可达表，不夹带未关联表", () => {
+    const view: DataModelView = {
+      ...richDataModelFixture,
+      tables: [...richDataModelFixture.tables, {
+        ...richDataModelFixture.tables[1]!,
+        id: "table:isolated",
+        label: "isolated",
+      }],
+    };
+    const slice = relatedDataSlice(view, "table:orders", 1);
+    expect(slice.tables.some((table) => table.id === "table:isolated")).toBe(false);
   });
-
-  for (const direction of ["RIGHT", "DOWN"] as const) {
-    it(`ownership ${direction}：业务模块段完整在数据表段${direction === "RIGHT" ? "左" : "上"}侧，卡不重叠、路由端点贴边框`, async () => {
-      const isolatedParty = party("writer", {
-        id: "crates/billing/src/lib.rs::orphan_writer",
-        container_id: "container:crates/billing",
-      });
-      const view = sampleView({ parties: [reader, writer, isolatedParty] });
-      const graph = ownershipLayoutGraph(view);
-      expect(graph.children?.map((child) => child.id)).toHaveLength(4);
-      expect(graph.edges).toHaveLength(3);
-      const laidOut = await new ELK().layout(graph, { layoutOptions: dataModelLayoutOptions(direction) });
-      const { positions, edges } = extractElkLayout(laidOut);
-      const column = absoluteRect(positions, DATA_TABLE_COLUMN_ID);
-      const modules = view.containers.map((item) => absoluteRect(positions, dataContainerKey(item.id)));
-      for (const module of modules) {
-        if (direction === "RIGHT") expect(module.x + module.width).toBeLessThanOrEqual(column.x + 0.5);
-        else expect(module.y + module.height).toBeLessThanOrEqual(column.y + 0.5);
-      }
-
-      const partyIds = [...new Set(view.parties.map((item) => dataPartyKey(item)))];
-      const tableIds = view.tables.map((item) => item.id);
-      const leafRects = [...partyIds, ...tableIds].map((id) => absoluteRect(positions, id));
-      const pairs: Array<[TestRect, TestRect]> = [];
-      for (const item of view.parties) {
-        const child = absoluteRect(positions, dataPartyKey(item));
-        const parent = absoluteRect(positions, dataContainerKey(item.container_id));
-        pairs.push([child, parent]);
-      }
-      for (const item of view.tables) {
-        pairs.push([absoluteRect(positions, item.id), column]);
-      }
-      expectLeavesInsideAndDisjoint(leafRects, pairs);
-
-      const modelEdges = graph.edges ?? [];
-      expect(Object.keys(edges).sort()).toEqual(modelEdges.map((edge) => edge.id).sort());
-      for (const edge of modelEdges) {
-        const route = edges[edge.id]!;
-        const source = edge.sources?.[0] ?? "";
-        const target = edge.targets?.[0] ?? "";
-        expect(route.points.length).toBeGreaterThanOrEqual(2);
-        expect(pointDistanceToRect(route.points[0]!, absoluteRect(positions, source))).toBeLessThan(1);
-        expect(pointDistanceToRect(route.points.at(-1)!, absoluteRect(positions, target))).toBeLessThan(1);
-        // 正向首段沿当前分层主轴推进，与 Handle 的 source 方位一致。
-        const next = route.points[1]!;
-        if (direction === "RIGHT") expect(next.x).toBeGreaterThanOrEqual(route.points[0]!.x - 0.5);
-        else expect(next.y).toBeGreaterThanOrEqual(route.points[0]!.y - 0.5);
-      }
-    });
-
-    it(`ERD ${direction}：外键沿主轴分层且 sections 与节点绝对坐标一致`, async () => {
-      const view = sampleView({ mode: "erd" });
-      const graph = erdLayoutGraph(view);
-      const laidOut = await new ELK().layout(graph, { layoutOptions: dataModelLayoutOptions(direction) });
-      const { positions, edges } = extractElkLayout(laidOut);
-      expectLeavesInsideAndDisjoint(view.tables.map((item) => absoluteRect(positions, item.id)));
-      const fk = graph.edges?.[0];
-      expect(fk?.id).toBe("e2");
-      const route = edges[fk!.id]!;
-      const source = absoluteRect(positions, fk!.sources![0]!);
-      const target = absoluteRect(positions, fk!.targets![0]!);
-      expect(pointDistanceToRect(route.points[0]!, source)).toBeLessThan(1);
-      expect(pointDistanceToRect(route.points.at(-1)!, target)).toBeLessThan(1);
-      const start = route.points[0]!;
-      const end = route.points.at(-1)!;
-      if (direction === "RIGHT") {
-        expect(start.x).toBeCloseTo(source.x + source.width, 0);
-        expect(end.x).toBeCloseTo(target.x, 0);
-        expect(start.x).toBeLessThan(end.x);
-      } else {
-        expect(start.y).toBeCloseTo(source.y + source.height, 0);
-        expect(end.y).toBeCloseTo(target.y, 0);
-        expect(start.y).toBeLessThan(end.y);
-      }
-    });
-  }
 });

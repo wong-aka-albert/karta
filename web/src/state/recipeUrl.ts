@@ -107,13 +107,12 @@ export function serializeRecipe(recipe: ViewRecipe): string {
   if (normalized.contractGroup) params.set("contract_group", normalized.contractGroup);
   params.set("contract_limit", String(normalized.contractLimit));
   params.set("contract_hide_tests", normalized.contractHideTests ? "1" : "0");
-  params.set("data_mode", normalized.dataMode);
+  params.set("data_display", normalized.dataDisplay);
   if (normalized.dataFocusTable) params.set("data_focus_table", normalized.dataFocusTable);
   if (normalized.dataSearch) params.set("data_query", normalized.dataSearch);
   if (normalized.dataScope) params.set("data_scope", normalized.dataScope);
   params.set("shared_writes_only", normalized.dataSharedWritesOnly ? "1" : "0");
   if (normalized.dataImplicitOnly) params.set("data_implicit", "1");
-  params.set("erd_hops", String(normalized.dataErdHops));
   params.set("data_limit", String(normalized.dataLimit));
   params.set("data_hide_tests", normalized.dataHideTests ? "1" : "0");
   params.set("treemap_mode", normalized.treemapMode);
@@ -218,13 +217,16 @@ export function parseRecipe(hash: string): ViewRecipe {
     contractGroup: params.get("contract_group") || null,
     contractLimit: numberValue(params.get("contract_limit"), defaults.contractLimit),
     contractHideTests: boolValue(params.get("contract_hide_tests"), defaults.contractHideTests),
-    dataMode: params.get("data_mode") === "erd" ? "erd" : defaults.dataMode,
+    dataDisplay: choiceValue(
+      params.get("data_display"),
+      ["overview", "table"],
+      defaults.dataDisplay,
+    ),
     dataFocusTable: params.get("data_focus_table") || null,
     dataSearch: params.get("data_query") ?? defaults.dataSearch,
     dataScope: params.get("data_scope") || null,
     dataSharedWritesOnly: boolValue(params.get("shared_writes_only"), defaults.dataSharedWritesOnly),
     dataImplicitOnly: boolValue(params.get("data_implicit"), defaults.dataImplicitOnly),
-    dataErdHops: numberValue(params.get("erd_hops"), defaults.dataErdHops),
     dataLimit: numberValue(params.get("data_limit"), defaults.dataLimit),
     dataHideTests: boolValue(params.get("data_hide_tests"), defaults.dataHideTests),
     treemapMode: params.get("treemap_mode") === "logical" ? "logical" : defaults.treemapMode,

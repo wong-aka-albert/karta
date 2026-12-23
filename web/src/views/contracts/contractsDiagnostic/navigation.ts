@@ -65,7 +65,7 @@ export function recipeForContractTable(recipe: ViewRecipe, tableId: string): Vie
   return {
     ...recipe,
     view: "data_model",
-    dataMode: "erd",
+    dataDisplay: "table",
     dataFocusTable: tableId,
   };
 }

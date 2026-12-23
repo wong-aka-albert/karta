@@ -3,7 +3,7 @@ import type {
   ContractGroupBy,
   ContractProtocol,
   ContractSignalFilter,
-  DataViewMode,
+  DataDisplay,
   DsmGranularity,
   DsmSequencing,
   Relation,
@@ -120,9 +120,9 @@ export interface ViewRecipe {
   contractLimit: number;
   /** 契约视图独立隐藏测试开关；与 core `ContractOptions` 默认一致为 true。 */
   contractHideTests: boolean;
-  /** 数据模型模式：表读写所有权 / 局部聚合 ERD。 */
-  dataMode: DataViewMode;
-  /** ERD 焦点表（`table:orders` 或裸表名）；为 null 时由 core 确定性自动选。 */
+  /** 数据模型层级：L1 全景（overview）/ L3 单表解剖（table）；没有 ownership/erd 切刀。 */
+  dataDisplay: DataDisplay;
+  /** 当前焦点表（`table:orders` 或裸表名）；overview 时为 null。 */
   dataFocusTable: string | null;
   /** 表目录的纯前端模糊搜索（按表名/列名/读写函数过滤，不改变 core 请求）。 */
   dataSearch: string;
@@ -132,8 +132,6 @@ export interface ViewRecipe {
   dataSharedWritesOnly: boolean;
   /** 只显示无 DDL/ORM 定义的隐式表：纯前端目录/投影切片，UI 上与共写筛选互斥。 */
   dataImplicitOnly: boolean;
-  /** ERD 外键展开跳数（1..=2）。 */
-  dataErdHops: number;
   /** 表节点预算（10..=200）。 */
   dataLimit: number;
   /** 数据模型独立隐藏测试开关；与 core `DataModelOptions` 默认一致为 true。 */
@@ -257,13 +255,12 @@ export function defaultRecipe(): ViewRecipe {
     contractGroup: null,
     contractLimit: 200,
     contractHideTests: true,
-    dataMode: "ownership",
+    dataDisplay: "overview",
     dataFocusTable: null,
     dataSearch: "",
     dataScope: null,
     dataSharedWritesOnly: false,
     dataImplicitOnly: false,
-    dataErdHops: 1,
     dataLimit: 80,
     dataHideTests: true,
     treemapMode: "physical",
@@ -393,11 +390,11 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     contractEndpoint: recipe.contractEndpoint?.trim() || null,
     contractGroup: recipe.contractGroup?.trim() || null,
     contractLimit: Math.max(10, Math.min(200, Math.round(recipe.contractLimit))),
+    dataDisplay: recipe.dataDisplay === "table" ? "table" : "overview",
     dataFocusTable: recipe.dataFocusTable?.trim() || null,
     dataSearch: typeof recipe.dataSearch === "string" ? recipe.dataSearch : "",
     dataScope: recipe.dataScope?.trim() || null,
     dataImplicitOnly: recipe.dataImplicitOnly === true,
-    dataErdHops: Math.max(1, Math.min(2, Math.round(recipe.dataErdHops))),
     dataLimit: Math.max(10, Math.min(200, Math.round(recipe.dataLimit))),
     treemapMode: recipe.treemapMode === "logical" ? "logical" : "physical",
     eventsSearch: typeof recipe.eventsSearch === "string" ? recipe.eventsSearch : "",

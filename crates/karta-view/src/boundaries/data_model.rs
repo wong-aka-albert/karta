@@ -68,8 +68,13 @@ use karta_index::extract::{
     IMPLICIT_TABLE_SIGNATURE, TABLE_ID_PREFIX, table_id, table_label_from_id,
 };
 use karta_model::filter::FilterOptions;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::governance::ArchSpec;
+use karta_model::effects::EffectSummaryTable;
 use karta_model::graph::{Confidence, Edge, Graph, Node, NodeId, NodeKind, Relation};
 use karta_model::hierarchy::{group_of, label_of_group};
+use karta_model::pipeline::{DataColumnFact, DataRelationFact, DataRelationKind, EffectKind};
 
 /// 表数量的默认预算。
 pub const DEFAULT_DATA_LIMIT: usize = 80;
@@ -85,6 +90,71 @@ pub const MIN_ERD_HOPS: usize = 1;
 pub const MAX_ERD_HOPS: usize = 2;
 /// 单次投影输出的表关系边上限(防御性预算,正常仓库远达不到)。
 pub const MAX_DATA_EDGES: usize = 4_000;
+
+/// 数据模型边的语义类型（与核心图 `Relation` 区分：SQL JOIN 与业务协同不是图边）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataModelRelation {
+    ReadsTable,
+    WritesTable,
+    ForeignKey,
+    SqlJoin,
+    CoTransaction,
+    CoAccess,
+}
+
+impl DataModelRelation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadsTable => "reads_table",
+            Self::WritesTable => "writes_table",
+            Self::ForeignKey => "foreign_key",
+            Self::SqlJoin => "sql_join",
+            Self::CoTransaction => "co_transaction",
+            Self::CoAccess => "co_access",
+        }
+    }
+}
+
+impl PartialEq<Relation> for DataModelRelation {
+    fn eq(&self, other: &Relation) -> bool {
+        matches!(
+            (self, other),
+            (Self::ReadsTable, Relation::ReadsTable)
+                | (Self::WritesTable, Relation::WritesTable)
+                | (Self::ForeignKey, Relation::ForeignKey)
+        )
+    }
+}
+
+impl PartialEq<DataModelRelation> for Relation {
+    fn eq(&self, other: &DataModelRelation) -> bool {
+        other == self
+    }
+}
+
+/// 结构化列（来自 schema 事实；旧图没有时由签名文本只读回退解析）。
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DataColumn {
+    pub name: String,
+    #[serde(default)]
+    pub ty: String,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub foreign_key: bool,
+}
+
+/// 业务协同关系的触发证据（函数与精确源码位置）。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DataEdgeEvidence {
+    pub function: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub file: String,
+    pub line: u32,
+}
 
 /// 一张表的所有权结论。
 ///
@@ -188,6 +258,15 @@ pub struct DataModelSummary {
     pub read_only_count: usize,
     /// 过滤后的候选表之间的外键边数。
     pub foreign_key_count: usize,
+    /// SQL JOIN 列级实线边数。
+    #[serde(default)]
+    pub sql_join_count: usize,
+    /// 同事务共写协作边数。
+    #[serde(default)]
+    pub co_transaction_count: usize,
+    /// 同函数共读写协作边数。
+    #[serde(default)]
+    pub co_access_count: usize,
 }
 
 /// 业务模块复合容器(按 [`group_of`] 聚合,来自输出侧的真实读/写参与方)。
@@ -230,6 +309,12 @@ pub struct DataTableNode {
     /// 列摘要(真实定义的签名即列摘要;隐式表没有,`None`)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns_summary: Option<String>,
+    /// 结构化列（真实定义最多 20 列；隐式表恒为空，不伪造列）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<DataColumn>,
+    /// 已知真实列总数（即使 `columns` 只保留前 20 列）。
+    #[serde(default)]
+    pub column_count: usize,
     /// 是不是链接阶段物化的隐式表(代码有读写、仓库无定义)。
     pub is_implicit: bool,
     /// 是否被多个顶层分组共写(隐式表也保留这条风险)。
@@ -284,8 +369,8 @@ pub struct DataModelEdge {
     pub src: NodeId,
     /// 终点:被读写的表,或父表。
     pub dst: NodeId,
-    /// `reads_table` / `writes_table` / `foreign_key`。
-    pub relation: Relation,
+    /// 读写、显式外键 / SQL JOIN、或业务协同。
+    pub relation: DataModelRelation,
     /// 置信度。
     pub confidence: Confidence,
     /// 源码位置文件。
@@ -293,6 +378,18 @@ pub struct DataModelEdge {
     pub file: Option<String>,
     /// 源码位置行号。
     pub line: u32,
+    /// 源码列（仅列级 FK / SQL JOIN 存在）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_column: Option<String>,
+    /// 目标列（仅列级 FK / SQL JOIN 存在）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_column: Option<String>,
+    /// 业务协同的触发函数与精确位置列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<DataEdgeEvidence>,
+    /// 同事务共写的事务入口函数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_entry: Option<String>,
 }
 
 /// 数据模型完整投影。
@@ -373,6 +470,8 @@ struct TableState {
     file: String,
     line: u32,
     signature: Option<String>,
+    columns: Vec<DataColumn>,
+    column_count: usize,
     is_implicit: bool,
     readers: OrderedMap<NodeId, Party>,
     writers: OrderedMap<NodeId, Party>,
@@ -454,6 +553,75 @@ struct Prepared {
     tables: OrderedMap<NodeId, TableState>,
     filtered: OrderedSet<NodeId>,
     foreign_keys: Vec<DataModelEdge>,
+    /// SQL JOIN 与业务协同边（仅 v2 统一投影填充）。
+    extra_relations: Vec<DataModelEdge>,
+}
+
+/// 从图内流程事实取出的数据 schema 侧信息（不重读源码）。
+#[derive(Debug, Default)]
+struct ExtractedData {
+    columns: BTreeMap<String, Vec<DataColumnFact>>,
+    relations: Vec<DataRelationFact>,
+}
+
+impl ExtractedData {
+    fn from_graph(graph: &Graph) -> Self {
+        let mut extracted = Self::default();
+        let Some(flow) = graph.flow_index.as_ref() else {
+            return extracted;
+        };
+        for facts in flow.files.values() {
+            for column in &facts.data_columns {
+                extracted
+                    .columns
+                    .entry(column.table.clone())
+                    .or_default()
+                    .push(column.clone());
+            }
+            extracted
+                .relations
+                .extend(facts.data_relations.iter().cloned());
+        }
+        extracted.relations.sort();
+        extracted.relations.dedup();
+        for columns in extracted.columns.values_mut() {
+            columns.sort_by(|a, b| a.ordinal.cmp(&b.ordinal).then_with(|| a.name.cmp(&b.name)));
+            columns.dedup_by(|a, b| a.ordinal == b.ordinal && a.name == b.name);
+        }
+        extracted
+    }
+
+    fn binding(
+        &self,
+        kind: DataRelationKind,
+        src: &str,
+        dst: &str,
+        file: Option<&str>,
+        line: u32,
+    ) -> (Option<String>, Option<String>) {
+        let matches = |fact: &&DataRelationFact| {
+            fact.kind == kind
+                && fact.src_table == src
+                && fact.dst_table == dst
+                && fact.source_column.is_some()
+        };
+        let exact = self
+            .relations
+            .iter()
+            .filter(matches)
+            .find(|fact| fact.line == line && file.is_none_or(|file| fact.file == file));
+        exact
+            .or_else(|| {
+                self.relations
+                    .iter()
+                    .filter(matches)
+                    .find(|fact| fact.line == line)
+            })
+            .or_else(|| self.relations.iter().find(matches))
+            .map_or((None, None), |fact| {
+                (fact.source_column.clone(), fact.target_column.clone())
+            })
+    }
 }
 
 /// 计算数据模型投影。
@@ -465,10 +633,33 @@ struct Prepared {
 /// 以该前缀开头即命中 —— 只看定义会让"在别的模块被读写的表"消失,只看读写方又会漏掉
 /// 只有 DDL 的表,两者都是数据模型视图要展示的事实。
 pub fn data_model_view(graph: &Graph, options: &DataModelOptions) -> DataModelView {
+    data_model_view_impl(graph, None, options, false)
+}
+
+/// v2 统一数据模型投影入口：外键 + SQL JOIN + 业务协同三档关联。
+///
+/// `effects` 为 `None`（例如旧图没有流程摘要）时仍输出列、外键与 SQL JOIN，
+/// 同事务共写无从核实则只保留图内可证的 co_access；`spec` 预留给宿主域上下文。
+pub fn data_model_view_with_context(
+    graph: &Graph,
+    effects: Option<&EffectSummaryTable>,
+    _spec: Option<&ArchSpec>,
+    options: &DataModelOptions,
+) -> DataModelView {
+    data_model_view_impl(graph, effects, options, true)
+}
+
+fn data_model_view_impl(
+    graph: &Graph,
+    effects: Option<&EffectSummaryTable>,
+    options: &DataModelOptions,
+    enriched: bool,
+) -> DataModelView {
     let graph = canonical_graph(graph);
     let scope = normalize_scope(options.scope.as_deref());
     let hops = options.clamped_hops();
-    let mut tables = collect_tables(&graph, options);
+    let extracted = ExtractedData::from_graph(&graph);
+    let mut tables = collect_tables(&graph, options, &extracted);
     if tables.is_empty() {
         // 一个表都收不到:分开说清"本仓库没有数据库模型"与"全被过滤器排除了"。
         let hidden = graph
@@ -482,7 +673,12 @@ pub fn data_model_view(graph: &Graph, options: &DataModelOptions) -> DataModelVi
         return empty_view(options.mode, scope, hops, vec![hint.to_string()]);
     }
     attach_parties(&graph, options, &mut tables);
-    let mut foreign_keys = collect_foreign_keys(&graph, options, &mut tables);
+    let mut foreign_keys = collect_foreign_keys(&graph, options, &mut tables, &extracted);
+    let extra_relations = if enriched {
+        collect_extra_relations(&graph, effects, options, &tables, &extracted, &foreign_keys)
+    } else {
+        Vec::new()
+    };
     let filtered = filter_tables(&tables, options, scope.as_deref());
     let focus = resolve_focus(&graph, &tables, &filtered, options.focus_table.as_deref());
     sort_edges(&mut foreign_keys);
@@ -496,6 +692,7 @@ pub fn data_model_view(graph: &Graph, options: &DataModelOptions) -> DataModelVi
         tables,
         filtered,
         foreign_keys,
+        extra_relations,
     };
     match prepared.mode {
         DataViewMode::Ownership => ownership_view(&prepared),
@@ -516,7 +713,11 @@ const HIDDEN_TABLES_HINT: &str = "索引里扫描到了数据库表,但全部被
 // ---------------------------------------------------------------------------
 
 /// 收集规范表节点(只认 `table:` 前缀,派生不出展示名的保守跳过)。
-fn collect_tables(graph: &Graph, options: &DataModelOptions) -> OrderedMap<NodeId, TableState> {
+fn collect_tables(
+    graph: &Graph,
+    options: &DataModelOptions,
+    extracted: &ExtractedData,
+) -> OrderedMap<NodeId, TableState> {
     let mut tables = OrderedMap::new();
     for node in graph.nodes() {
         if node.kind != NodeKind::DbTable || !options.filters.allows_node(node) {
@@ -524,6 +725,33 @@ fn collect_tables(graph: &Graph, options: &DataModelOptions) -> OrderedMap<NodeI
         }
         let Some(label) = table_label_from_id(&node.id) else {
             continue;
+        };
+        let is_implicit = node.signature.as_deref() == Some(IMPLICIT_TABLE_SIGNATURE);
+        let (columns, column_count) = if is_implicit {
+            (Vec::new(), 0)
+        } else if let Some(facts) = extracted
+            .columns
+            .get(&node.id)
+            .filter(|facts| !facts.is_empty())
+        {
+            let total = facts
+                .iter()
+                .map(|fact| fact.total_columns as usize)
+                .max()
+                .unwrap_or(facts.len())
+                .max(facts.len());
+            let columns = facts
+                .iter()
+                .map(|fact| DataColumn {
+                    name: fact.name.clone(),
+                    ty: fact.ty.clone(),
+                    primary_key: fact.primary_key,
+                    foreign_key: fact.foreign_key,
+                })
+                .collect();
+            (columns, total)
+        } else {
+            parse_signature_columns(node.signature.as_deref())
         };
         tables.insert(
             node.id.clone(),
@@ -533,7 +761,9 @@ fn collect_tables(graph: &Graph, options: &DataModelOptions) -> OrderedMap<NodeI
                 file: node.file.clone(),
                 line: node.line,
                 signature: node.signature.clone(),
-                is_implicit: node.signature.as_deref() == Some(IMPLICIT_TABLE_SIGNATURE),
+                columns,
+                column_count,
+                is_implicit,
                 readers: OrderedMap::new(),
                 writers: OrderedMap::new(),
                 writer_groups: OrderedSet::new(),
@@ -544,6 +774,69 @@ fn collect_tables(graph: &Graph, options: &DataModelOptions) -> OrderedMap<NodeI
         );
     }
     tables
+}
+
+/// 旧图没有结构化列事实时，从签名文本只读回退解析 `name: type PK/FK`。
+fn parse_signature_columns(signature: Option<&str>) -> (Vec<DataColumn>, usize) {
+    let Some(text) = signature.map(str::trim).filter(|text| !text.is_empty()) else {
+        return (Vec::new(), 0);
+    };
+    let mut columns = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut push = |item: &str| {
+        let item = item.trim().trim_end_matches("(+N 列)").trim();
+        if item.is_empty() || item.starts_with('+') {
+            return;
+        }
+        let (head, mut flags) = item.split_once(": ").unwrap_or((item, ""));
+        if flags.is_empty() {
+            // 形如 `name: type PK FK` 已在 head 里拆开；只处理尾部标记。
+            let parts: Vec<&str> = item.split_whitespace().collect();
+            let marker = parts
+                .iter()
+                .rposition(|part| *part != "PK" && *part != "FK");
+            if let Some(index) = marker {
+                flags = "";
+                let _ = index;
+            }
+        }
+        let (ty, tail) = if let Some((ty, rest)) = flags.rsplit_once(" PK") {
+            (ty.trim().to_string(), format!("PK{rest}"))
+        } else if let Some((ty, rest)) = flags.rsplit_once(" FK") {
+            (ty.trim().to_string(), format!("FK{rest}"))
+        } else {
+            (flags.trim().to_string(), String::new())
+        };
+        let (ty, mut tail) = if let Some((ty, rest)) = ty.rsplit_once(" PK") {
+            (ty.trim().to_string(), format!("PK {rest}"))
+        } else if let Some((ty, rest)) = ty.rsplit_once(" FK") {
+            (ty.trim().to_string(), format!("FK {rest}"))
+        } else {
+            (ty, tail)
+        };
+        tail.push_str("");
+        columns.push(DataColumn {
+            name: head.trim().to_string(),
+            ty,
+            primary_key: tail.contains("PK"),
+            foreign_key: tail.contains("FK") || item.ends_with(" FK"),
+        });
+    };
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                push(&text[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    push(&text[start..]);
+    let count = columns.len();
+    (columns, count)
 }
 
 /// 挂上读写方:只认真实 `reads_table`/`writes_table` 边,参与方必须是普通节点。
@@ -591,6 +884,7 @@ fn collect_foreign_keys(
     graph: &Graph,
     options: &DataModelOptions,
     tables: &mut OrderedMap<NodeId, TableState>,
+    extracted: &ExtractedData,
 ) -> Vec<DataModelEdge> {
     let mut foreign_keys = Vec::new();
     for edge in graph.edges() {
@@ -609,11 +903,253 @@ fn collect_foreign_keys(
         if let Some(parent) = tables.get_mut(&edge.dst) {
             parent.foreign_key_in_count += 1;
         }
-        foreign_keys.push(data_edge(edge));
+        let mut projected = data_edge(edge);
+        let (source_column, target_column) = extracted.binding(
+            DataRelationKind::ForeignKey,
+            &edge.src,
+            &edge.dst,
+            edge.file.as_deref(),
+            edge.line,
+        );
+        projected.source_column = source_column;
+        projected.target_column = target_column;
+        foreign_keys.push(projected);
     }
     sort_edges(&mut foreign_keys);
     foreign_keys.dedup();
     foreign_keys
+}
+
+/// v2 附加关系：SQL JOIN 列级实线 + 业务协同（同事务共写 > 同函数共读写）。
+fn collect_extra_relations(
+    graph: &Graph,
+    effects: Option<&EffectSummaryTable>,
+    options: &DataModelOptions,
+    tables: &OrderedMap<NodeId, TableState>,
+    extracted: &ExtractedData,
+    foreign_keys: &[DataModelEdge],
+) -> Vec<DataModelEdge> {
+    let _ = options;
+    let mut edges: Vec<DataModelEdge> = Vec::new();
+    let mut explicit_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    for edge in foreign_keys {
+        explicit_pairs.insert(ordered_pair(&edge.src, &edge.dst));
+    }
+    for fact in &extracted.relations {
+        if fact.kind != DataRelationKind::SqlJoin
+            || fact.src_table == fact.dst_table
+            || !tables.contains_key(&fact.src_table)
+            || !tables.contains_key(&fact.dst_table)
+        {
+            continue;
+        }
+        explicit_pairs.insert(ordered_pair(&fact.src_table, &fact.dst_table));
+        edges.push(DataModelEdge {
+            src: fact.src_table.clone(),
+            dst: fact.dst_table.clone(),
+            relation: DataModelRelation::SqlJoin,
+            confidence: Confidence::Extracted,
+            file: Some(fact.file.clone()),
+            line: fact.line,
+            source_column: fact.source_column.clone(),
+            target_column: fact.target_column.clone(),
+            evidence: Vec::new(),
+            transaction_entry: None,
+        });
+    }
+    sort_edges(&mut edges);
+    edges.dedup();
+
+    let noise_min_tables = 32usize;
+    let filter_noise = tables.len() >= noise_min_tables;
+    let noisy = |id: &str| -> bool {
+        if !filter_noise {
+            return false;
+        }
+        let Some(table) = tables.get(id) else {
+            return false;
+        };
+        let name = table.label.to_ascii_lowercase();
+        let log_like = name.ends_with("_log")
+            || name.ends_with("_audit")
+            || name.contains("audit_log")
+            || name.ends_with("_events");
+        (log_like && table.writer_groups.len() >= 2) || table.writer_groups.len() >= 4
+    };
+
+    let mut coop: BTreeMap<(String, String), Vec<DataEdgeEvidence>> = BTreeMap::new();
+    let mut tx_entries: BTreeMap<(String, String), Vec<DataEdgeEvidence>> = BTreeMap::new();
+
+    // 同事务共写：effects 摘要里同一事务原语作用域写 >=2 张表。
+    if let Some(effects) = effects {
+        for fn_id in effects.summaries.keys() {
+            let items = effects.effects_for(fn_id);
+            let has_tx = items.iter().any(|item| item.kind == EffectKind::TxBegin);
+            if !has_tx {
+                continue;
+            }
+            let mut written: BTreeSet<String> = BTreeSet::new();
+            for item in &items {
+                if item.kind != EffectKind::DbWrite {
+                    continue;
+                }
+                let id = if tables.contains_key(&item.resource) {
+                    item.resource.clone()
+                } else if let Some(id) = table_id(
+                    item.resource
+                        .strip_prefix("table:")
+                        .unwrap_or(&item.resource),
+                ) {
+                    id
+                } else {
+                    continue;
+                };
+                if tables.contains_key(&id) && !noisy(&id) {
+                    written.insert(id);
+                }
+            }
+            if written.len() < 2 {
+                continue;
+            }
+            let label = graph
+                .node(fn_id)
+                .map_or_else(|| fn_id.clone(), |node| node.label.clone());
+            let ids: Vec<String> = written.into_iter().collect();
+            for i in 0..ids.len() {
+                for j in i + 1..ids.len() {
+                    let pair = ordered_pair(&ids[i], &ids[j]);
+                    if explicit_pairs.contains(&pair) {
+                        continue;
+                    }
+                    let site = evidence_site(tables, &pair.0, fn_id)
+                        .or_else(|| evidence_site(tables, &pair.1, fn_id));
+                    let Some((file, line)) = site else {
+                        continue;
+                    };
+                    tx_entries.entry(pair).or_default().push(DataEdgeEvidence {
+                        function: fn_id.clone(),
+                        label: label.clone(),
+                        file,
+                        line,
+                    });
+                }
+            }
+        }
+    }
+
+    for (pair, entries) in &mut tx_entries {
+        entries.sort();
+        entries.dedup_by(|a, b| a.function == b.function);
+        if entries.is_empty() {
+            continue;
+        }
+        let first = &entries[0];
+        edges.push(DataModelEdge {
+            src: pair.0.clone(),
+            dst: pair.1.clone(),
+            relation: DataModelRelation::CoTransaction,
+            confidence: Confidence::Inferred,
+            file: Some(first.file.clone()),
+            line: first.line,
+            source_column: None,
+            target_column: None,
+            evidence: entries.clone(),
+            transaction_entry: Some(first.function.clone()),
+        });
+    }
+
+    // 同函数共读写：从真实 reads_table/writes_table 边按参与函数聚合多表共现。
+    let mut by_function: BTreeMap<NodeId, BTreeMap<NodeId, (String, u32)>> = BTreeMap::new();
+    for table in tables.values() {
+        if noisy(&table.id) {
+            continue;
+        }
+        for party in table.readers.values().chain(table.writers.values()) {
+            let site = (party.site_file(), party.site_line());
+            let entry = by_function.entry(party.id.clone()).or_default();
+            let slot = entry
+                .entry(table.id.clone())
+                .or_insert_with(|| site.clone());
+            if (site.0.as_str(), site.1) < (slot.0.as_str(), slot.1) {
+                *slot = site;
+            }
+        }
+    }
+    for (fn_id, accessed) in &by_function {
+        if accessed.len() < 2 {
+            continue;
+        }
+        let ids: Vec<NodeId> = accessed.keys().cloned().collect();
+        let label = graph
+            .node(fn_id)
+            .map_or_else(|| fn_id.clone(), |node| node.label.clone());
+        for i in 0..ids.len() {
+            for j in i + 1..ids.len() {
+                let pair = ordered_pair(&ids[i], &ids[j]);
+                if explicit_pairs.contains(&pair)
+                    || tx_entries.contains_key(&pair)
+                    || noisy(&pair.0)
+                    || noisy(&pair.1)
+                {
+                    continue;
+                }
+                let (file, line) = accessed
+                    .get(&ids[i])
+                    .cloned()
+                    .unwrap_or_else(|| (String::new(), 0));
+                coop.entry(pair).or_default().push(DataEdgeEvidence {
+                    function: fn_id.clone(),
+                    label: label.clone(),
+                    file,
+                    line,
+                });
+            }
+        }
+    }
+    for (pair, mut evidence) in coop {
+        evidence.sort();
+        evidence.dedup_by(|a, b| a.function == b.function);
+        if evidence.is_empty() {
+            continue;
+        }
+        let first = &evidence[0];
+        edges.push(DataModelEdge {
+            src: pair.0.clone(),
+            dst: pair.1.clone(),
+            relation: DataModelRelation::CoAccess,
+            confidence: Confidence::Inferred,
+            file: Some(first.file.clone()),
+            line: first.line,
+            source_column: None,
+            target_column: None,
+            evidence,
+            transaction_entry: None,
+        });
+    }
+    sort_edges(&mut edges);
+    edges.dedup();
+    edges
+}
+
+fn ordered_pair(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+fn evidence_site(
+    tables: &OrderedMap<NodeId, TableState>,
+    table: &str,
+    fn_id: &str,
+) -> Option<(String, u32)> {
+    let table = tables.get(table)?;
+    table
+        .writers
+        .get(fn_id)
+        .or_else(|| table.readers.get(fn_id))
+        .map(|party| (party.site_file(), party.site_line()))
 }
 
 // ---------------------------------------------------------------------------
@@ -661,6 +1197,7 @@ fn summarize(
     tables: &OrderedMap<NodeId, TableState>,
     filtered: &OrderedSet<NodeId>,
     foreign_keys: &[DataModelEdge],
+    extra_relations: &[DataModelEdge],
 ) -> DataModelSummary {
     let mut summary = DataModelSummary {
         total_tables: filtered.len(),
@@ -687,6 +1224,17 @@ fn summarize(
         .iter()
         .filter(|edge| filtered.contains(&edge.src) && filtered.contains(&edge.dst))
         .count();
+    for edge in extra_relations {
+        if !filtered.contains(&edge.src) || !filtered.contains(&edge.dst) {
+            continue;
+        }
+        match edge.relation {
+            DataModelRelation::SqlJoin => summary.sql_join_count += 1,
+            DataModelRelation::CoTransaction => summary.co_transaction_count += 1,
+            DataModelRelation::CoAccess => summary.co_access_count += 1,
+            _ => {}
+        }
+    }
     summary
 }
 
@@ -817,7 +1365,12 @@ fn ownership_view(prepared: &Prepared) -> DataModelView {
         None if prepared.focus.failed => OrderedSet::new(),
         None => prepared.filtered.clone(),
     };
-    let summary = summarize(&prepared.tables, &universe, &prepared.foreign_keys);
+    let summary = summarize(
+        &prepared.tables,
+        &universe,
+        &prepared.foreign_keys,
+        &prepared.extra_relations,
+    );
     let mut view = base_view(prepared, summary, universe.len());
     if universe.is_empty() {
         return view;
@@ -846,6 +1399,7 @@ fn ownership_view(prepared: &Prepared) -> DataModelView {
         prepared
             .foreign_keys
             .iter()
+            .chain(prepared.extra_relations.iter())
             .filter(|edge| kept.contains(&edge.src) && kept.contains(&edge.dst))
             .cloned(),
     );
@@ -884,10 +1438,17 @@ fn read_write_edges(table: &TableState) -> Vec<DataModelEdge> {
             edges.push(DataModelEdge {
                 src: party.id.clone(),
                 dst: table.id.clone(),
-                relation,
+                relation: match relation {
+                    Relation::ReadsTable => DataModelRelation::ReadsTable,
+                    _ => DataModelRelation::WritesTable,
+                },
                 confidence: party.confidence(),
                 file: Some(party.site_file()),
                 line: party.site_line(),
+                source_column: None,
+                target_column: None,
+                evidence: Vec::new(),
+                transaction_entry: None,
             });
         }
     }
@@ -906,7 +1467,12 @@ fn erd_view(prepared: &Prepared) -> DataModelView {
     } else {
         prepared.filtered.clone()
     };
-    let summary = summarize(&prepared.tables, &universe, &prepared.foreign_keys);
+    let summary = summarize(
+        &prepared.tables,
+        &universe,
+        &prepared.foreign_keys,
+        &prepared.extra_relations,
+    );
     let mut view = base_view(prepared, summary, universe.len());
     if universe.is_empty() {
         return view;
@@ -1052,6 +1618,8 @@ fn table_node(table: &TableState, hop: usize) -> DataTableNode {
         line: table.line,
         signature: table.signature.clone(),
         columns_summary,
+        columns: table.columns.clone(),
+        column_count: table.column_count,
         is_implicit: table.is_implicit,
         is_shared_write: table.is_shared_write(),
         read_count: table.readers.len(),
@@ -1075,13 +1643,13 @@ fn parties_for(
     let mut parties: OrderedMap<(DataPartySide, NodeId), DataPartyNode> = OrderedMap::new();
     for edge in edges {
         let (side, party) = match edge.relation {
-            Relation::ReadsTable => (
+            DataModelRelation::ReadsTable => (
                 DataPartySide::Reader,
                 tables
                     .get(&edge.dst)
                     .and_then(|table| table.readers.get(&edge.src)),
             ),
-            Relation::WritesTable => (
+            DataModelRelation::WritesTable => (
                 DataPartySide::Writer,
                 tables
                     .get(&edge.dst)
@@ -1136,7 +1704,7 @@ fn containers_for(
         .collect();
     let mut acc: OrderedMap<&str, ContainerAcc<'_>> = OrderedMap::new();
     for edge in edges {
-        let (Relation::ReadsTable | Relation::WritesTable) = edge.relation else {
+        let (DataModelRelation::ReadsTable | DataModelRelation::WritesTable) = edge.relation else {
             continue;
         };
         let Some(group) = groups.get(edge.src.as_str()) else {
@@ -1145,10 +1713,10 @@ fn containers_for(
         let bucket = acc.entry(group.as_str()).or_default();
         bucket.parties.insert(edge.src.as_str());
         match edge.relation {
-            Relation::ReadsTable => {
+            DataModelRelation::ReadsTable => {
                 bucket.reads.insert(edge.dst.as_str());
             }
-            Relation::WritesTable => {
+            DataModelRelation::WritesTable => {
                 bucket.writes.insert(edge.dst.as_str());
             }
             _ => {}
@@ -1181,13 +1749,22 @@ fn containers_for(
 
 /// 一条图边 → 输出边。
 fn data_edge(edge: &Edge) -> DataModelEdge {
+    let relation = match edge.relation {
+        Relation::ReadsTable => DataModelRelation::ReadsTable,
+        Relation::WritesTable => DataModelRelation::WritesTable,
+        _ => DataModelRelation::ForeignKey,
+    };
     DataModelEdge {
         src: edge.src.clone(),
         dst: edge.dst.clone(),
-        relation: edge.relation,
+        relation,
         confidence: edge.confidence,
         file: edge.file.clone(),
         line: edge.line,
+        source_column: None,
+        target_column: None,
+        evidence: Vec::new(),
+        transaction_entry: None,
     }
 }
 

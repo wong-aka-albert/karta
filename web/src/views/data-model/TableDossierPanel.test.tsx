@@ -4,12 +4,9 @@ import { describe, expect, it } from "vitest";
 import type { InspectorNode } from "../../shared/ui";
 import { defaultRecipe, type ViewRecipe } from "../../state/recipe";
 import { TableDossierPanel, type TableDossierPanelProps } from "./TableDossierPanel";
-import { richDataModelFixture, richErdFixture } from "./fixtures";
-import { sliceDataModelView, dataSliceFilters } from "./dataModelSlice";
+import { richDataModelFixture } from "../../state/dataModelFixture";
 
-interface HostElement extends ReactElement {
-  props: Record<string, unknown> & { children?: ReactNode };
-}
+interface HostElement extends ReactElement { props: Record<string, unknown> & { children?: ReactNode } }
 
 function hostElements(node: ReactNode): HostElement[] {
   if (Array.isArray(node)) return node.flatMap(hostElements);
@@ -19,202 +16,158 @@ function hostElements(node: ReactNode): HostElement[] {
   return [...self, ...hostElements(element.props.children)];
 }
 
-function textOf(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(textOf).join("");
-  if (!isValidElement(node)) return "";
-  return textOf((node as HostElement).props.children);
+function recipe(overrides: Partial<ViewRecipe> = {}): ViewRecipe {
+  return { ...defaultRecipe(), view: "data_model", dataDisplay: "table", dataFocusTable: "table:orders", ...overrides };
 }
 
 function makeProps(overrides: Partial<TableDossierPanelProps> = {}): TableDossierPanelProps {
   return {
     view: richDataModelFixture,
-    recipe: { ...defaultRecipe(), view: "data_model", dataFocusTable: "table:orders" },
+    recipe: recipe(),
     onRecipe: () => {},
     onNode: () => {},
     ...overrides,
   };
 }
 
-function dossierElement(props: TableDossierPanelProps) {
-  return TableDossierPanel(props);
-}
+describe("TableDossierPanel L1 全景摘要", () => {
+  it("只有 2×2 健康摘要与风险清单：总表数/单域持有/多域共写/隐式表；不复读全仓表清单", () => {
+    const html = renderToStaticMarkup(<TableDossierPanel {...makeProps({ recipe: recipe({ dataDisplay: "overview", dataFocusTable: null }) })} />);
+    expect(html).toContain('aria-label="全景摘要"');
+    expect(html).toContain("数据健康摘要");
+    for (const label of ["总表数", "单域持有", "多域共写", "隐式表"]) expect(html).toContain(label);
+    expect(html.match(/data-health-cell/g)).toHaveLength(4);
+    expect(html).toContain("风险与待核查");
+    // 风险清单只列共写/隐式；普通单域表 order_items 与只读 users 不应被复读成全仓表清单。
+    expect(html).not.toContain(">order_items<");
+    expect(html).not.toContain(">users<");
+    expect(html).toContain(">audit_logs<");
+    expect(html).toContain(">idempotency_keys<");
+    expect(html).not.toContain("列定义");
+    expect(html).not.toContain("data-table-dossier");
+  });
 
-describe("TableDossierPanel 右栏表档案（非空夹具）", () => {
-  it("当前表列、DDL file:line、写方/读方、共写事实与外键邻接完整呈现，无内部字段名", () => {
+  it("点击风险条目直达 L3 单表解剖图", () => {
+    const recipes: ViewRecipe[] = [];
+    const element = TableDossierPanel(makeProps({
+      recipe: recipe({ dataDisplay: "overview", dataFocusTable: null }),
+      onRecipe: (next) => recipes.push(next),
+    }));
+    const orders = hostElements(element).find((node) => node.type === "button" && String(node.props.title).includes("orders"))!;
+    (orders.props.onClick as () => void)();
+    expect(recipes[0]).toMatchObject({ dataDisplay: "table", dataFocusTable: "table:orders" });
+  });
+});
+
+describe("TableDossierPanel L3 表档案", () => {
+  it("表头 + DDL/ORM 源码直达 + 冲突拆解置顶；绝不复读列定义", () => {
     const html = renderToStaticMarkup(<TableDossierPanel {...makeProps()} />);
-    expect(html).toContain("contract-dossier data-table-dossier");
-    expect(html).toContain("orders");
-    expect(html).toContain("amount: numeric(10,2)");
-    expect(html).toContain('aria-label="列定义"');
-    expect(html).toContain("DDL/ORM");
+    expect(html).toContain('aria-label="表档案"');
+    expect(html).toContain("data-table-id=\"table:orders\"");
     expect(html).toContain("db/migrations/001_orders.sql:12");
-
-    expect(html).toContain('aria-label="写方"');
-    expect(html).toContain("createOrder");
-    expect(html).toContain("submitOrder");
-    expect(html).toContain('aria-label="读方"');
-    expect(html).toContain("loadOrder");
-
-    expect(html).toContain('aria-label="共写与隐式事实"');
+    expect(html).toContain("多域共写冲突拆解");
     expect(html).toContain("billing");
     expect(html).toContain("checkout");
-
-    expect(html).toContain('aria-label="外键邻接"');
-    expect(html).toContain('data-neighbor-table="table:users"');
-    expect(html).toContain('data-neighbor-table="table:order_items"');
-
-    // 用户可见文本不泄露后端字段名
-    expect(html).not.toContain("columns_summary");
-    expect(html).not.toContain("ownership_status");
-    expect(html).not.toContain("writer_groups");
-    expect(html).not.toContain("reads_table");
-    expect(html).not.toContain("writes_table");
+    expect(html).toContain("createOrder");
+    expect(html).toContain("submitOrder");
+    expect(html.indexOf("多域共写冲突拆解")).toBeLessThan(html.indexOf("关联表摘要"));
+    expect(html).not.toContain('aria-label="列定义"');
+    expect(html).not.toContain("amount: numeric");
+    expect(html).not.toContain("customer_id: bigint");
+    expect(html).toContain('data-relation="foreign_key"');
+    expect(html).toContain("FK 外键");
+    // 表档案头：状态徽标已表达「多域共写」，不再重复渲染同名风险微标。
+    expect((html.match(/>多域共写</g) ?? [])).toHaveLength(1);
   });
 
-  it("点击参与方走 onNode 且精确到该表的读写行；点击 DDL/位置走 onSource", () => {
+  it("关联表摘要按 FK/JOIN/同事务/协同 分组，列级绑定可读，源码定位精确", () => {
+    const html = renderToStaticMarkup(<TableDossierPanel {...makeProps()} />);
+    expect(html).toContain("JOIN 列级关联");
+    expect(html).toContain("同事务共写");
+    expect(html).toContain("同函数协同");
+    for (const relation of ["foreign_key", "sql_join", "co_transaction", "co_access"]) {
+      expect(html).toContain(`data-relation="${relation}"`);
+    }
+    expect(html).toContain("customer_id → id");
+    expect(html).toContain("id → order_id");
+    expect(html).toContain("src/checkout/reporting.ts");
+    expect(html).toContain("data-neighbor-table=\"table:order_items\"");
+    expect(html).toContain("src/billing/orders.ts:44");
+
+    const sources: Array<[string, number]> = [];
+    const element = TableDossierPanel(makeProps({ onSource: (file, line) => sources.push([file, line]) }));
+    const all = hostElements(element);
+    const ddl = all.find((node) => node.type === "button" && String(node.props.title).startsWith("查看定义源码"))!;
+    (ddl.props.onClick as () => void)();
+    expect(sources.at(-1)).toEqual(["db/migrations/001_orders.sql", 12]);
+    const evidence = all.find((node) => node.type === "button" && String(node.props.title).includes("src/billing/orders.ts:44"))!;
+    (evidence.props.onClick as () => void)();
+    expect(sources.at(-1)).toEqual(["src/billing/orders.ts", 44]);
+  });
+
+  it("空维度整节隐藏：非共写单域表不渲染冲突拆解；隐式表诚实提示且无伪造列/DDL", () => {
+    const single = renderToStaticMarkup(<TableDossierPanel {...makeProps({ recipe: recipe({ dataFocusTable: "table:users" }) })} />);
+    expect(single).toContain("users");
+    expect(single).not.toContain("多域共写冲突拆解");
+    expect(single).not.toContain('aria-label="列定义"');
+    const implicit = renderToStaticMarkup(<TableDossierPanel {...makeProps({ recipe: recipe({ dataFocusTable: "table:audit_logs" }) })} />);
+    expect(implicit).toContain("隐式表：仓库内没有 DDL/ORM 定义");
+    expect(implicit).toContain("以下读写位置来自代码访问");
+    expect(implicit).not.toContain("未伪造");
+    expect(implicit).not.toContain("真实代码");
+    expect(implicit).not.toContain('aria-label="列定义"');
+    expect(implicit).toContain("同事务共写");
+    // legacy 隐式+共写：状态标「隐式表」只出现一次，额外风险微标仅保留「多域共写」一次。
+    expect((implicit.match(/>隐式表</g) ?? [])).toHaveLength(1);
+    expect((implicit.match(/>多域共写</g) ?? [])).toHaveLength(1);
+  });
+
+  it("跨视图：携带表名跳接口契约自动筛选；返回数据全景", () => {
+    const recipes: ViewRecipe[] = [];
+    const element = TableDossierPanel(makeProps({ onRecipe: (next) => recipes.push(next) }));
+    const all = hostElements(element);
+    const toContracts = all.find((node) => node.type === "button" && String(node.props.className).includes("data-to-contracts"))!;
+    (toContracts.props.onClick as () => void)();
+    expect(recipes[0]).toMatchObject({
+      view: "contracts",
+      contractSearch: "orders",
+      contractDisplay: "overview",
+      contractEndpoint: null,
+      contractGroup: null,
+    });
+    const back = all.find((node) => node.type === "button" && String(node.props.className).includes("data-back-overview"))!;
+    (back.props.onClick as () => void)();
+    expect(recipes[1]).toMatchObject({ view: "data_model", dataDisplay: "overview", dataFocusTable: null });
+  });
+
+  it("只看精确连线时表档案关联摘要只保留显式 FK/JOIN，隐藏业务协同分组", () => {
+    const html = renderToStaticMarkup(<TableDossierPanel {...makeProps({
+      recipe: recipe({ filters: { ...defaultRecipe().filters, extracted_only: true } }),
+    })} />);
+    expect(html).toContain('data-relation="foreign_key"');
+    expect(html).toContain('data-relation="sql_join"');
+    expect(html).not.toContain('data-relation="co_transaction"');
+    expect(html).not.toContain('data-relation="co_access"');
+    expect(html).not.toContain("同事务共写");
+    expect(html).not.toContain("同函数协同");
+  });
+
+  it("点击关联表切换焦点并进入该表 1 跳解剖图；点击写方函数走 onNode/onSource 真实读写行", () => {
+    const recipes: ViewRecipe[] = [];
     const nodes: InspectorNode[] = [];
     const sources: Array<[string, number]> = [];
-    const props = makeProps({
+    const element = TableDossierPanel(makeProps({
+      onRecipe: (next) => recipes.push(next),
       onNode: (node) => nodes.push(node),
       onSource: (file, line) => sources.push([file, line]),
-    });
-    const element = dossierElement(props);
-    const all = hostElements(element);
-
-    const writerBtn = all.find(
-      (node) => node.type === "button" && node.props["data-party-id"] === "src/billing/orders.ts::createOrder",
-    )!;
-    (writerBtn.props.onClick as () => void)();
-    expect(nodes.at(-1)).toMatchObject({ id: "src/billing/orders.ts::createOrder", file: "src/billing/orders.ts", line: 44 });
-
-    const readerBtn = all.find(
-      (node) => node.type === "button" && node.props["data-party-id"] === "src/checkout/orders.ts::loadOrder",
-    )!;
-    (readerBtn.props.onClick as () => void)();
-    expect(nodes.at(-1)).toMatchObject({ file: "src/checkout/orders.ts", line: 62 });
-
-    // DDL 定义位置按钮
-    const ddlBtn = all.find((node) => node.type === "button" && textOf(node).includes("001_orders.sql:12"))!;
-    (ddlBtn.props.onClick as () => void)();
-    expect(sources.at(-1)).toEqual(["db/migrations/001_orders.sql", 12]);
-
-    // 列点击跳定义源码
-    const colBtn = all.find((node) => node.type === "button" && textOf(node) === "amount: numeric(10,2)")!;
-    (colBtn.props.onClick as () => void)();
-    expect(sources.at(-1)).toEqual(["db/migrations/001_orders.sql", 12]);
-
-    // 外键定义行跳转
-    const fkLineBtn = all.find((node) => node.type === "button" && textOf(node) === ":18")!;
-    (fkLineBtn.props.onClick as () => void)();
-    expect(sources.at(-1)).toEqual(["db/migrations/001_orders.sql", 18]);
-  });
-
-  it("同一函数在不同表的档案里定位到各自的那条边（audit_logs 上 createOrder 为 :48）", () => {
-    const nodes: InspectorNode[] = [];
-    const html = renderToStaticMarkup(
-      <TableDossierPanel {...makeProps({ recipe: { ...defaultRecipe(), dataFocusTable: "table:audit_logs" }, onNode: (n) => nodes.push(n) })} />,
-    );
-    expect(html).toContain("src/ops/audit.ts:9");
-    expect(html).not.toContain("orderCreate");
-
-    const element = dossierElement(makeProps({
-      recipe: { ...defaultRecipe(), dataFocusTable: "table:audit_logs" },
-      onNode: (n) => nodes.push(n),
     }));
-    const btn = hostElements(element).find(
-      (node) => node.type === "button" && node.props["data-party-id"] === "src/billing/orders.ts::createOrder",
-    )!;
-    (btn.props.onClick as () => void)();
-    expect(nodes.at(-1)).toMatchObject({ file: "src/billing/orders.ts", line: 48 });
-  });
-
-  it("点击外键邻表：写 dataFocusTable 保持图/档案一致，并回调 onNode", () => {
-    const recipes: ViewRecipe[] = [];
-    const nodes: InspectorNode[] = [];
-    const props = makeProps({
-      onRecipe: (next) => recipes.push(next),
-      onNode: (node) => nodes.push(node),
-    });
-    const element = dossierElement(props);
-    const neighborBtn = hostElements(element).find(
-      (node) => node.type === "button" && node.props["data-neighbor-table"] === "table:users",
-    )!;
-    (neighborBtn.props.onClick as () => void)();
-    expect(recipes.at(-1)).toMatchObject({ dataFocusTable: "table:users" });
-    expect(nodes.at(-1)).toMatchObject({ id: "table:users", kind: "db_table", file: "src/models/user.rs", line: 4 });
-  });
-
-  it("空节不占位：users 无写方节/无风险节，audit_logs 无列定义节且隐式表不伪装 DDL", () => {
-    const usersHtml = renderToStaticMarkup(
-      <TableDossierPanel {...makeProps({ recipe: { ...defaultRecipe(), dataFocusTable: "table:users" } })} />,
-    );
-    expect(usersHtml).toContain('aria-label="列定义"');
-    expect(usersHtml).toContain('aria-label="读方"');
-    expect(usersHtml).not.toContain('aria-label="写方"');
-    expect(usersHtml).not.toContain('aria-label="共写与隐式事实"');
-    expect(usersHtml).toContain('aria-label="外键邻接"'); // users 被 orders 与 order_items 引用
-
-    const auditHtml = renderToStaticMarkup(
-      <TableDossierPanel {...makeProps({ recipe: { ...defaultRecipe(), dataFocusTable: "table:audit_logs" } })} />,
-    );
-    expect(auditHtml).not.toContain('aria-label="列定义"');
-    expect(auditHtml).not.toContain('aria-label="读方"');
-    expect(auditHtml).not.toContain('aria-label="外键邻接"');
-    expect(auditHtml).not.toContain("DDL/ORM：");
-    expect(auditHtml).toContain("多域共写");
-    expect(auditHtml).toContain("未扫描到 DDL 或 ORM 表定义");
-
-    const keyHtml = renderToStaticMarkup(
-      <TableDossierPanel {...makeProps({ recipe: { ...defaultRecipe(), dataFocusTable: "table:idempotency_keys" } })} />,
-    );
-    expect(keyHtml).not.toContain('aria-label="外键邻接"');
-    expect(keyHtml).not.toContain('aria-label="读方"');
-  });
-
-  it("焦点被切片排除时不擅自换表，并提供清除焦点入口；ERD 无显式焦点时用 core 焦点表", () => {
-    const implicitSlice = sliceDataModelView(
-      richDataModelFixture,
-      dataSliceFilters({ dataSearch: "", dataImplicitOnly: true, dataSharedWritesOnly: false }),
-    );
-    const recipes: ViewRecipe[] = [];
-    // 传 onDataData 原始投影 + dataImplicitOnly recipe：档案内部切片同样排除 orders，不越过滤镜渲染
-    const missingHtml = renderToStaticMarkup(
-      <TableDossierPanel
-        view={richDataModelFixture}
-        recipe={{ ...defaultRecipe(), dataImplicitOnly: true, dataFocusTable: "table:orders" }}
-        onNode={() => {}}
-        onRecipe={(next) => recipes.push(next)}
-      />,
-    );
-    expect(missingHtml).not.toContain('data-table-id="table:');
-    expect(missingHtml).toContain("未擅自切换");
-    expect(missingHtml).toContain("清除焦点表");
-
-    const element = dossierElement({
-      view: implicitSlice,
-      recipe: { ...defaultRecipe(), dataFocusTable: "table:orders" },
-      onNode: () => {},
-      onRecipe: (next) => recipes.push(next),
-    });
-    const clearBtn = hostElements(element).find(
-      (node) => node.type === "button" && textOf(node) === "清除焦点表",
-    )!;
-    (clearBtn.props.onClick as () => void)();
-    expect(recipes.at(-1)).toMatchObject({ dataFocusTable: null });
-
-    const erdHtml = renderToStaticMarkup(
-      <TableDossierPanel
-        view={richErdFixture}
-        recipe={{ ...defaultRecipe(), dataMode: "erd", dataFocusTable: null }}
-        onNode={() => {}}
-      />,
-    );
-    expect(erdHtml).toContain('data-table-id="table:orders"');
-
-    const loadingHtml = renderToStaticMarkup(
-      <TableDossierPanel view={null} recipe={defaultRecipe()} onNode={() => {}} />,
-    );
-    expect(loadingHtml).toContain("正在加载表档案");
+    const all = hostElements(element);
+    const neighbor = all.find((node) => node.type === "button" && node.props["data-neighbor-table"] === "table:order_items")!;
+    (neighbor.props.onClick as () => void)();
+    expect(recipes[0]).toMatchObject({ dataDisplay: "table", dataFocusTable: "table:order_items" });
+    const writer = all.find((node) => node.type === "button" && String(node.props.title).includes("createOrder · 写入位置"))!;
+    (writer.props.onClick as () => void)();
+    expect(sources.at(-1)).toEqual(["src/billing/orders.ts", 44]);
+    expect(nodes.length === 0 || nodes.at(-1)?.label === "createOrder").toBe(true);
   });
 });

@@ -194,24 +194,23 @@ describe("DataClient 参数投影", () => {
     expect(recipe.filters.relations).toEqual(["imports"]);
   });
 
-  it("数据模型筛选、焦点、跳数与预算完整投影", () => {
+  it("数据模型筛选与预算完整投影：主批次固定完整目录且跳数恒为 1", () => {
     const recipe = defaultRecipe();
-    recipe.dataMode = "erd";
+    recipe.dataDisplay = "table";
     recipe.dataFocusTable = "table:orders";
     recipe.dataScope = "crates/orders";
     recipe.dataSharedWritesOnly = true;
-    recipe.dataErdHops = 2;
     recipe.dataLimit = 40;
     recipe.dataHideTests = false;
     expect(dataModelParams(recipe)).toEqual({
       hide_tests: false,
       extracted_only: false,
       relations: ["reads_table", "writes_table", "foreign_key"],
-      mode: "erd",
-      focus_table: "table:orders",
+      mode: "ownership",
+      focus_table: null,
       scope: "crates/orders",
       shared_writes_only: true,
-      erd_hops: 2,
+      erd_hops: 1,
       limit: 40,
     });
   });
@@ -233,9 +232,9 @@ describe("DataClient 参数投影", () => {
       dataImplicitOnly: true,
       dataSharedWritesOnly: true,
     }).shared_writes_only).toBe(true);
-    // dataFocusTable 是既有 core ERD 构图焦点，仍按契约透传。
-    expect(dataModelParams({ ...base, view: "data_model", dataMode: "erd", dataFocusTable: "table:orders" }).focus_table)
-      .toBe("table:orders");
+    // v2 主批次固定返回完整表目录，焦点只驱动前端 L3 切片（截断时再定向补拉）。
+    expect(dataModelParams({ ...base, view: "data_model", dataDisplay: "table", dataFocusTable: "table:orders" }).focus_table)
+      .toBeNull();
 
     const contractBaseline = contractParams({ ...base, view: "contracts" });
     expect(contractParams({ ...base, view: "contracts", contractSearch: "orders" })).toEqual(contractBaseline);

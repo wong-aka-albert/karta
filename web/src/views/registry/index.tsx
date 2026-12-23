@@ -269,6 +269,11 @@ function contracts(env: ViewModuleEnvironment): ViewSlots {
   };
 }
 
+const DATA_MODEL_DETAIL_LABEL = {
+  overview: { label: "全景摘要" },
+  table: { label: "表档案" },
+} as const;
+
 function dataModel(env: ViewModuleEnvironment): ViewSlots {
   return {
     left: (
@@ -293,7 +298,7 @@ function dataModel(env: ViewModuleEnvironment): ViewSlots {
       />
     ),
     right: env.dataProjection ? {
-      label: "表档案",
+      label: DATA_MODEL_DETAIL_LABEL[env.recipe.dataDisplay === "table" ? "table" : "overview"].label,
       initiallyActive: true,
       node: (
         <TableDossierPanel

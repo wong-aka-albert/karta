@@ -288,6 +288,19 @@ function Workbench({ client }: { client: DataClient }) {
     setRightOpen(true);
     setInspectorAuditFocus((value) => value + 1);
   }, [dataProjection, eventsProjection, recipe.view]);
+  // 数据模型 L3 进入或切换焦点表：清掉上一张表的证据选中，并把右栏归位到「表档案」Tab。
+  const dataFocusKey = recipe.view === "data_model" && recipe.dataDisplay === "table"
+    ? recipe.dataFocusTable ?? ""
+    : "";
+  const dataFocusResetRef = useRef(dataFocusKey);
+  useEffect(() => {
+    if (dataFocusResetRef.current === dataFocusKey) return;
+    dataFocusResetRef.current = dataFocusKey;
+    if (recipe.view !== "data_model" || recipe.dataDisplay !== "table") return;
+    setInspector(null);
+    setInspectorAuditFocus((value) => value + 1);
+    setRightOpen(true);
+  }, [dataFocusKey, recipe.view, recipe.dataDisplay]);
   const [auditFile, setAuditFile] = useState<string | null>(null);
   /** 写回 karta.arch.toml 成功后递增：视图与审计队列一起重新拉投影。 */
   const [domainRefresh, setDomainRefresh] = useState(0);

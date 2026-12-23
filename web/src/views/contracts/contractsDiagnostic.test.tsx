@@ -1750,17 +1750,18 @@ describe("契约诊断三栏组件（左栏目录 + 右栏档案）", () => {
     const base: ViewRecipe = {
       ...contractsRecipe(),
       contractSearch: "orders",
-      dataMode: "ownership",
+      dataDisplay: "overview",
       dataFocusTable: null,
       eventChannel: null,
     };
     const toTable = recipeForContractTable(base, "table:orders");
     expect(toTable.view).toBe("data_model");
-    expect(toTable.dataMode).toBe("erd");
+    expect(toTable.dataDisplay).toBe("table");
+    expect("dataHops" in toTable).toBe(false);
     expect(toTable.dataFocusTable).toBe("table:orders");
     expect(toTable.contractSearch).toBe("orders");
     expect(base.view).toBe("contracts");
-    expect(base.dataMode).toBe("ownership");
+    expect(base.dataDisplay).toBe("overview");
 
     const toEvent = recipeForContractEvent(base, "event:kafka:orders.created");
     expect(toEvent.view).toBe("events");
