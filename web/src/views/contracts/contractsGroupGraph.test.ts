@@ -234,6 +234,41 @@ describe("buildContractGroupGraph", () => {
     });
   });
 
+  it("同组多接口命中同一稳定 effect 虚拟副作用节点时在 L2 合并为单节点", () => {
+    const virtualEffect = flowNode(
+      "effect:cache_read:session-cache",
+      "session-cache",
+      "resource",
+      "unknown",
+    );
+    const handlerA = flowNode("src/a.rs::list_a", "list_a", "handler");
+    const handlerB = flowNode("src/b.rs::list_b", "list_b", "handler");
+    const flowA = basicFlow("ep-a", handlerA.id, [virtualEffect], [
+      flowEdge(handlerA.id, virtualEffect.id, "uses", 31),
+    ]);
+    const flowB = basicFlow("ep-b", handlerB.id, [virtualEffect], [
+      flowEdge(handlerB.id, virtualEffect.id, "uses", 41),
+    ]);
+    const model = buildContractGroupGraph([
+      endpoint("ep-a", "/api/a", flowA.nodes, flowA.edges),
+      endpoint("ep-b", "/api/b", flowB.nodes, flowB.edges),
+    ]);
+    const effectNodes = model.nodes.filter((node) => node.id === virtualEffect.id);
+    expect(effectNodes).toHaveLength(1);
+    expect(effectNodes[0]).toMatchObject({
+      id: "effect:cache_read:session-cache",
+      role: "resource",
+      hitCount: 2,
+      isShared: true,
+      endpointIds: ["ep-a", "ep-b"],
+    });
+    expect(model.sharedResources.map((node) => node.id)).toContain(virtualEffect.id);
+    expect(model.nodes.filter((node) => node.id.startsWith("effect:"))).toHaveLength(1);
+    expect(model.edges.filter((edge) => edge.target === virtualEffect.id)).toHaveLength(2);
+    expect(model.edges.filter((edge) => edge.source === handlerA.id && edge.target === virtualEffect.id)).toHaveLength(1);
+    expect(model.edges.filter((edge) => edge.source === handlerB.id && edge.target === virtualEffect.id)).toHaveLength(1);
+  });
+
   it("服务与资源按命中数降序再按 label/id 排序，并隐藏空列", () => {
     const sSharedB = flowNode("src/s.rs::Beta::from", "from", "service", "struct");
     const sSharedA = flowNode("src/s.rs::Alpha::from", "from", "service", "struct");

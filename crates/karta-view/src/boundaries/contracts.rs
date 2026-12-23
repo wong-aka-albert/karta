@@ -3087,6 +3087,205 @@ mod tests {
         assert_eq!(card.effects.emits_events[0].modality, EffectModality::May);
     }
 
+    #[test]
+    fn flow_virtual_effect_node_id_is_stable_across_same_group_endpoints() {
+        let mut graph = Graph::default();
+        const EP_A: &str = "endpoint:http:GET:/api/orders";
+        const EP_B: &str = "endpoint:http:GET:/api/orders/{id}";
+        add_endpoint(&mut graph, EP_A, "src/api/orders.rs", 4, None);
+        add_endpoint(&mut graph, EP_B, "src/api/orders.rs", 8, None);
+        let handler_a = add_handler_with_signature(
+            &mut graph,
+            "src/api/orders.rs",
+            "list_orders",
+            12,
+            "pub fn list_orders()",
+        );
+        let handler_b = add_handler_with_signature(
+            &mut graph,
+            "src/api/orders.rs",
+            "get_order",
+            20,
+            "pub fn get_order()",
+        );
+        add_edge(
+            &mut graph,
+            EP_A,
+            &handler_a,
+            Relation::HandledBy,
+            "src/api/orders.rs",
+            5,
+        );
+        add_edge(
+            &mut graph,
+            EP_B,
+            &handler_b,
+            Relation::HandledBy,
+            "src/api/orders.rs",
+            9,
+        );
+        let mut effects = EffectSummaryTable::default();
+        insert_effects(
+            &mut effects,
+            &handler_a,
+            &[(EffectKind::ExternalRead, "rates-api", EffectModality::May)],
+        );
+        insert_effects(
+            &mut effects,
+            &handler_b,
+            &[(EffectKind::ExternalRead, "rates-api", EffectModality::May)],
+        );
+        let view = contract_view_with_effects(&graph, &effects);
+        let a = card(&view, EP_A);
+        let b = card(&view, EP_B);
+        assert!(
+            a.group_ids.iter().any(|id| b.group_ids.contains(id)),
+            "两个接口应命中同一 L2 分组"
+        );
+        let node_a = a
+            .flow
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with("effect:"))
+            .expect("接口 A 的虚拟副作用节点");
+        let node_b = b
+            .flow
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with("effect:"))
+            .expect("接口 B 的虚拟副作用节点");
+        assert_eq!(node_a.id, "effect:external_read:rates-api");
+        assert_eq!(
+            node_b.id, node_a.id,
+            "同组多接口共享同一虚拟副作用必须得到相同节点 ID"
+        );
+        assert!(!node_a.id.contains(&handler_a) && !node_a.id.contains(&handler_b));
+        assert!(a.flow.edges.iter().any(|edge| {
+            edge.src == handler_a
+                && edge.dst == node_a.id
+                && edge.relation == Relation::CallsEndpoint
+        }));
+        assert!(b.flow.edges.iter().any(|edge| {
+            edge.src == handler_b
+                && edge.dst == node_b.id
+                && edge.relation == Relation::CallsEndpoint
+        }));
+        // 模拟 L2 的 node.id 去重：两个接口的 flow 合并后只保留一个虚拟副作用节点。
+        let mut l2_nodes: OrderedMap<String, &ContractFlowNode> = OrderedMap::new();
+        for node in a.flow.nodes.iter().chain(b.flow.nodes.iter()) {
+            if node.id.starts_with("effect:") {
+                l2_nodes.entry(node.id.clone()).or_insert(node);
+            }
+        }
+        assert_eq!(l2_nodes.len(), 1);
+        assert_eq!(
+            l2_nodes.keys().next().map(String::as_str),
+            Some(node_a.id.as_str())
+        );
+    }
+
+    #[test]
+    fn flow_projects_only_cross_boundary_effects_with_non_empty_resources() {
+        let mut graph = Graph::default();
+        const EP: &str = "endpoint:http:POST:/api/checkout";
+        add_endpoint(&mut graph, EP, "src/api/checkout.rs", 4, None);
+        let handler = add_handler_with_signature(
+            &mut graph,
+            "src/api/checkout.rs",
+            "checkout",
+            12,
+            "pub fn checkout()",
+        );
+        add_edge(
+            &mut graph,
+            EP,
+            &handler,
+            Relation::HandledBy,
+            "src/api/checkout.rs",
+            5,
+        );
+        let mut effects = EffectSummaryTable::default();
+        insert_effects(
+            &mut effects,
+            &handler,
+            &[
+                (EffectKind::DbRead, "orders", EffectModality::May),
+                (EffectKind::DbWrite, "orders", EffectModality::Must),
+                (EffectKind::EventEmit, "order.created", EffectModality::May),
+                (EffectKind::ExternalRead, "rates-api", EffectModality::May),
+                (
+                    EffectKind::ExternalWrite,
+                    "billing-api",
+                    EffectModality::Must,
+                ),
+                (EffectKind::CacheRead, "session-cache", EffectModality::May),
+                (EffectKind::CacheWrite, "rates-cache", EffectModality::Must),
+                (
+                    EffectKind::CacheInvalidate,
+                    "rates-cache",
+                    EffectModality::May,
+                ),
+                (EffectKind::StateMut, "changed", EffectModality::Must),
+                (EffectKind::TxBegin, "tx", EffectModality::Must),
+                (EffectKind::TxCommit, "", EffectModality::May),
+                (EffectKind::TxRollback, "tx", EffectModality::May),
+                (EffectKind::TxSavepoint, "", EffectModality::Must),
+                (EffectKind::DbWrite, "", EffectModality::May),
+                (EffectKind::CacheRead, "   ", EffectModality::May),
+                (EffectKind::ExternalWrite, "", EffectModality::May),
+            ],
+        );
+        let view = contract_view_with_effects(&graph, &effects);
+        let card = card(&view, EP);
+        let effect_nodes: Vec<&ContractFlowNode> = card
+            .flow
+            .nodes
+            .iter()
+            .filter(|node| node.id.starts_with("effect:"))
+            .collect();
+        let mut actual: Vec<&str> = effect_nodes.iter().map(|node| node.id.as_str()).collect();
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            vec![
+                "effect:cache_invalidate:rates-cache",
+                "effect:cache_read:session-cache",
+                "effect:cache_write:rates-cache",
+                "effect:db_read:orders",
+                "effect:db_write:orders",
+                "effect:event_emit:order.created",
+                "effect:external_read:rates-api",
+                "effect:external_write:billing-api",
+            ]
+        );
+        assert!(effect_nodes.iter().any(|node| {
+            node.id == "effect:cache_read:session-cache" && node.role == ContractFlowRole::Resource
+        }));
+        assert!(effect_nodes.iter().any(|node| {
+            node.id == "effect:external_read:rates-api" && node.role == ContractFlowRole::External
+        }));
+        assert!(card.flow.edges.iter().all(|edge| {
+            !edge.dst.contains("state_mut")
+                && !edge.dst.contains("tx_begin")
+                && !edge.dst.contains("tx_commit")
+                && !edge.dst.contains("tx_rollback")
+                && !edge.dst.contains("tx_savepoint")
+        }));
+        assert!(card.flow.nodes.iter().all(|node| {
+            let label = node.label.trim();
+            !label.is_empty()
+                && !matches!(
+                    label,
+                    "changed" | "tx" | "tx_savepoint:" | "state_mut:changed"
+                )
+        }));
+        assert!(card.flow.nodes.iter().all(|node| node.label != "   "
+            && node.role != ContractFlowRole::Resource
+            || node.id == "effect:cache_read:session-cache"
+            || node.id == "effect:cache_write:rates-cache"
+            || node.id == "effect:cache_invalidate:rates-cache"));
+    }
+
     fn contract_view_with_effects(graph: &Graph, effects: &EffectSummaryTable) -> ContractsView {
         contracts_view_with_context(graph, Some(effects), None, &ContractOptions::default())
     }

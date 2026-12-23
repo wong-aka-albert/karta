@@ -381,7 +381,6 @@ fn endpoint_evidence(
                     .or_insert(effect.modality);
                 flow.insert_effect(
                     graph,
-                    candidate,
                     &handler.id,
                     effect.kind,
                     &effect.resource,
@@ -728,6 +727,24 @@ fn effect_role(kind: EffectKind) -> ContractFlowRole {
     }
 }
 
+/// 只有真实跨边界资源才进入接口契约流：内存字段突变、事务控制原语与空资源名都不算下游资源。
+fn is_contract_flow_effect(kind: EffectKind, resource: &str) -> bool {
+    if resource.trim().is_empty() {
+        return false;
+    }
+    matches!(
+        kind,
+        EffectKind::DbRead
+            | EffectKind::DbWrite
+            | EffectKind::EventEmit
+            | EffectKind::ExternalRead
+            | EffectKind::ExternalWrite
+            | EffectKind::CacheRead
+            | EffectKind::CacheWrite
+            | EffectKind::CacheInvalidate
+    )
+}
+
 fn flow_edge(
     edge: &karta_model::graph::Edge,
     effect: Option<EffectKind>,
@@ -973,12 +990,14 @@ impl LocalFlowBuilder {
     fn insert_effect(
         &mut self,
         graph: &Graph,
-        candidate: &Candidate,
         handler_id: &str,
         kind: EffectKind,
         resource: &str,
         modality: EffectModality,
     ) {
+        if !is_contract_flow_effect(kind, resource) {
+            return;
+        }
         let resource_kind = match kind {
             EffectKind::DbRead | EffectKind::DbWrite => Some(NodeKind::DbTable),
             EffectKind::EventEmit => Some(NodeKind::EventChannel),
@@ -992,12 +1011,7 @@ impl LocalFlowBuilder {
         let target = if let Some(node) = existing {
             node.id.clone()
         } else {
-            format!(
-                "effect:{}:{}:{}",
-                candidate.id,
-                effect_token(kind),
-                resource
-            )
+            format!("effect:{}:{}", effect_token(kind), resource)
         };
         if !self.nodes.contains_key(&target) {
             if let Some(node) = graph.node(&target) {
