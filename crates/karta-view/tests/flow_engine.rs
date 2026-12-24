@@ -383,6 +383,7 @@ fn summarized_effect_conversion_is_lossless() {
         kind: EffectKind::CacheWrite,
         resource: "user:42".into(),
         modality: EffectModality::May,
+        scope: karta_model::StateScope::Unknown,
     };
     let effect = FlowEffect::from_summary(&summary);
     assert_eq!(effect.kind, summary.kind);

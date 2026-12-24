@@ -54,6 +54,29 @@ impl ApiResponse {
     }
 }
 
+/// HTTP API 的统一错误响应，与状态载体同属下层，供各路由模块共享。
+#[derive(Debug)]
+pub(crate) struct ApiError {
+    pub(crate) status: u16,
+    pub(crate) message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn response(self) -> ApiResponse {
+        ApiResponse::json(
+            self.status,
+            serde_json::json!({"error": {"status": self.status, "message": self.message}}),
+        )
+    }
+}
+
 /// 预构 ICFG 快照文件名(与 `graph.json` 同目录,由 `karta index --flow-snapshots` 产出)。
 pub const FLOW_SNAPSHOT_FILE: &str = "flow-snapshots.json";
 
@@ -928,6 +951,54 @@ struct AssembleInputs {
 }
 
 impl Bridge {
+    /// 每次读取都按磁盘原文 SHA-256 校验内存缓存，外部修改立即失效。
+    pub(crate) fn current_spec(&self) -> Result<Option<ArchSpec>, ApiError> {
+        let Some(path) = find_arch_spec(&self.root) else {
+            self.clear_spec()?;
+            return Ok(None);
+        };
+        let text =
+            fs::read_to_string(&path).map_err(|error| ApiError::new(400, error.to_string()))?;
+        let sha256 = sha256_hex(text.as_bytes());
+        if let Some(spec) = self.cached_spec(&sha256)? {
+            return Ok(Some(spec));
+        }
+        let spec = parse_arch_spec(&text).map_err(|error| ApiError::new(400, error.to_string()))?;
+        self.store_spec(&sha256, spec.clone())?;
+        Ok(Some(spec))
+    }
+
+    /// 命中缓存的前提是磁盘原文 SHA-256 完全一致，因此外部改动不会被旧配置掩盖。
+    fn cached_spec(&self, sha256: &str) -> Result<Option<ArchSpec>, ApiError> {
+        let slot = self
+            .arch_spec
+            .read()
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))?;
+        Ok(slot
+            .as_ref()
+            .filter(|cached| cached.sha256 == sha256)
+            .map(|cached| cached.spec.clone()))
+    }
+
+    pub(crate) fn store_spec(&self, sha256: &str, spec: ArchSpec) -> Result<(), ApiError> {
+        self.arch_spec
+            .write()
+            .map(|mut slot| {
+                *slot = Some(CachedArchSpec {
+                    sha256: sha256.to_string(),
+                    spec,
+                });
+            })
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))
+    }
+
+    fn clear_spec(&self) -> Result<(), ApiError> {
+        self.arch_spec
+            .write()
+            .map(|mut slot| *slot = None)
+            .map_err(|_| ApiError::new(500, "架构配置读写锁已中毒"))
+    }
+
     /// 从图文件打开 Bridge；缺清单时使用空清单，不让旧图无法浏览。
     ///
     /// 启动装载与热重载共用同一把 seqlock([`read_pair_windows`]):先在窗口起点读一次

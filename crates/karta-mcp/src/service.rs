@@ -1147,6 +1147,7 @@ pub(crate) mod test_support {
                 relation: Relation::Calls,
                 name: format!("missing_{index}"),
                 qualifier: String::new(),
+                method_owner: None,
                 file: file.into(),
                 line: u32::try_from(index + 1).unwrap_or(u32::MAX),
                 scope: Default::default(),

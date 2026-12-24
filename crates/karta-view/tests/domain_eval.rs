@@ -836,7 +836,7 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
         ("crates/karta-index/src/link.rs", "index"),
         ("crates/karta-analysis/src/query.rs", "analysis"),
         ("crates/karta-view/src/governance/reflexion.rs", "view"),
-        ("crates/karta-viz-server/src/api.rs", "viz_server"),
+        ("crates/karta-viz-server/src/api/mod.rs", "viz_server"),
         ("crates/karta-cli/src/main.rs", "cli"),
         ("web/src/App.tsx", "web"),
         ("web/src/api/client.ts", "web_api"),

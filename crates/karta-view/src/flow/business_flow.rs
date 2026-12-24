@@ -413,10 +413,11 @@ fn attach_pipeline(icfg: &mut BusinessIcfg, pipeline: &RequestPipelineIr, max_no
         .collect();
     if !pre_plans.is_empty() && !handler_targets.is_empty() {
         let planned = planned_step_ids(&pre_plans);
-        // 无论预算是否足够，都不能保留 entry→handler 的无守卫旁路。
-        icfg.edges
-            .retain(|edge| !(edge.src == pipeline.entry_id && handler_targets.contains(&edge.dst)));
         if planned_nodes_fit(icfg, &existing, &planned, max_nodes) {
+            // 完整管道接入后才移除 entry→handler 的无守卫旁路。
+            icfg.edges.retain(|edge| {
+                !(edge.src == pipeline.entry_id && handler_targets.contains(&edge.dst))
+            });
             let previous =
                 append_planned_steps(icfg, &mut existing, &pipeline.entry_id, &pre_plans);
             for target in &handler_targets {
@@ -431,6 +432,42 @@ fn attach_pipeline(icfg: &mut BusinessIcfg, pipeline: &RequestPipelineIr, max_no
             }
         } else {
             note_attachment_truncated(icfg);
+            // 预算不足时不能只删掉入口边：用一个明确的管道边界保留主链路。
+            // 若连一个边界也放不下，则保留原边并以 truncated 标记降级，不能产出空 Outcome。
+            if icfg.nodes.len() < max_nodes {
+                let boundary_id = format!("pipeline:{}:pre_handler:truncated", pipeline.entry_id);
+                let first = &pre_plans[0].node;
+                icfg.edges.retain(|edge| {
+                    !(edge.src == pipeline.entry_id && handler_targets.contains(&edge.dst))
+                });
+                push_planned_node(
+                    icfg,
+                    &mut existing,
+                    IcfgNode {
+                        id: boundary_id.clone(),
+                        label: "pre-handler pipeline · summarized boundary".into(),
+                        kind: IcfgNodeKind::Truncated,
+                        lane: FlowLaneKind::Middleware,
+                        file: first.file.clone(),
+                        line: first.line,
+                        ..IcfgNode::default()
+                    },
+                );
+                icfg.edges.push(IcfgEdge {
+                    src: pipeline.entry_id.clone(),
+                    dst: boundary_id.clone(),
+                    kind: IcfgEdgeKind::Next,
+                    ..IcfgEdge::default()
+                });
+                for target in &handler_targets {
+                    icfg.edges.push(IcfgEdge {
+                        src: boundary_id.clone(),
+                        dst: target.clone(),
+                        kind: IcfgEdgeKind::Next,
+                        ..IcfgEdge::default()
+                    });
+                }
+            }
         }
     }
 
@@ -1017,4 +1054,108 @@ pub fn is_business_entry_kind(kind: NodeKind) -> bool {
         kind,
         NodeKind::Function | NodeKind::Method | NodeKind::ApiEndpoint | NodeKind::EventChannel
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use karta_model::pipeline::{PipelineStage, PipelineStep};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn pre_pipeline_budget_fallback_never_disconnects_the_handler() {
+        const ENTRY: &str = "endpoint:http:GET:/api/export";
+        const HANDLER: &str = "src/api.rs::get_export";
+        for (max_nodes, expect_boundary) in [(4, true), (3, false)] {
+            let handler_entry = format!("{HANDLER}#entry");
+            let handler_exit = format!("{HANDLER}#exit");
+            let mut icfg = BusinessIcfg {
+                entry_id: ENTRY.into(),
+                nodes: vec![
+                    IcfgNode {
+                        id: ENTRY.into(),
+                        kind: IcfgNodeKind::Entry,
+                        ..IcfgNode::default()
+                    },
+                    IcfgNode {
+                        id: handler_entry.clone(),
+                        kind: IcfgNodeKind::Entry,
+                        fn_id: Some(HANDLER.into()),
+                        ..IcfgNode::default()
+                    },
+                    IcfgNode {
+                        id: handler_exit.clone(),
+                        kind: IcfgNodeKind::NormalExit,
+                        fn_id: Some(HANDLER.into()),
+                        http_status: Some(200),
+                        ..IcfgNode::default()
+                    },
+                ],
+                edges: vec![
+                    IcfgEdge {
+                        src: ENTRY.into(),
+                        dst: handler_entry.clone(),
+                        kind: IcfgEdgeKind::Next,
+                        ..IcfgEdge::default()
+                    },
+                    IcfgEdge {
+                        src: handler_entry.clone(),
+                        dst: handler_exit.clone(),
+                        kind: IcfgEdgeKind::Next,
+                        ..IcfgEdge::default()
+                    },
+                ],
+                ..BusinessIcfg::default()
+            };
+            let mut pipeline = RequestPipelineIr::empty(ENTRY);
+            pipeline.handler_ids.push(HANDLER.into());
+            pipeline.stages.push(PipelineStage {
+                slot: PipelineSlot::PreGuard,
+                steps: (0..2)
+                    .map(|index| PipelineStep {
+                        id: format!("guard:{index}"),
+                        label: format!("guard {index}"),
+                        order: index,
+                        file: "src/api.rs".into(),
+                        line: index as u32 + 1,
+                        framework: "test".into(),
+                        continuation_line: None,
+                        abort_status: None,
+                        abort_requires_guard: false,
+                        skips_post_on_exception: false,
+                        after_response: false,
+                        matched_routes_only: false,
+                    })
+                    .collect(),
+            });
+
+            attach_pipeline(&mut icfg, &pipeline, max_nodes);
+            assert!(icfg.truncated);
+            assert!(icfg.nodes.len() <= max_nodes);
+            assert_eq!(
+                icfg.nodes
+                    .iter()
+                    .any(|node| node.kind == IcfgNodeKind::Truncated),
+                expect_boundary
+            );
+            let mut reached = BTreeSet::new();
+            let mut queue = VecDeque::from([ENTRY]);
+            while let Some(id) = queue.pop_front() {
+                if !reached.insert(id) {
+                    continue;
+                }
+                queue.extend(
+                    icfg.edges
+                        .iter()
+                        .filter(|edge| edge.src == id)
+                        .map(|edge| edge.dst.as_str()),
+                );
+            }
+            assert!(
+                reached.contains(handler_exit.as_str()),
+                "max_nodes={max_nodes} 时入口不得成为孤立根: {:?}",
+                icfg.edges
+            );
+        }
+    }
 }

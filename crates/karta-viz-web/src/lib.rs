@@ -837,6 +837,7 @@ mod tests {
                 )]),
                 resource_pool: vec!["db_read:orders".into()],
                 resource_modalities: vec![karta_model::effects::EffectModality::Must],
+                resource_scopes: Vec::new(),
             },
             ..Default::default()
         }));

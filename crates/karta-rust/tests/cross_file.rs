@@ -101,6 +101,57 @@ fn unique_name_across_files_becomes_inferred_edge() {
 }
 
 #[test]
+fn cross_file_impl_self_methods_link_by_receiver_owner() {
+    let (graph, _) = index(&[
+        ("crates/app/src/lib.rs", "pub mod api;\npub mod bridge;\n"),
+        ("crates/app/src/api.rs", "pub mod a;\npub mod b;\n"),
+        (
+            "crates/app/src/bridge.rs",
+            r#"pub struct Bridge;
+impl Bridge {
+    pub fn dispatch(&self) {
+        self.a_handler();
+    }
+}
+"#,
+        ),
+        (
+            "crates/app/src/api/a.rs",
+            r#"use crate::bridge::Bridge;
+impl Bridge {
+    pub fn a_handler(&self) {
+        self.b_handler();
+    }
+}
+"#,
+        ),
+        (
+            "crates/app/src/api/b.rs",
+            "use crate::bridge::Bridge;\nimpl Bridge {\n    pub fn b_handler(&self) {}\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        call_targets(&graph, "crates/app/src/bridge.rs::Bridge::dispatch"),
+        ["crates/app/src/api/a.rs::Bridge::a_handler"]
+    );
+    assert_eq!(
+        call_targets(&graph, "crates/app/src/api/a.rs::Bridge::a_handler"),
+        ["crates/app/src/api/b.rs::Bridge::b_handler"]
+    );
+    for src in [
+        "crates/app/src/bridge.rs::Bridge::dispatch",
+        "crates/app/src/api/a.rs::Bridge::a_handler",
+    ] {
+        let edge = graph
+            .out_edges(src)
+            .find(|edge| edge.relation == Relation::Calls)
+            .expect("缺少跨文件 self 方法调用边");
+        assert_eq!(edge.confidence, Confidence::Inferred);
+    }
+    assert!(graph.validate().is_empty());
+}
+
+#[test]
 fn ambiguous_name_is_dropped_not_guessed() {
     let (graph, manifest) = index(&[
         ("src/lib.rs", "pub mod a;\npub mod b;\npub mod c;\n"),

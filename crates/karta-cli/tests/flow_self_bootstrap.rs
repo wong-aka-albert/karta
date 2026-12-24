@@ -54,6 +54,22 @@ fn real_export_flow_is_bounded_single_root_and_free_of_recursive_clients() {
     .expect("索引真实仓库");
     let entry = "endpoint:http:GET:/api/export";
     assert!(graph.node(entry).is_some(), "真实仓库必须发现 {entry}");
+    let arch_spec_effect = graph
+        .flow_index
+        .as_ref()
+        .expect("真实索引必须带流程摘要")
+        .effect_summary
+        .effects_for("crates/karta-viz-server/src/api/export.rs::Bridge::get_export")
+        .into_iter()
+        .find(|effect| {
+            effect.kind == karta_model::EffectKind::StateMut && effect.resource == "arch_spec"
+        })
+        .expect("Reflexion 分支必须保留配置缓存写摘要");
+    assert_eq!(
+        arch_spec_effect.modality,
+        karta_model::EffectModality::May,
+        "if view == ExportView::Reflexion 内的 current_spec 调用不得冒泡成 Must"
+    );
 
     let options = IcfgBuildOptions::default();
     let hard_node_cap = options.flow.max_nodes.clamp(10, 400);
@@ -75,15 +91,14 @@ fn real_export_flow_is_bounded_single_root_and_free_of_recursive_clients() {
     );
 
     assert!(
-        !view
-            .icfg_nodes
-            .iter()
-            .any(|node| { node.id == "crates/karta-viz-server/src/api.rs::Bridge::api#truncated" }),
-        "按 HandledBy 行号聚焦后，Bridge::api 不得整体退化为 summarized boundary"
+        !view.icfg_nodes.iter().any(|node| {
+            node.id == "crates/karta-viz-server/src/api/export.rs::Bridge::get_export#truncated"
+        }),
+        "GET /api/export 的具名 handler 不得整体退化为 summarized boundary"
     );
     assert!(
         view.icfg_nodes.len() > 20,
-        "Bridge::api 必须真实展开 (\"GET\", \"/api/export\") 分支而非只有 11 节点: actual={}",
+        "get_export 必须真实展开参数校验与导出分支: actual={}",
         view.icfg_nodes.len()
     );
     assert!(
@@ -192,7 +207,7 @@ fn real_export_flow_is_bounded_single_root_and_free_of_recursive_clients() {
     );
     assert!(!run_view.sequence_events.is_empty(), "run 时序不得为空");
 
-    // 同一路由器 Bridge::api 上的另一个端点也应独立聚焦到自身分支并连通 200 Outcome。
+    // 另一个端点必须进入自己的具名 handler，不携带 export 的兄弟分支。
     let status_entry = "endpoint:http:GET:/api/status";
     assert!(
         graph.node(status_entry).is_some(),
@@ -216,7 +231,7 @@ fn real_export_flow_is_bounded_single_root_and_free_of_recursive_clients() {
     assert_eq!(status_view.decision_tree.len(), 1);
     assert!(
         !status_view.icfg_nodes.iter().any(|node| {
-            node.id == "crates/karta-viz-server/src/api.rs::Bridge::api#truncated"
+            node.id == "crates/karta-viz-server/src/api/system.rs::Bridge::get_status#truncated"
                 || node.label.contains("ExportView::from_token")
         }),
         "GET /api/status 必须聚焦自身分支，不得退化或被兄弟路由污染"

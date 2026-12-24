@@ -1,4 +1,4 @@
-//! 本地只读 HTTP Bridge:图状态、十六类 API、静态资源与源码安全读取。
+//! 本地 HTTP Bridge:图状态、26 条 API 路由、静态资源与源码安全读取。
 //!
 //! [`Bridge`] 只持有规范根路径、静态资源与写回配置;所有图数据(graph.json、
 //! manifest.json、flow-snapshots.json)都收口在一份不可变的 [`VizSnapshot`] 里,

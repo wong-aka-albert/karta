@@ -1,6 +1,6 @@
 import type { SourceLine, SourceResponse } from "./types";
 
-/** 与 Bridge `/api/source` 对齐的单次窗口上限（`api.rs` 的 `MAX_SOURCE_WINDOW_LINES`）。 */
+/** 与 Bridge `/api/source` 对齐的单次窗口上限（`api/system.rs` 的 `MAX_SOURCE_WINDOW_LINES`）。 */
 export const MAX_SOURCE_WINDOW_LINES = 2_000;
 /** 远端源码的体积上限：超过即放弃内联，不做「只给窗口」的半状态。 */
 export const DEFAULT_MAX_SOURCE_BYTES = 2 * 1024 * 1024;
@@ -41,7 +41,7 @@ export function splitLines(text: string): string[] {
   return lines;
 }
 
-/** 与 Bridge `api.rs::source` 逐字段对齐的窗口切片。 */
+/** 与 Bridge `api/system.rs::get_source` 逐字段对齐的窗口切片。 */
 export function sliceWindow(
   file: string,
   allLines: string[],

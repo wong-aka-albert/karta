@@ -2033,6 +2033,7 @@ fn service_with_unresolved() -> (tempfile::TempDir, GraphService) {
         relation: Relation::Calls,
         name: "missing_fn".into(),
         qualifier: String::new(),
+        method_owner: None,
         file: "src/lib.rs".into(),
         line: 9,
     }];

@@ -816,7 +816,7 @@ src — 5 files, 30 symbols
       "protocol": "http",
       "label": "GET /api/view/arch",
       "health": "connected",
-      "file": "crates/karta-viz-server/src/api.rs",
+      "file": "crates/karta-viz-server/src/api/mod.rs",
       "line": 10,
       "caller_count": 1,
       "handler_count": 1,
@@ -831,10 +831,10 @@ src — 5 files, 30 symbols
       ],
       "handlers": [
         {
-          "id": "crates/karta-viz-server/src/api.rs::Bridge::api",
-          "label": "api",
+          "id": "crates/karta-viz-server/src/api/views_arch.rs::Bridge::get_view_arch",
+          "label": "get_view_arch",
           "kind": "method",
-          "file": "crates/karta-viz-server/src/api.rs",
+          "file": "crates/karta-viz-server/src/api/views_arch.rs",
           "line": 12
         }
       ]
@@ -1139,7 +1139,7 @@ TOML 草案只由 `arch_draft` 生成文本、Diff 由 TypeScript 生成。工�
 
 - MCP 握手声明 `2025-06-18`，karta 工具契约以本文 v1 为准；
 - 工具名、参数和响应只使用本文当前定义，不提供历史迁移或旧字段映射；
-- 图文件 `schema` 与协议版本独立；`schema != 3` 时 `status` 报 `failed`/加载错误，
+- 图文件 `schema` 与协议版本独立；`schema != 5` 时 `status` 报 `failed`/加载错误，
   不返回半份结果，索引侧只能全量重建；
 - `--toolset core` 与 `--toolset full` 当前均展示同一套 8 个工具，保留已有配置；
   两档的 `tools/call` 使用同一当前协议；

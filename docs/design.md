@@ -172,7 +172,7 @@ flowchart TB
   n17["(root) · 孤立"]
   n18["scripts · 孤立"]
   n14 -->|×8| n15
-  n3 -->|×212| n15
+  n3 -->|×213| n15
   n0 -->|×3| n3
   n0 -->|×3| n4
   n0 -->|×3| n5
@@ -186,10 +186,10 @@ flowchart TB
   n4 -->|×104| n12
   n5 -->|×73| n14
   n5 -->|×96| n12
-  n15 -->|×197| n16
+  n15 -->|×245| n16
   n6 -->|×61| n14
   n6 -->|×107| n12
-  n7 -->|×61| n14
+  n7 -->|×62| n14
   n7 -->|×111| n12
   n8 -->|×41| n13
   n9 -->|×72| n14
@@ -197,9 +197,9 @@ flowchart TB
   n10 -->|×70| n14
   n10 -->|×101| n12
   n12 -->|×2| n16
-  n13 -->|×113| n14
-  n11 -->|×68| n13
-  n1 -->|×36| n13
+  n13 -->|×131| n14
+  n11 -->|×72| n13
+  n1 -->|×42| n13
   n2 -->|×27| n11
 ```
 <!-- karta:end -->
@@ -287,7 +287,7 @@ flowchart TB
 }
 ```
 
-- `schema != SCHEMA_VERSION` → 拒绝加载与查询；当前为 **3**。v1 不做旧 Schema 迁移，
+- `schema != SCHEMA_VERSION` → 拒绝加载与查询；当前为 **5**。v1 不做旧 Schema 迁移，
   不一致的缓存只能触发全量重建，不能复用分片。
 - `hierarchy` 持久化 `Workspace → Package → Directory → File` 的 `PhysicalUnit` 纯数据树；
   运行期 `ContainmentIndex` 用欧拉进入/离开时间做 O(1) 祖先判断，无清单时按图回退构建。
@@ -361,6 +361,7 @@ pub struct UnresolvedRef {
     pub relation: Relation, // calls/references/has_field/implements/inherits
     pub name: String,       // 目标短名
     pub qualifier: String,  // 限定路径（可空）
+    pub method_owner: Option<String>, // 静态 receiver 类型；普通引用为 None
     pub file: String,
     pub line: u32,
 }
@@ -387,7 +388,7 @@ pub struct UnresolvedRef {
 |---|---|---|
 | `contains` | 文件→项、mod→项、impl→方法 | EXTRACTED |
 | `calls` | `ExprCall`/`ExprMethodCall`，同文件按词法作用域解析 | EXTRACTED |
-| `calls` | 跨文件：名字全局唯一 / 限定路径 / 导入收窄（§7.1） | INFERRED |
+| `calls` | 跨文件：静态 receiver owner 唯一方法 / 名字全局唯一 / 限定路径 / 导入收窄（§7.1） | INFERRED |
 | `imports` | `use` 与 `mod x;` 路径→候选模块文件 | EXTRACTED |
 | `references` | 函数签名、类型别名、常量与其它非字段类型路径 | EXTRACTED（目标唯一时） |
 | `has_field` | 字段/枚举变体类型；递归解包泛型容器 | EXTRACTED（同文件）/ INFERRED（跨文件唯一链接） |
@@ -411,7 +412,8 @@ pub struct UnresolvedRef {
 - 同文件 `calls`：解析顺序见 §7.1；**方法调用只在 receiver 类型确定时解析**
   （`self.x()` 或带显式类型标注的变量 `store: &Store`），名字对上但类型未知
   （`name.fmt(f)` 里的 `str`）一律丢弃——`.fmt()` 属于 `Display for &str`，不是本文件
-  的 `ColorWhen::fmt`；
+  的 `ColorWhen::fmt`。同文件未命中时发带 `method_owner` 的引用，跨文件仅接受同 owner、
+  `Method`、同 crate/import 可达且唯一的候选，多义时不借 import 猜测；
 - 调用边的 `line` 指向**被调用的名字**所在行，不是整条链的起点（多行链式调用时
   agent 点开就是那一行）；
 - 局部变量/参数的调用（闭包、函数指针）不落 `calls` 边，避免名字撞车；
@@ -589,11 +591,13 @@ SQL 解析深度由 `sqlparser` 自带的 recursion limit 兜底（默认 50）�
 
 跨文件阶段（`link`，落 `INFERRED` 边）：
 
-5. 名字全局唯一且目标种类相容（`calls` 只认 function/method，`references`/`has_field` 只认类型类；
+5. 静态 receiver 方法引用先按 `method_owner` + `Method` + 可达性收窄，唯一才落边，多义直接丢弃，
+   不进入 import 二次消歧；
+6. 普通引用按名字全局唯一且目标种类相容（`calls` 只认 function/method，`references`/`has_field` 只认类型类；
    `has_field` 仅允许 struct/enum/trait/type_alias，且多义字段链接一律丢弃）；
-6. 仍多义 → 用限定路径的最后一段收窄候选的作用域；
-7. 仍多义 → 用调用方文件的 `imports` 边收窄；
-8. 仍然多义 → **丢弃并计数**（`manifest.link.ambiguous`），绝不猜。
+7. 仍多义 → 用限定路径的最后一段收窄候选的作用域；
+8. 仍多义 → 用调用方文件的 `imports` 边收窄；
+9. 仍然多义 → **丢弃并计数**（`manifest.link.ambiguous`），绝不猜。
 
 计数进清单（`manifest.link`），`status` 工具可查：`resolved`/`ambiguous`/`missing`/
 `pruned_edges`。
@@ -1032,6 +1036,14 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   排序；HTTP 入口可串联 TS `CallsEndpoint`、端点与后端 `HandledBy`。索引期只持久化 `FlowFileFacts`、
   七槽位 `RequestPipelineIr` 和 Tarjan SCC 不动点生成的紧凑 `EffectSummaryTable`，不在全仓生成 CFG；
   查询期由 CLI 注入的 `CfgExtractorRegistry` 对可达函数按需降级，按 `(file_hash, fn_id)` 进入 LRU。
+  摘要表以 `resource_scopes` 平行保存 `StateScope`，跨过程传播不丢 `Param` / `SelfField` 等证据；
+  同文件调用边与跨文件未解析引用都记录条件模态，链接后按完整 ID 优先、目标短名回退匹配，
+  条件分支中的 callee `Must` 向 caller 传播时降级为 `May`；
+  `SelfField` 只在同一接收者类型内保持，跨接收者上下文降级为 `Unknown`，避免把局部 builder 当成共享状态。
+  ICFG 继续消费完整写集；契约 `GET 写` 只报告数据库/缓存/事件/外部写及 `GlobalStatic` / `Session` /
+  同接收者 `SelfField`，不把 `Param` / `ReqContext` / `Unknown` 的局部状态变更冒充跨请求写。
+  前置管道超出节点预算时接入明确的 summarized boundary（极小规模下保留原边并标 `truncated`），
+  不得先删除 `entry → handler` 再留下孤立入口和空 Outcome。
   Native 源码读取同时执行路径规范化、root 包含检查、符号链接逃逸拒绝与文件大小上限；
 - `BusinessFlowView` 同时携带 `pipeline`、`icfg_nodes/edges`、`sequence_events`、`decision_tree`、
   `side_effect_slice` 与 `outcomes`。`analysis_mode` 明确区分 `full_icfg`、`cached_snapshot` 和
@@ -1581,8 +1593,8 @@ max_file_bytes = 1048576
   Express/Fastify、FastAPI/Flask、Gin、Spring、fetch/axios/reqwest、MCP 注册+分发器交集、
   `.proto`、白名单 OpenAPI、SQL DDL/DML、Diesel/Prisma/SQLAlchemy 与嵌入式 SQL 的三段门禁；
   `karta-cli/tests/artifacts_data_e2e.rs` 用多语言 SQL/ORM 夹具跑「索引 → 表定义/外键/读写边 → verify」，
-  `karta-cli/tests/artifacts_self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api.rs`
-  断言 26 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通，并对真实 `tools.rs`
+  `karta-cli/tests/artifacts_self_bootstrap.rs` 对**真实** `web/src/api/client.ts` 与 `karta-viz-server/src/api/`
+  断言 26 个 `/api/...` 端点的 `calls_endpoint`+`handled_by` 全联通且直达各自具名 handler，并对真实 `tools.rs`
   断言最终收敛后的 8 个 MCP 工具端点；跨 crate 联调（含 Go 根包、C/C++ 编译数据库）统一位于组装层
   `karta-cli/tests/`，语言与制品 crate 的 dev 依赖不再反向耦合；
 - **端到端平台**：`karta-{rust,js,python,go,java,cpp}/tests/cross_file.rs`

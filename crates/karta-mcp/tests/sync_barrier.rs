@@ -44,6 +44,7 @@ fn fixture(count: usize) -> (Arc<Graph>, Arc<IndexManifest>, Vec<UnresolvedRef>)
             relation: karta_model::Relation::Calls,
             name: format!("missing_{index}"),
             qualifier: String::new(),
+            method_owner: None,
             file: "src/lib.rs".into(),
             line: (index + 1) as u32,
             scope: Default::default(),

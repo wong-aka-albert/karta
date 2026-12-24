@@ -245,6 +245,7 @@ impl<'a> Builder<'a> {
             relation: Relation::HandledBy,
             name: name.to_string(),
             qualifier: qualifier.to_string(),
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });
@@ -284,6 +285,7 @@ impl<'a> Builder<'a> {
             relation: Relation::CallsEndpoint,
             name: id.to_string(),
             qualifier: String::new(),
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });
@@ -332,6 +334,7 @@ impl<'a> Builder<'a> {
             relation,
             name: id.to_string(),
             qualifier: String::new(),
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });
@@ -358,6 +361,7 @@ impl<'a> Builder<'a> {
             relation: Relation::ForeignKey,
             name: parent.to_string(),
             qualifier: String::new(),
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });
@@ -452,6 +456,7 @@ impl<'a> Builder<'a> {
             relation: Relation::PublishesEvent,
             name: id.to_string(),
             qualifier: String::new(),
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });
@@ -493,6 +498,7 @@ impl<'a> Builder<'a> {
             relation: Relation::SubscribesEvent,
             name,
             qualifier,
+            method_owner: None,
             file: self.file.to_string(),
             line,
         });

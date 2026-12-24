@@ -4,7 +4,7 @@ use super::{Candidate, ContractEdge};
 use karta_model::effects::{EffectModality, EffectSummaryTable};
 use karta_model::graph::{Confidence, EdgeScope, Graph, Node, NodeId, NodeKind, Relation};
 use karta_model::ordered::{OrderedMap, OrderedSet};
-use karta_model::pipeline::EffectKind;
+use karta_model::pipeline::{EffectKind, StateScope};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -279,6 +279,11 @@ fn endpoint_evidence(
     let endpoint_doc = endpoint_node.and_then(|node| node.doc.clone());
     let mut handler_doc = None;
     let mut all_pure = !candidate.handlers.is_empty();
+    let is_read_method = candidate
+        .method
+        .as_deref()
+        .is_some_and(|method| matches!(method, "GET" | "HEAD"));
+    let mut read_method_has_write_effect = None;
     for handler in candidate.handlers.values() {
         let Some(node) = graph.node(&handler.id) else {
             continue;
@@ -371,6 +376,12 @@ fn endpoint_evidence(
                 .get(&handler.id)
                 .is_some_and(|summary| summary.is_pure_utility);
             for effect in table.effects_for(&handler.id) {
+                if is_read_method && is_read_method_write(effect.kind, effect.scope) {
+                    read_method_has_write_effect = match read_method_has_write_effect {
+                        Some(EffectModality::Must) => Some(EffectModality::Must),
+                        _ => Some(effect.modality),
+                    };
+                }
                 merged
                     .entry((effect.kind, effect.resource.clone()))
                     .and_modify(|modality| {
@@ -421,22 +432,6 @@ fn endpoint_evidence(
     );
 
     let effect_profile = effect_profile(&merged, all_pure);
-    let read_method_has_write_effect = if candidate
-        .method
-        .as_deref()
-        .is_some_and(|method| matches!(method, "GET" | "HEAD"))
-    {
-        merged
-            .iter()
-            .filter(|((kind, _), _)| kind.is_write())
-            .map(|(_, modality)| *modality)
-            .fold(None, |current, modality| match current {
-                Some(EffectModality::Must) => Some(EffectModality::Must),
-                _ => Some(modality),
-            })
-    } else {
-        None
-    };
     let write_resources: OrderedSet<String> = merged
         .iter()
         .filter(|((kind, _), _)| *kind == EffectKind::DbWrite)
@@ -511,6 +506,24 @@ fn type_ref(node: &Node) -> ContractTypeRef {
         role: ContractTypeRole::Reference,
         // 原始 `node.signature` 透传（DTO 字段/变体摘要由解析器写入），缺失保持 None。
         summary: node.signature.clone(),
+    }
+}
+
+/// `GET 写` 只报告有明确跨请求/外部写证据的副作用。
+/// `Param` / `ReqContext` 是调用方或单次请求内的写；`Unknown` 只证明发生了状态变更，
+/// 但无法证明逃逸，不据此发出契约告警。ICFG 仍使用完整的 `EffectKind::is_write()` 口径。
+fn is_read_method_write(kind: EffectKind, scope: StateScope) -> bool {
+    match kind {
+        EffectKind::DbWrite
+        | EffectKind::CacheWrite
+        | EffectKind::CacheInvalidate
+        | EffectKind::EventEmit
+        | EffectKind::ExternalWrite => true,
+        EffectKind::StateMut => matches!(
+            scope,
+            StateScope::GlobalStatic | StateScope::Session | StateScope::SelfField
+        ),
+        _ => false,
     }
 }
 

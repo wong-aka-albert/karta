@@ -67,8 +67,8 @@ use karta_index::{
     FileFragment, SourceFile, canonical_event_topic, canonical_table_name, event_channel_id,
 };
 use karta_model::{
-    EffectKind, FlowFileFacts, Language, MayThrowFact, NodeKind, RawEffect, StateScope,
-    TxPropagation,
+    CallModalityFact, EffectKind, FlowFileFacts, Language, MayThrowFact, NodeKind, RawEffect,
+    Relation, StateScope, TxPropagation,
 };
 
 use super::cache::{self};
@@ -138,6 +138,7 @@ pub(crate) fn extract(file: &SourceFile<'_>, existing: &FileFragment) -> FlowFil
     // 1) 语句窗口:事务/ORM、缓存、事件、外部 HTTP 与 gRPC。
     for window in windows(&view, masked.as_ref()) {
         sink.scan_window(&window);
+        sink.scan_state_methods(&window);
     }
     // 2) 嵌入式 SQL 字面量:保留字符串内容与多行 SQL(只遮注释)。
     let literal_source = mask::mask_comments(file.language, file.source);
@@ -155,11 +156,47 @@ pub(crate) fn extract(file: &SourceFile<'_>, existing: &FileFragment) -> FlowFil
     if file.language == Language::Java {
         sink.scan_spring_transactional(&code_lines, &masked_lines);
     }
-    finish(
+    let mut output = finish(
         std::mem::take(&mut sink.facts),
         std::mem::take(&mut sink.throws),
         file.path,
-    )
+    );
+    output.call_modalities = collect_call_modalities(&sink.cond, existing);
+    output.normalize();
+    output
+}
+
+/// 条件分支中的调用点也必须跨过程保留模态。
+/// 同文件边携带完整目标 ID；跨文件方法在链接前只有短名，摘要构建时按两种键依次匹配。
+fn collect_call_modalities(cond: &CondMap, existing: &FileFragment) -> Vec<CallModalityFact> {
+    let mut output = BTreeSet::new();
+    for edge in existing
+        .edges
+        .iter()
+        .filter(|edge| edge.relation == Relation::Calls && cond.at(edge.line))
+    {
+        output.insert(CallModalityFact {
+            caller: edge.src.clone(),
+            callee: edge.dst.clone(),
+            line: edge.line,
+            conditional: true,
+            dynamic: false,
+        });
+    }
+    for reference in existing
+        .unresolved
+        .iter()
+        .filter(|reference| reference.relation == Relation::Calls && cond.at(reference.line))
+    {
+        output.insert(CallModalityFact {
+            caller: reference.src.clone(),
+            callee: reference.name.clone(),
+            line: reference.line,
+            conditional: true,
+            dynamic: false,
+        });
+    }
+    output.into_iter().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -3001,46 +3038,11 @@ impl Sink {
         self.push(fact);
     }
 
-    /// 局部 StateMut:赋值目标与"字段上的写方法"两条通道,最后再补语言特有的上下文写入。
-    fn scan_state_line(&mut self, line: u32, code: &str, source: &str) {
-        let Some(fn_id) = self.fn_id(line).map(str::to_string) else {
-            return;
-        };
-        let conditional = self.conditional(line);
+    /// 字段链写方法在完整语句窗口上扫描，覆盖 `self.cache\n.write()` 等多行调用。
+    fn scan_state_methods(&mut self, window: &Window) {
+        let code = window.code.as_str();
+        let source = window.source.as_str();
         let mut emitted: BTreeSet<(StateScope, Option<u16>, String)> = BTreeSet::new();
-        for eq in assignment_sites(code) {
-            // 参数默认值(`constructor(x = …)`)与关键字参数不是状态变更。
-            if paren_depth_at(code, eq) > 0 {
-                continue;
-            }
-            let Some(lvalue) = parse_lvalue(code, eq) else {
-                continue;
-            };
-            if looks_like_declaration(code, lvalue.start) {
-                continue;
-            }
-            let Some((scope, param)) = self.root_scope(line, &lvalue.root) else {
-                continue;
-            };
-            // 形参的**纯重赋值**(`req = None`、`count = 0`、`count += 1`)只改本函数的
-            // 绑定,看不到调用方;`param.field = …`、`param[i] = …`、`*param = …` 才逃逸。
-            if scope == StateScope::Param
-                && lvalue.field.is_empty()
-                && !lvalue.subscript
-                && !lvalue.deref
-            {
-                continue;
-            }
-            let scope = refine_scope(scope, &lvalue.field);
-            let resource = if lvalue.field.is_empty() {
-                bracket_key(code, source, &lvalue.root).unwrap_or_default()
-            } else {
-                lvalue.field
-            };
-            if emitted.insert((scope, param, resource.clone())) {
-                self.push_state(&fn_id, line, conditional, scope, param, resource);
-            }
-        }
         let mut cursor = 0usize;
         while let Some((name, start, end)) = next_ident(code, cursor) {
             cursor = end;
@@ -3050,6 +3052,11 @@ impl Sink {
             let Some(usage) = parse_field_chain(code, end) else {
                 continue;
             };
+            let line = window.line_at(usage.open);
+            let Some(fn_id) = self.fn_id(line).map(str::to_string) else {
+                continue;
+            };
+            let conditional = self.conditional(line);
             let method_key = usage
                 .method
                 .as_deref()
@@ -3090,6 +3097,48 @@ impl Sink {
                 first_literal_arg(self.language, code, source, usage.open).unwrap_or_default()
             } else {
                 usage.field
+            };
+            if emitted.insert((scope, param, resource.clone())) {
+                self.push_state(&fn_id, line, conditional, scope, param, resource);
+            }
+        }
+    }
+
+    /// 局部 StateMut:赋值目标与语言特有的上下文写入。
+    fn scan_state_line(&mut self, line: u32, code: &str, source: &str) {
+        let Some(fn_id) = self.fn_id(line).map(str::to_string) else {
+            return;
+        };
+        let conditional = self.conditional(line);
+        let mut emitted: BTreeSet<(StateScope, Option<u16>, String)> = BTreeSet::new();
+        for eq in assignment_sites(code) {
+            // 参数默认值(`constructor(x = …)`)与关键字参数不是状态变更。
+            if paren_depth_at(code, eq) > 0 {
+                continue;
+            }
+            let Some(lvalue) = parse_lvalue(code, eq) else {
+                continue;
+            };
+            if looks_like_declaration(code, lvalue.start) {
+                continue;
+            }
+            let Some((scope, param)) = self.root_scope(line, &lvalue.root) else {
+                continue;
+            };
+            // 形参的**纯重赋值**(`req = None`、`count = 0`、`count += 1`)只改本函数的
+            // 绑定,看不到调用方;`param.field = …`、`param[i] = …`、`*param = …` 才逃逸。
+            if scope == StateScope::Param
+                && lvalue.field.is_empty()
+                && !lvalue.subscript
+                && !lvalue.deref
+            {
+                continue;
+            }
+            let scope = refine_scope(scope, &lvalue.field);
+            let resource = if lvalue.field.is_empty() {
+                bracket_key(code, source, &lvalue.root).unwrap_or_default()
+            } else {
+                lvalue.field
             };
             if emitted.insert((scope, param, resource.clone())) {
                 self.push_state(&fn_id, line, conditional, scope, param, resource);
@@ -4418,7 +4467,7 @@ fn declares_type(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_model::Node;
+    use karta_model::{Confidence, Edge, EdgeScope, Node, Provenance};
 
     fn node(id: &str, kind: NodeKind, line: u32, end_line: u32, signature: &str) -> Node {
         Node {
@@ -5782,6 +5831,94 @@ async fn feed(client: &mut FeedClient<Channel>) -> Result<(), Error> {
         assert!(
             !states.iter().any(|state| state.0 == 4),
             "`&str` 的 replace 不是状态变更:{states:?}"
+        );
+    }
+
+    #[test]
+    fn rust_multiline_rwlock_write_on_self_field_is_state_mut() {
+        let source = r#"impl Bridge {
+    fn store_spec(&self) {
+        self.arch_spec
+            .write()
+            .map(|mut slot| {
+                *slot = None;
+            })
+    }
+}"#;
+        let facts = run(
+            Language::Rust,
+            source,
+            vec![method(
+                "src/bridge.rs::Bridge::store_spec",
+                2,
+                7,
+                "fn store_spec(&self)",
+            )],
+        );
+        let states = states(&facts);
+        assert!(
+            states.contains(&(4, StateScope::SelfField, Some(0), "arch_spec".to_string())),
+            "多行 RwLock::write 必须保留 self 字段与准确行号:{states:?}"
+        );
+    }
+
+    #[test]
+    fn rust_conditional_calls_cover_local_edges_and_unresolved_methods() {
+        let source = r#"impl Bridge {
+    fn run(&self, flag: bool) {
+        if flag {
+            self.local();
+            self.remote();
+        }
+    }
+}"#;
+        let file = SourceFile {
+            path: "src/app.rs",
+            source,
+            language: Language::Rust,
+        };
+        let existing = FileFragment {
+            nodes: vec![method(
+                "src/app.rs::Bridge::run",
+                2,
+                7,
+                "fn run(&self, flag: bool)",
+            )],
+            edges: vec![Edge {
+                src: "src/app.rs::Bridge::run".into(),
+                dst: "src/app.rs::Bridge::local".into(),
+                relation: Relation::Calls,
+                confidence: Confidence::Extracted,
+                file: Some("src/app.rs".into()),
+                line: 4,
+                scope: EdgeScope::Production,
+                provenance: Provenance::HeuristicAst,
+            }],
+            unresolved: vec![karta_index::UnresolvedRef {
+                src: "src/app.rs::Bridge::run".into(),
+                relation: Relation::Calls,
+                name: "remote".into(),
+                qualifier: "Bridge".into(),
+                method_owner: Some("Bridge".into()),
+                file: "src/app.rs".into(),
+                line: 5,
+                scope: EdgeScope::Production,
+                provenance: Provenance::HeuristicAst,
+            }],
+            ..FileFragment::default()
+        };
+        let facts = extract(&file, &existing);
+        let actual: BTreeSet<(String, u32, bool)> = facts
+            .call_modalities
+            .iter()
+            .map(|fact| (fact.callee.clone(), fact.line, fact.conditional))
+            .collect();
+        assert_eq!(
+            actual,
+            BTreeSet::from([
+                ("remote".to_string(), 5, true),
+                ("src/app.rs::Bridge::local".to_string(), 4, true),
+            ])
         );
     }
 

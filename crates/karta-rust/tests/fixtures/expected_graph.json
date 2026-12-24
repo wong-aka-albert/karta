@@ -29,6 +29,7 @@
     "src/lib.rs::boot|calls|src/agent.rs::Agent::new|INFERRED|13",
     "src/lib.rs::boot|calls|src/store.rs::Store::new|INFERRED|12",
     "src/lib.rs::boot|references|src/agent.rs::Agent|INFERRED|11",
+    "src/lib.rs::total|calls|src/agent.rs::Agent::weight|INFERRED|18",
     "src/lib.rs::total|calls|src/util.rs::clamp|INFERRED|18",
     "src/lib.rs::total|references|src/agent.rs::Agent|INFERRED|17",
     "src/store.rs::Store|contains|src/store.rs::Store::bump|EXTRACTED|10",
@@ -66,6 +67,7 @@
     "src/lib.rs::boot|calls|new|Store|12",
     "src/lib.rs::boot|references|Agent||11",
     "src/lib.rs::total|calls|clamp||18",
+    "src/lib.rs::total|calls|weight|Agent|18",
     "src/lib.rs::total|references|Agent||17"
   ]
 }

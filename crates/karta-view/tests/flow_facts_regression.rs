@@ -146,6 +146,7 @@ fn summary_table_round_trips_through_json_with_modalities() {
         summaries: BTreeMap::new(),
         resource_pool: vec!["db_write:orders".into(), "db_write:audit".into()],
         resource_modalities: vec![EffectModality::Must, EffectModality::May],
+        resource_scopes: Vec::new(),
     };
     let json = serde_json::to_string(&table).expect("序列化失败");
     let restored: EffectSummaryTable = serde_json::from_str(&json).expect("反序列化失败");

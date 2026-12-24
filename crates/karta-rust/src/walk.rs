@@ -472,34 +472,39 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             return;
         };
         // 行号指向"被调用的名字",不是整条链的起点——agent 要跳的就是那一行。
-        let (name, qualifier, method, line, receiver_type) = match function.kind() {
+        let (name, qualifier, method, line, receiver_type, receiver_is_self) = match function.kind()
+        {
             "identifier" => (
                 text_opt(function, self.source).unwrap_or_default(),
                 String::new(),
                 false,
                 line_of(function),
                 None,
+                false,
             ),
             "scoped_identifier" => {
                 let (qualifier, name) = self.split_path(function);
                 let line = function
                     .child_by_field_name("name")
                     .map_or_else(|| line_of(function), line_of);
-                (name, qualifier, false, line, None)
+                (name, qualifier, false, line, None, false)
             }
             "field_expression" => {
                 let Some(field) = function.child_by_field_name("field") else {
                     return;
                 };
-                let receiver_type = function
-                    .child_by_field_name("value")
-                    .and_then(|value| self.receiver_type(value, scope, locals));
+                let Some(value) = function.child_by_field_name("value") else {
+                    return;
+                };
+                let receiver_is_self = value.kind() == "self";
+                let receiver_type = self.receiver_type(value, scope, locals);
                 (
                     text_opt(field, self.source).unwrap_or_default(),
                     String::new(),
                     true,
                     line_of(field),
                     receiver_type,
+                    receiver_is_self,
                 )
             }
             "generic_function" => {
@@ -513,13 +518,14 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                         false,
                         line_of(inner),
                         None,
+                        false,
                     ),
                     "scoped_identifier" => {
                         let (qualifier, name) = self.split_path(inner);
                         let line = inner
                             .child_by_field_name("name")
                             .map_or_else(|| line_of(inner), line_of);
-                        (name, qualifier, false, line, None)
+                        (name, qualifier, false, line, None, false)
                     }
                     _ => return,
                 }
@@ -531,10 +537,23 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         }
         if method {
             // 方法调用只在 receiver 类型确定时解析:`self.x()` 或显式类型标注的变量。
-            // 名字对上了不等于同一个实体(`.fmt(f)` 可能是 `Display for &str`),不猜。
+            // 同文件直接落边；跨文件交给链接器按 owner + Method + 可达且唯一解析。
             let Some(receiver_type) = receiver_type else {
                 return;
             };
+            if receiver_is_self {
+                let target = make_symbol_id(self.file, scope, &name);
+                if self.builder.contains_node(&target) {
+                    self.builder.push_scoped_edge(
+                        owner.clone(),
+                        target,
+                        Relation::Calls,
+                        line,
+                        self.edge_scope,
+                    );
+                    return;
+                }
+            }
             let target = make_symbol_id(self.file, std::slice::from_ref(&receiver_type), &name);
             if self.builder.contains_node(&target) {
                 self.builder.push_scoped_edge(
@@ -544,7 +563,18 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                     line,
                     self.edge_scope,
                 );
+                return;
             }
+            if is_builtin_type(&receiver_type) && !self.builder.has_local_type(&receiver_type) {
+                return;
+            }
+            self.builder.push_method_unresolved_scoped(
+                owner,
+                &name,
+                &receiver_type,
+                line,
+                self.edge_scope,
+            );
             return;
         }
         // 局部变量/参数的调用是闭包或函数指针,名字撞上同名函数也不是同一条边。

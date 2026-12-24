@@ -5,8 +5,8 @@
 //!
 //! 本文件包含:
 //! - [`self_bootstrap_http_contract_links_client_and_server`] —把真实
-//!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api.rs` 放进临时工作区索引,
-//!   验证 26 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通;
+//!   `web/src/api/client.ts` 与 `crates/karta-viz-server/src/api/` 放进临时工作区索引,
+//!   验证 26 个 `/api/...` 端点全部由 `calls_endpoint` + `handled_by` 连通且直达具名 handler;
 //! - [`mcp_tools_of_this_repository_are_all_discovered`] —真实 `karta-mcp/src/tools.rs`
 //!   的 8 个工具在索引后全部成为 `endpoint:mcp:<name>` 并指向分发器;
 //! - [`root_arch_spec_maps_the_real_repository_into_declared_domains`] —用生产索引器
@@ -30,7 +30,46 @@ use karta_view::{
 };
 
 const CLIENT_TS: &str = include_str!("../../../web/src/api/client.ts");
-const VIZ_API_RS: &str = include_str!("../../../crates/karta-viz-server/src/api.rs");
+const VIZ_API_MOD_RS: &str = include_str!("../../../crates/karta-viz-server/src/api/mod.rs");
+const VIZ_API_FILES: &[(&str, &str)] = &[
+    ("crates/karta-viz-server/src/api/mod.rs", VIZ_API_MOD_RS),
+    (
+        "crates/karta-viz-server/src/api/arch_spec.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/arch_spec.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/domains.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/domains.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/export.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/export.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/flow.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/flow.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/overlay.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/overlay.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/params.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/params.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/system.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/system.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/views_arch.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/views_arch.rs"),
+    ),
+    (
+        "crates/karta-viz-server/src/api/views_boundaries.rs",
+        include_str!("../../../crates/karta-viz-server/src/api/views_boundaries.rs"),
+    ),
+];
 const MCP_TOOLS_RS: &str = include_str!("../../karta-mcp/src/tools.rs");
 
 /// Rust + 多语言解析器注册表(与 CLI 的生产注册一致)。
@@ -83,10 +122,9 @@ fn source_line(source: &str, line: u32) -> &str {
 
 #[test]
 fn self_bootstrap_http_contract_links_client_and_server() {
-    let graph = index(&[
-        ("web/src/api/client.ts", CLIENT_TS),
-        ("crates/karta-viz-server/src/api.rs", VIZ_API_RS),
-    ]);
+    let mut files = vec![("web/src/api/client.ts", CLIENT_TS)];
+    files.extend_from_slice(VIZ_API_FILES);
+    let graph = index(&files);
     let endpoints = endpoints(&graph);
     let http: Vec<&karta_model::Node> = endpoints
         .iter()
@@ -127,12 +165,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
     ]);
     assert_eq!(actual, expected, "服务端 /api 路由集合: {http:#?}");
 
-    // 每个端点都必须由真实 handler 处理,且没有"契约漂移"占位节点:
-    // `=> self.method(...)` 直接转发指向具名方法,内联分支保守落到分发方法。
-    let dispatcher = graph
-        .nodes()
-        .find(|node| node.kind == NodeKind::Method && node.id.ends_with("::Bridge::api"))
-        .unwrap_or_else(|| panic!("应能识别 Bridge::api 分发方法"));
+    // 每个端点都必须直达自己的具名 handler；路由门面不得再成为任何端点的处理方。
     for node in &http {
         assert_eq!(node.signature, None, "{} 应是真实定义", node.id);
         let handled: Vec<&karta_model::Edge> = graph
@@ -141,18 +174,46 @@ fn self_bootstrap_http_contract_links_client_and_server() {
             .filter(|edge| edge.relation == Relation::HandledBy && edge.src == node.id)
             .collect();
         assert_eq!(handled.len(), 1, "{} 应恰好一条 handled_by", node.id);
-        let expected = match node.id.as_str() {
-            "endpoint:http:GET:/api/source" => "crates/karta-viz-server/src/api.rs::Bridge::source",
-            "endpoint:http:GET:/api/view/flow" => {
-                "crates/karta-viz-server/src/api.rs::Bridge::flow_view"
-            }
+        let (module, handler) = match node.id.as_str() {
+            "endpoint:http:GET:/api/status" => ("system", "get_status"),
+            "endpoint:http:GET:/api/search" => ("system", "get_search"),
+            "endpoint:http:GET:/api/symbol-tree" => ("system", "get_symbol_tree"),
+            "endpoint:http:GET:/api/view/arch" => ("views_arch", "get_view_arch"),
+            "endpoint:http:GET:/api/view/flow" => ("flow", "get_view_flow"),
             "endpoint:http:POST:/api/view/flow/batch-snapshots" => {
-                "crates/karta-viz-server/src/api.rs::Bridge::flow_batch_snapshots"
+                ("flow", "post_view_flow_batch_snapshots")
             }
-            _ => dispatcher.id.as_str(),
+            "endpoint:http:GET:/api/view/domain" => ("domains", "get_view_domain"),
+            "endpoint:http:GET:/api/view/contracts" => ("views_boundaries", "get_view_contracts"),
+            "endpoint:http:GET:/api/view/data" => ("views_boundaries", "get_view_data"),
+            "endpoint:http:GET:/api/view/contributing" => ("views_arch", "get_view_contributing"),
+            "endpoint:http:GET:/api/view/butterfly" => ("views_arch", "get_view_butterfly"),
+            "endpoint:http:GET:/api/view/path" => ("views_arch", "get_view_path"),
+            "endpoint:http:GET:/api/view/dsm" => ("views_arch", "get_view_dsm"),
+            "endpoint:http:GET:/api/view/treemap" => ("views_arch", "get_view_treemap"),
+            "endpoint:http:GET:/api/view/domains" => ("domains", "get_view_domains"),
+            "endpoint:http:GET:/api/view/alignment" => ("domains", "get_view_alignment"),
+            "endpoint:http:GET:/api/arch/spec" => ("arch_spec", "get_arch_spec"),
+            "endpoint:http:POST:/api/arch/spec/preview-diff" => {
+                ("arch_spec", "post_arch_spec_preview_diff")
+            }
+            "endpoint:http:PUT:/api/arch/spec" => ("arch_spec", "put_arch_spec"),
+            "endpoint:http:GET:/api/view/events" => ("views_boundaries", "get_view_events"),
+            "endpoint:http:GET:/api/export" => ("export", "get_export"),
+            "endpoint:http:GET:/api/overlay/audit" => ("overlay", "get_overlay_audit"),
+            "endpoint:http:POST:/api/overlay/impact" => ("overlay", "post_overlay_impact"),
+            "endpoint:http:GET:/api/git-diff" => ("system", "get_git_diff"),
+            "endpoint:http:GET:/api/arch/draft" => ("arch_spec", "get_arch_draft"),
+            "endpoint:http:GET:/api/source" => ("system", "get_source"),
+            other => panic!("未登记预期 handler 的路由: {other}"),
         };
+        let expected = format!("crates/karta-viz-server/src/api/{module}.rs::Bridge::{handler}");
         assert_eq!(handled[0].dst, expected, "{} 的处理方", node.id);
-        let line = source_line(VIZ_API_RS, handled[0].line);
+        assert_eq!(
+            handled[0].file.as_deref(),
+            Some("crates/karta-viz-server/src/api/mod.rs")
+        );
+        let line = source_line(VIZ_API_MOD_RS, handled[0].line);
         let path = node.id.rsplit(':').next().unwrap_or("");
         assert!(
             line.contains(path),
@@ -198,8 +259,10 @@ fn self_bootstrap_http_contract_links_client_and_server() {
         }
     }
 
-    // 正向 trace_paths:前端方法 -> endpoint -> 后端分发方法。
+    // 正向 trace_paths:前端方法 -> endpoint -> 后端具名 handler。
     let arch_endpoint = "endpoint:http:GET:/api/view/arch";
+    let arch_handler =
+        "crates/karta-viz-server/src/api/views_arch.rs::Bridge::get_view_arch".to_string();
     let arch_call = graph
         .edges()
         .iter()
@@ -208,7 +271,7 @@ fn self_bootstrap_http_contract_links_client_and_server() {
     let subgraph = trace_paths(
         &graph,
         &arch_call.src,
-        &dispatcher.id,
+        &arch_handler,
         &[Relation::CallsEndpoint, Relation::HandledBy],
         &QueryOptions {
             depth: 3,
@@ -455,7 +518,7 @@ fn root_arch_spec_maps_the_real_repository_into_declared_domains() {
         ),
         ("crates/karta-cli/src/main.rs", "cli"),
         ("crates/karta-mcp/src/tools.rs", "mcp"),
-        ("crates/karta-viz-server/src/api.rs", "viz_server"),
+        ("crates/karta-viz-server/src/api/mod.rs", "viz_server"),
         ("crates/karta-viz-web/src/lib.rs", "viz_web"),
         ("web/src/App.tsx", "web"),
         ("web/src/api/client.ts", "web_api"),

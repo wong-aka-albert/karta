@@ -1186,7 +1186,7 @@ mod tests {
     use crate::domain::shared::arch_spec::ArchDomain;
     use karta_model::effects::{CompactEffectSummary, EffectModality, EffectSummaryTable};
     use karta_model::graph::{Confidence, EdgeScope, Graph};
-    use karta_model::pipeline::EffectKind;
+    use karta_model::pipeline::{EffectKind, StateScope};
 
     fn add_endpoint(graph: &mut Graph, id: &str, file: &str, line: u32, signature: Option<&str>) {
         graph.add_node(Node {
@@ -1298,6 +1298,42 @@ mod tests {
                 .resource_pool
                 .push(format!("{}:{resource}", effect_name(*kind)));
             table.resource_modalities.push(*modality);
+            table.resource_scopes.push(StateScope::Unknown);
+            match modality {
+                EffectModality::Must => must_bits |= 1 << kind.bit(),
+                EffectModality::May => may_bits |= 1 << kind.bit(),
+            }
+        }
+        let end = table.resource_pool.len() as u32;
+        table.summaries.insert(
+            handler.to_string(),
+            CompactEffectSummary {
+                symbol_id: 0,
+                must_bits,
+                may_bits,
+                mutated_params: 0,
+                tx_flags: 0,
+                scc_id: 0,
+                is_pure_utility: false,
+                resource_range: (start, end),
+            },
+        );
+    }
+
+    fn insert_scoped_effects(
+        table: &mut EffectSummaryTable,
+        handler: &str,
+        effects: &[(EffectKind, StateScope, &str, EffectModality)],
+    ) {
+        let start = table.resource_pool.len() as u32;
+        let mut must_bits = 0;
+        let mut may_bits = 0;
+        for (kind, scope, resource, modality) in effects {
+            table
+                .resource_pool
+                .push(format!("{}:{resource}", effect_name(*kind)));
+            table.resource_modalities.push(*modality);
+            table.resource_scopes.push(*scope);
             match modality {
                 EffectModality::Must => must_bits |= 1 << kind.bit(),
                 EffectModality::May => may_bits |= 1 << kind.bit(),
@@ -3284,6 +3320,100 @@ mod tests {
             || node.id == "effect:cache_read:session-cache"
             || node.id == "effect:cache_write:rates-cache"
             || node.id == "effect:cache_invalidate:rates-cache"));
+    }
+
+    #[test]
+    fn read_method_write_signal_requires_an_escaping_state_scope() {
+        let mut graph = Graph::default();
+        const EP: &str = "endpoint:http:GET:/api/view/x";
+        add_endpoint(&mut graph, EP, "src/api/view.rs", 4, None);
+        let handler =
+            add_handler_with_signature(&mut graph, "src/api/view.rs", "view", 12, "pub fn view()");
+        add_edge(
+            &mut graph,
+            EP,
+            &handler,
+            Relation::HandledBy,
+            "src/api/view.rs",
+            5,
+        );
+
+        for (scope, modality, expected) in [
+            (StateScope::Param, EffectModality::Must, None),
+            (StateScope::ReqContext, EffectModality::Must, None),
+            (StateScope::Unknown, EffectModality::Must, None),
+            (
+                StateScope::SelfField,
+                EffectModality::Must,
+                Some(EffectModality::Must),
+            ),
+            (
+                StateScope::GlobalStatic,
+                EffectModality::May,
+                Some(EffectModality::May),
+            ),
+            (
+                StateScope::Session,
+                EffectModality::Must,
+                Some(EffectModality::Must),
+            ),
+        ] {
+            let mut effects = EffectSummaryTable::default();
+            insert_scoped_effects(
+                &mut effects,
+                &handler,
+                &[(EffectKind::StateMut, scope, "changed", modality)],
+            );
+            let view = contract_view_with_effects(&graph, &effects);
+            assert_eq!(
+                card(&view, EP).signals.read_method_has_write_effect,
+                expected,
+                "scope={scope:?} modality={modality:?}"
+            );
+        }
+
+        // 同名资源也不能把局部 Must 与逃逸 May 合并成一条：信号必须是 May。
+        let mut effects = EffectSummaryTable::default();
+        insert_scoped_effects(
+            &mut effects,
+            &handler,
+            &[
+                (
+                    EffectKind::StateMut,
+                    StateScope::Param,
+                    "changed",
+                    EffectModality::Must,
+                ),
+                (
+                    EffectKind::StateMut,
+                    StateScope::GlobalStatic,
+                    "changed",
+                    EffectModality::May,
+                ),
+            ],
+        );
+        let view = contract_view_with_effects(&graph, &effects);
+        assert_eq!(
+            card(&view, EP).signals.read_method_has_write_effect,
+            Some(EffectModality::May)
+        );
+
+        let mut effects = EffectSummaryTable::default();
+        insert_scoped_effects(
+            &mut effects,
+            &handler,
+            &[(
+                EffectKind::DbWrite,
+                StateScope::Unknown,
+                "orders",
+                EffectModality::Must,
+            )],
+        );
+        let view = contract_view_with_effects(&graph, &effects);
+        assert_eq!(
+            card(&view, EP).signals.read_method_has_write_effect,
+            Some(EffectModality::Must)
+        );
     }
 
     fn contract_view_with_effects(graph: &Graph, effects: &EffectSummaryTable) -> ContractsView {

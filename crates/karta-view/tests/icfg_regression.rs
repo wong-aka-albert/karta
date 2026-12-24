@@ -627,6 +627,7 @@ fn pure_utility_folding_stops_expansion() {
             summaries: BTreeMap::from([("pure".to_string(), summary)]),
             resource_pool: Vec::new(),
             resource_modalities: Vec::new(),
+            resource_scopes: Vec::new(),
         },
     }));
     let mut program = Program::default();
@@ -1478,6 +1479,7 @@ fn folded_utility_keeps_caller_continuation_reachable() {
             summaries: BTreeMap::from([("pure".to_string(), summary)]),
             resource_pool: Vec::new(),
             resource_modalities: Vec::new(),
+            resource_scopes: Vec::new(),
         },
     }));
     let mut program = Program::default();

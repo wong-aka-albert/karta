@@ -11,6 +11,7 @@ use crate::graph::{EdgeScope, Graph, NodeKind, Relation};
 use crate::language::Language;
 use crate::pipeline::{
     EffectKind, FlowFileFacts, MiddlewareScope, PipelineSlot, PipelineStep, RequestPipelineIr,
+    StateScope,
 };
 
 /// 副作用在路径上的模态。
@@ -47,6 +48,9 @@ pub struct SummarizedEffect {
     pub kind: EffectKind,
     pub resource: String,
     pub modality: EffectModality,
+    /// `StateMut` 的逃逸范围；非状态写与旧快照为 `Unknown`。
+    #[serde(default)]
+    pub scope: StateScope,
 }
 
 /// 全仓函数摘要表；BTreeMap 只负责稳定索引，不参与输出迭代序假设。
@@ -62,6 +66,10 @@ pub struct EffectSummaryTable {
     /// 旧表没有这一列时退回位掩码口径(degraded but 可反序列化)。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resource_modalities: Vec<EffectModality>,
+    /// 与 [`EffectSummaryTable::resource_pool`] 一一对应的 `StateMut` 逃逸范围。
+    /// 非状态写与旧表缺列时为 `Unknown`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_scopes: Vec<StateScope>,
 }
 
 impl EffectSummaryTable {
@@ -103,6 +111,11 @@ impl EffectSummaryTable {
                 kind,
                 resource: resource.to_string(),
                 modality,
+                scope: self
+                    .resource_scopes
+                    .get(start + offset)
+                    .copied()
+                    .unwrap_or(StateScope::Unknown),
             });
         }
         effects.sort();
@@ -115,6 +128,7 @@ impl EffectSummaryTable {
         self.summaries.len() * 64
             + self.resource_pool.iter().map(String::len).sum::<usize>()
             + self.resource_modalities.len()
+            + self.resource_scopes.len()
     }
 }
 
@@ -157,31 +171,43 @@ fn effect_kind_token(kind: EffectKind) -> &'static str {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct FunctionEffects {
-    must: BTreeSet<(EffectKind, String)>,
-    may: BTreeSet<(EffectKind, String)>,
+    must: BTreeSet<(EffectKind, StateScope, String)>,
+    may: BTreeSet<(EffectKind, StateScope, String)>,
     mutated_params: u16,
     tx_flags: u16,
 }
 
 impl FunctionEffects {
-    fn insert(&mut self, kind: EffectKind, resource: String, modality: EffectModality) {
+    fn insert(
+        &mut self,
+        kind: EffectKind,
+        scope: StateScope,
+        resource: String,
+        modality: EffectModality,
+    ) {
+        let scope = if kind == EffectKind::StateMut {
+            scope
+        } else {
+            StateScope::Unknown
+        };
         match modality {
             EffectModality::Must => {
-                self.must.insert((kind, resource.clone()));
-                self.may.remove(&(kind, resource));
+                self.must.insert((kind, scope, resource.clone()));
+                self.may.remove(&(kind, scope, resource));
             }
             EffectModality::May => {
-                if !self.must.contains(&(kind, resource.clone())) {
-                    self.may.insert((kind, resource));
+                if !self.must.contains(&(kind, scope, resource.clone())) {
+                    self.may.insert((kind, scope, resource));
                 }
             }
         }
     }
 
-    fn merge(&mut self, other: &Self, downgrade: bool) {
-        for (kind, resource) in &other.must {
+    fn merge(&mut self, other: &Self, downgrade: bool, same_receiver: bool) {
+        for (kind, scope, resource) in &other.must {
             self.insert(
                 *kind,
+                propagated_scope(*kind, *scope, same_receiver),
                 resource.clone(),
                 if downgrade {
                     EffectModality::May
@@ -190,12 +216,46 @@ impl FunctionEffects {
                 },
             );
         }
-        for (kind, resource) in &other.may {
-            self.insert(*kind, resource.clone(), EffectModality::May);
+        for (kind, scope, resource) in &other.may {
+            self.insert(
+                *kind,
+                propagated_scope(*kind, *scope, same_receiver),
+                resource.clone(),
+                EffectModality::May,
+            );
         }
         self.mutated_params |= other.mutated_params;
         self.tx_flags |= other.tx_flags;
     }
+}
+
+/// `SelfField` 只在同一接收者类型内传播。跨到自由函数或其它类型后，
+/// 无法证明 callee 的 `self` 就是 caller 的共享对象，因此保守降级为 `Unknown`，
+/// 而不是把请求内局部 builder 的写字段误报成跨请求共享写。
+fn propagated_scope(kind: EffectKind, scope: StateScope, same_receiver: bool) -> StateScope {
+    if kind == EffectKind::StateMut && scope == StateScope::SelfField && !same_receiver {
+        StateScope::Unknown
+    } else {
+        scope
+    }
+}
+
+/// 跨文件未解析调用事实使用目标短名；链接后的边可能是 `Type::method` 或 Go 的 `Type.method`。
+fn symbol_short_name(id: &str) -> &str {
+    let scoped = id.rsplit("::").next().unwrap_or(id);
+    scoped.rsplit('.').next().unwrap_or(scoped)
+}
+
+/// 从稳定方法 ID 还原接收者类型短名（`file::Type::method` / `file::mod::Type::method`）。
+fn receiver_owner(graph: &Graph, fn_id: &str) -> Option<String> {
+    let node = graph.node(fn_id)?;
+    if node.kind != NodeKind::Method {
+        return None;
+    }
+    let scoped = fn_id.strip_prefix(&format!("{}::", node.file))?;
+    let mut segments = scoped.rsplit("::");
+    let _method = segments.next()?;
+    segments.next().map(str::to_string)
 }
 
 /// 可持久化流程索引：逐文件事实、端点管道与跨过程摘要。
@@ -372,6 +432,8 @@ struct CallSite {
     line: u32,
     conditional: bool,
     dynamic: bool,
+    /// 调用双方是否属于同一接收者类型；只有此时才能把 `SelfField` 视为同一对象。
+    same_receiver: bool,
 }
 
 /// 从生产调用图构建紧凑摘要。公开给核心算法测试和无文件 WASM 使用。
@@ -418,8 +480,22 @@ pub fn build_effect_summary(
     }) {
         let (conditional, dynamic) = modalities
             .get(&(edge.src.clone(), edge.dst.clone(), edge.line))
+            .or_else(|| {
+                modalities.get(&(
+                    edge.src.clone(),
+                    symbol_short_name(&edge.dst).to_string(),
+                    edge.line,
+                ))
+            })
             .copied()
             .unwrap_or((false, false));
+        let same_receiver = match (
+            receiver_owner(graph, &edge.src),
+            receiver_owner(graph, &edge.dst),
+        ) {
+            (Some(caller), Some(callee)) => caller == callee,
+            _ => false,
+        };
         adjacency
             .entry(edge.src.clone())
             .or_default()
@@ -433,6 +509,7 @@ pub fn build_effect_summary(
                         .copied()
                         .unwrap_or(0)
                         > 1,
+                same_receiver,
             });
     }
     for sites in adjacency.values_mut() {
@@ -468,6 +545,7 @@ pub fn build_effect_summary(
             let summary = direct.entry(effect.fn_id.clone()).or_default();
             summary.insert(
                 effect.kind,
+                effect.scope,
                 effect.resource.clone(),
                 if effect.conditional {
                     EffectModality::May
@@ -541,7 +619,11 @@ pub fn build_effect_summary(
                             resolved.get(&site.callee)
                         };
                         if let Some(callee) = callee {
-                            value.merge(callee, site.conditional || site.dynamic);
+                            value.merge(
+                                callee,
+                                site.conditional || site.dynamic,
+                                site.same_receiver,
+                            );
                         }
                     }
                     (function.clone(), value)
@@ -574,36 +656,41 @@ pub fn build_effect_summary(
     let mut table = EffectSummaryTable::default();
     for (symbol_id, function) in functions.iter().enumerate() {
         let effects = resolved.get(function).cloned().unwrap_or_default();
-        let mut resources: Vec<(String, EffectModality)> = effects
+        let mut resources: Vec<(String, EffectModality, StateScope)> = effects
             .must
             .iter()
-            .map(|(kind, resource)| {
+            .map(|(kind, scope, resource)| {
                 (
                     format!("{}:{resource}", effect_kind_token(*kind)),
                     EffectModality::Must,
+                    *scope,
                 )
             })
-            .chain(effects.may.iter().map(|(kind, resource)| {
+            .chain(effects.may.iter().map(|(kind, scope, resource)| {
                 (
                     format!("{}:{resource}", effect_kind_token(*kind)),
                     EffectModality::May,
+                    *scope,
                 )
             }))
             .collect();
-        resources.sort_by(|left, right| left.0.cmp(&right.0));
-        resources.dedup_by(|left, right| left.0 == right.0);
+        resources.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.2.cmp(&right.2)));
+        resources.dedup_by(|left, right| left.0 == right.0 && left.2 == right.2);
         let start = u32::try_from(table.resource_pool.len()).unwrap_or(u32::MAX);
         table
             .resource_pool
-            .extend(resources.iter().map(|(resource, _)| resource.clone()));
+            .extend(resources.iter().map(|(resource, _, _)| resource.clone()));
         table
             .resource_modalities
-            .extend(resources.iter().map(|(_, modality)| *modality));
+            .extend(resources.iter().map(|(_, modality, _)| *modality));
+        table
+            .resource_scopes
+            .extend(resources.iter().map(|(_, _, scope)| *scope));
         let end = u32::try_from(table.resource_pool.len()).unwrap_or(u32::MAX);
-        let bits = |items: &BTreeSet<(EffectKind, String)>| {
+        let bits = |items: &BTreeSet<(EffectKind, StateScope, String)>| {
             items
                 .iter()
-                .fold(0_u32, |bits, (kind, _)| bits | (1_u32 << kind.bit()))
+                .fold(0_u32, |bits, (kind, _, _)| bits | (1_u32 << kind.bit()))
         };
         let must_bits = bits(&effects.must);
         // 位掩码表达"有没有该类副作用",不与 must 相减:同一类别下的 Must/May 可以
@@ -829,6 +916,38 @@ mod tests {
     }
 
     #[test]
+    fn conditional_short_name_fact_matches_the_linked_method_id() {
+        let caller = "src/api.rs::Bridge::get_export";
+        let callee = "src/bridge.rs::Bridge::current_spec";
+        let mut graph = Graph::new();
+        function(&mut graph, caller);
+        function(&mut graph, callee);
+        call(&mut graph, caller, callee, 55);
+        let facts = FlowFileFacts {
+            raw_effects: vec![RawEffect {
+                fn_id: callee.into(),
+                kind: EffectKind::StateMut,
+                resource: "arch_spec".into(),
+                scope: StateScope::SelfField,
+                ..RawEffect::default()
+            }],
+            call_modalities: vec![crate::pipeline::CallModalityFact {
+                caller: caller.into(),
+                callee: "current_spec".into(),
+                line: 55,
+                conditional: true,
+                dynamic: false,
+            }],
+            ..FlowFileFacts::default()
+        };
+        let table = build_effect_summary(&graph, &BTreeMap::from([("src/api.rs".into(), facts)]));
+        let bit = 1_u32 << EffectKind::StateMut.bit();
+        assert_ne!(table.get(callee).expect("callee").must_bits & bit, 0);
+        assert_eq!(table.get(caller).expect("caller").must_bits & bit, 0);
+        assert_ne!(table.get(caller).expect("caller").may_bits & bit, 0);
+    }
+
+    #[test]
     fn ten_thousand_empty_summaries_fit_compact_budget() {
         let mut graph = Graph::new();
         for index in 0..10_000 {
@@ -970,11 +1089,13 @@ mod tests {
                     kind: EffectKind::DbWrite,
                     resource: "audit_logs".into(),
                     modality: EffectModality::May,
+                    scope: StateScope::Unknown,
                 },
                 SummarizedEffect {
                     kind: EffectKind::DbWrite,
                     resource: "orders".into(),
                     modality: EffectModality::Must,
+                    scope: StateScope::Unknown,
                 },
             ],
             "同一 EffectKind 下的条件写不能被同名 Must 位掩码误升"
@@ -1022,6 +1143,109 @@ mod tests {
     }
 
     #[test]
+    fn state_mut_scopes_survive_summary_and_json_roundtrip() {
+        let mut graph = Graph::new();
+        function(&mut graph, "f");
+        let raw = |scope, conditional| RawEffect {
+            fn_id: "f".into(),
+            kind: EffectKind::StateMut,
+            resource: "changed".into(),
+            scope,
+            conditional,
+            mutated_param: (scope == StateScope::Param).then_some(1),
+            ..RawEffect::default()
+        };
+        let facts = FlowFileFacts {
+            raw_effects: vec![
+                raw(StateScope::Param, false),
+                raw(StateScope::SelfField, false),
+                raw(StateScope::GlobalStatic, true),
+                raw(StateScope::ReqContext, false),
+                raw(StateScope::Session, false),
+            ],
+            ..FlowFileFacts::default()
+        };
+        let table = build_effect_summary(&graph, &BTreeMap::from([("src/lib.rs".into(), facts)]));
+        let effects = table.effects_for("f");
+        assert_eq!(effects.len(), 5, "同名资源的 scope 不得被去重吞掉");
+        for scope in [
+            StateScope::Param,
+            StateScope::SelfField,
+            StateScope::GlobalStatic,
+            StateScope::ReqContext,
+            StateScope::Session,
+        ] {
+            assert!(effects.iter().any(|effect| effect.scope == scope));
+        }
+        assert!(effects.iter().any(|effect| {
+            effect.scope == StateScope::GlobalStatic && effect.modality == EffectModality::May
+        }));
+        assert_eq!(table.resource_pool.len(), table.resource_modalities.len());
+        assert_eq!(table.resource_pool.len(), table.resource_scopes.len());
+        assert!(!table.get("f").expect("摘要").is_pure_utility);
+        assert_eq!(table.get("f").expect("摘要").mutated_params, 2);
+        let json = serde_json::to_string(&table).expect("序列化失败");
+        let restored: EffectSummaryTable = serde_json::from_str(&json).expect("反序列化失败");
+        assert_eq!(restored, table);
+    }
+
+    #[test]
+    fn self_field_scope_only_propagates_within_the_same_receiver_type() {
+        fn method(graph: &mut Graph, file: &str, owner: &str, name: &str) -> String {
+            let id = format!("{file}::{owner}::{name}");
+            graph.add_node(Node {
+                id: id.clone(),
+                label: name.into(),
+                kind: NodeKind::Method,
+                file: file.into(),
+                line: 1,
+                end_line: 2,
+                signature: None,
+                language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
+            });
+            id
+        }
+
+        let mut graph = Graph::new();
+        let outer = method(&mut graph, "src/api/a.rs", "Bridge", "outer");
+        let store = method(&mut graph, "src/api/b.rs", "Bridge", "store");
+        let render = {
+            function(&mut graph, "render");
+            "render".to_string()
+        };
+        let insert = method(&mut graph, "src/view.rs", "LocalFlowBuilder", "insert");
+        call(&mut graph, &outer, &store, 1);
+        call(&mut graph, &render, &insert, 2);
+        let facts = FlowFileFacts {
+            raw_effects: vec![
+                RawEffect {
+                    fn_id: store.clone(),
+                    kind: EffectKind::StateMut,
+                    resource: "arch_spec".into(),
+                    scope: StateScope::SelfField,
+                    ..RawEffect::default()
+                },
+                RawEffect {
+                    fn_id: insert.clone(),
+                    kind: EffectKind::StateMut,
+                    resource: "edges".into(),
+                    scope: StateScope::SelfField,
+                    ..RawEffect::default()
+                },
+            ],
+            ..FlowFileFacts::default()
+        };
+        let table = build_effect_summary(&graph, &BTreeMap::from([("src/lib.rs".into(), facts)]));
+        assert_eq!(table.effects_for(&store)[0].scope, StateScope::SelfField);
+        assert_eq!(table.effects_for(&outer)[0].scope, StateScope::SelfField);
+        assert_eq!(table.effects_for(&insert)[0].scope, StateScope::SelfField);
+        assert_eq!(table.effects_for(&render)[0].scope, StateScope::Unknown);
+        assert!(!table.get(&render).expect("render 摘要").is_pure_utility);
+    }
+
+    #[test]
     fn legacy_table_without_resource_modalities_falls_back_to_bits() {
         // 旧图/旧快照没有逐资源模态:按位掩码口径读回,不能丢项也不能 panic。
         let table = EffectSummaryTable {
@@ -1040,6 +1264,7 @@ mod tests {
             )]),
             resource_pool: vec!["db_write:orders".into()],
             resource_modalities: Vec::new(),
+            resource_scopes: Vec::new(),
         };
         assert_eq!(
             table.effects_for("f"),
@@ -1047,6 +1272,7 @@ mod tests {
                 kind: EffectKind::DbWrite,
                 resource: "orders".into(),
                 modality: EffectModality::Must,
+                scope: StateScope::Unknown,
             }]
         );
         let json = serde_json::to_string(&table).expect("序列化失败");

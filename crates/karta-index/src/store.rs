@@ -32,7 +32,7 @@ use karta_model::io_util::write_json_atomic;
 pub use karta_model::io_util::{display_path, now_ms};
 
 /// 本仓图文件 schema 版本。
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// 图文件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +418,7 @@ mod tests {
             relation: Relation::Calls,
             name: "run".into(),
             qualifier: String::new(),
+            method_owner: None,
             file: file.into(),
             line,
             scope: Default::default(),

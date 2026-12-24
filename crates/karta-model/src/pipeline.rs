@@ -313,7 +313,8 @@ pub struct ClientInterceptorFact {
     pub order: i32,
 }
 
-/// 调用点的模态提示，由语言提取器在可证明时填写。
+/// 调用点的模态提示，由语言/制品提取器在可证明时填写。
+/// `callee` 同文件边为完整节点 ID；跨文件未解析引用可为短名，链接后按短名回退匹配。
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CallModalityFact {

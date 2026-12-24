@@ -339,6 +339,29 @@ impl<'a> FragmentBuilder<'a> {
             relation,
             name: name.to_string(),
             qualifier: qualifier.to_string(),
+            method_owner: None,
+            file: self.file.to_string(),
+            line,
+            scope,
+            provenance: Provenance::HeuristicAst,
+        });
+    }
+
+    /// 压入一条带静态接收者类型的跨文件方法引用。
+    pub fn push_method_unresolved_scoped(
+        &mut self,
+        src: &NodeId,
+        name: &str,
+        owner: &str,
+        line: u32,
+        scope: EdgeScope,
+    ) {
+        self.unresolved.push(UnresolvedRef {
+            src: src.clone(),
+            relation: Relation::Calls,
+            name: name.to_string(),
+            qualifier: owner.to_string(),
+            method_owner: Some(owner.to_string()),
             file: self.file.to_string(),
             line,
             scope,

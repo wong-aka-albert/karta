@@ -103,6 +103,10 @@ pub struct UnresolvedRef {
     /// 路径限定,例如 `crate::agent::Agent`;空 = 无限定。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub qualifier: String,
+    /// 方法调用的静态接收者类型短名（如 `self.method()` 当前 impl 的类型）。
+    /// `None` 表示普通函数或路径引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_owner: Option<String>,
     /// 引用发生处(工作区相对路径,`/` 分隔)。
     pub file: String,
     /// 引用发生行(1 基)。
@@ -1360,6 +1364,7 @@ mod tests {
             relation: Relation::WritesTable,
             name: "table:orders".into(),
             qualifier: String::new(),
+            method_owner: None,
             file: "src/a.rs".into(),
             line: 5,
         };

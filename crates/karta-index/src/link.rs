@@ -301,6 +301,33 @@ impl Linker {
         }
         let imported = imported_files(graph, &reference.file);
 
+        // 静态 receiver 方法调用只接受同 owner 的 Method；多义时不得借 import 猜一个。
+        if let Some(owner) = reference.method_owner.as_deref() {
+            let narrowed: Vec<&Candidate> = matches
+                .into_iter()
+                .filter(|candidate| {
+                    candidate.kind == NodeKind::Method
+                        && scope_tail(&candidate.id, &candidate.file) == Some(owner)
+                        && (karta_model::graph::same_scope(
+                            &reference.file,
+                            &candidate.file,
+                            caller_language.as_deref(),
+                            candidate.language.as_deref(),
+                        ) || imported.reaches(&candidate.file))
+                })
+                .collect();
+            if narrowed.len() == 1 {
+                stats.resolved += 1;
+                return Some(narrowed[0].id.clone());
+            }
+            if narrowed.is_empty() {
+                stats.missing += 1;
+            } else {
+                stats.ambiguous += 1;
+            }
+            return None;
+        }
+
         // 无限定调用:名字唯一**且够得着**才落边。
         //
         // 「够得着」= 同文件 / 同包(Go、Java)/ 同 crate(Rust),或被本文件的 import
@@ -1153,6 +1180,7 @@ mod dropped_tests {
             relation: Relation::Calls,
             name: name.into(),
             qualifier: String::new(),
+            method_owner: None,
             file: "src/lib.rs".into(),
             line,
         }
@@ -1233,7 +1261,7 @@ mod dropped_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use karta_model::graph::{Confidence, Edge, Node};
+    use karta_model::graph::{Confidence, Edge, EdgeScope, Node};
 
     fn symbol(id: &str, kind: NodeKind, file: &str, line: u32) -> Node {
         symbol_in(id, kind, file, line, "rust")
@@ -1262,9 +1290,16 @@ mod tests {
             relation: Relation::Calls,
             name: name.to_string(),
             qualifier: qualifier.to_string(),
+            method_owner: None,
             file: file.to_string(),
             line: 7,
         }
+    }
+
+    fn method_call(src: &str, name: &str, owner: &str, file: &str) -> UnresolvedRef {
+        let mut reference = call(src, name, owner, file);
+        reference.method_owner = Some(owner.to_string());
+        reference
     }
 
     fn base_graph() -> Graph {
@@ -1279,6 +1314,98 @@ mod tests {
             ],
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn method_owner_links_only_the_unique_cross_file_method() {
+        let caller = "crates/app/src/api/a.rs::Bridge::outer";
+        let target = "crates/app/src/api/b.rs::Bridge::inner";
+        let mut graph = Graph::from_parts(
+            vec![
+                Node::file("crates/app/src/api/a.rs"),
+                Node::file("crates/app/src/api/b.rs"),
+                Node::file("crates/app/src/api/c.rs"),
+                Node::file("crates/app/src/api/d.rs"),
+                Node::file("crates/app/src/api/e.rs"),
+                symbol(caller, NodeKind::Method, "crates/app/src/api/a.rs", 1),
+                symbol(target, NodeKind::Method, "crates/app/src/api/b.rs", 3),
+                symbol(
+                    "crates/app/src/api/c.rs::Other::inner",
+                    NodeKind::Method,
+                    "crates/app/src/api/c.rs",
+                    5,
+                ),
+                symbol(
+                    "crates/app/src/api/d.rs::inner",
+                    NodeKind::Function,
+                    "crates/app/src/api/d.rs",
+                    7,
+                ),
+                symbol(
+                    "crates/app/src/api/e.rs::Bridge::inner",
+                    NodeKind::Function,
+                    "crates/app/src/api/e.rs",
+                    9,
+                ),
+            ],
+            Vec::new(),
+        );
+        let stats = link_into(
+            &mut graph,
+            &[method_call(
+                caller,
+                "inner",
+                "Bridge",
+                "crates/app/src/api/a.rs",
+            )],
+        );
+        assert_eq!(stats.resolved, 1);
+        let calls: Vec<_> = graph
+            .out_edges(caller)
+            .filter(|edge| edge.relation == Relation::Calls)
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].dst, target);
+        assert_eq!(calls[0].confidence, Confidence::Inferred);
+        assert_eq!(calls[0].file.as_deref(), Some("crates/app/src/api/a.rs"));
+    }
+
+    #[test]
+    fn method_owner_ambiguity_never_uses_imports_to_guess() {
+        let caller = "crates/app/src/c.rs::Bridge::outer";
+        let left = "crates/app/src/a.rs::Bridge::dup";
+        let right = "crates/app/src/b.rs::Bridge::dup";
+        let mut graph = Graph::from_parts(
+            vec![
+                Node::file("crates/app/src/a.rs"),
+                Node::file("crates/app/src/b.rs"),
+                Node::file("crates/app/src/c.rs"),
+                symbol(caller, NodeKind::Method, "crates/app/src/c.rs", 1),
+                symbol(left, NodeKind::Method, "crates/app/src/a.rs", 3),
+                symbol(right, NodeKind::Method, "crates/app/src/b.rs", 5),
+            ],
+            vec![Edge {
+                src: "file:crates/app/src/c.rs".into(),
+                dst: "file:crates/app/src/a.rs".into(),
+                relation: Relation::Imports,
+                confidence: Confidence::Extracted,
+                file: Some("crates/app/src/c.rs".into()),
+                line: 1,
+                scope: EdgeScope::Production,
+                provenance: Provenance::HeuristicAst,
+            }],
+        );
+        let stats = link_into(
+            &mut graph,
+            &[method_call(caller, "dup", "Bridge", "crates/app/src/c.rs")],
+        );
+        assert_eq!(stats.resolved, 0);
+        assert_eq!(stats.ambiguous, 1);
+        assert!(
+            graph
+                .out_edges(caller)
+                .all(|edge| edge.relation != Relation::Calls)
+        );
     }
 
     #[test]
@@ -1423,6 +1550,7 @@ mod tests {
             relation: Relation::Implements,
             name: "Reconciler".into(),
             qualifier: String::new(),
+            method_owner: None,
             file: "crates/app/src/controller.rs".into(),
             line: 12,
         };
@@ -1973,6 +2101,7 @@ mod tests {
             relation,
             name: name.to_string(),
             qualifier: String::new(),
+            method_owner: None,
             file: file.to_string(),
             line,
         }

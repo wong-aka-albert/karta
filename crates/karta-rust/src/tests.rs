@@ -257,6 +257,28 @@ fn method_call_on_unknown_receiver_is_dropped() {
 }
 
 #[test]
+fn cross_file_self_method_emits_owner_reference() {
+    let source = r#"use crate::bridge::Bridge;
+impl Bridge {
+    pub fn outer(&self) {
+        self
+            .inner();
+    }
+}
+"#;
+    let fragment = fragment("crates/app/src/api/a.rs", source);
+    let references = unresolved(&fragment, "inner");
+    assert_eq!(references.len(), 1);
+    let reference = references[0];
+    assert_eq!(reference.src, "crates/app/src/api/a.rs::Bridge::outer");
+    assert_eq!(reference.method_owner.as_deref(), Some("Bridge"));
+    assert_eq!(reference.qualifier, "Bridge");
+    assert_eq!(reference.line, 5);
+    assert_eq!(reference.scope, EdgeScope::Production);
+    assert!(call_targets(&fragment, "crates/app/src/api/a.rs::Bridge::outer").is_empty());
+}
+
+#[test]
 fn method_call_on_untyped_receiver_is_not_matched_by_name() {
     // 真实缺陷回归:`str` 的 `.fmt()` 曾被当成同文件 `ColorWhen::fmt` 的调用。
     let source = r#"

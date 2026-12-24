@@ -2899,6 +2899,7 @@ mod tests {
                         relation: Relation::Imports,
                         name: "@app/util".into(),
                         qualifier: String::new(),
+                        method_owner: None,
                         file: file.path.into(),
                         line: 1,
                         scope: karta_model::graph::EdgeScope::Production,
@@ -3020,6 +3021,7 @@ mod tests {
                         relation: Relation::Imports,
                         name: "example.com/app".into(),
                         qualifier: String::new(),
+                        method_owner: None,
                         file: file.path.into(),
                         line: 3,
                         scope: karta_model::graph::EdgeScope::Production,
@@ -3209,6 +3211,7 @@ mod tests {
                         relation: Relation::Calls,
                         name: name.trim().into(),
                         qualifier: String::new(),
+                        method_owner: None,
                         file: file.path.into(),
                         line: line_no,
                     });
@@ -4183,6 +4186,7 @@ fn c() {}
                         relation: Relation::CallsEndpoint,
                         name: name.trim().into(),
                         qualifier: String::new(),
+                        method_owner: None,
                         file: file.path.into(),
                         line: line_no,
                     });
@@ -4194,6 +4198,7 @@ fn c() {}
                         relation: Relation::ReadsTable,
                         name: format!("table:{}", name.trim()),
                         qualifier: String::new(),
+                        method_owner: None,
                         file: file.path.into(),
                         line: line_no,
                     });

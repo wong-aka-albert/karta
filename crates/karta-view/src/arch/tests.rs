@@ -297,6 +297,7 @@ fn fixture() -> (Graph, GraphFile, IndexManifest) {
         relation: Relation::Calls,
         name: "missing".into(),
         qualifier: String::new(),
+        method_owner: None,
         file: "crates/dag_a/src/lib.rs".into(),
         line: 13,
     };
