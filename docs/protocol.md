@@ -871,8 +871,10 @@ src — 5 files, 30 symbols
   `kind` 是节点种类（`function`/`method`/`file`…）；
 - `caller_count`/`handler_count` 是去重后的完整数量；`callers`/`handlers` 每侧最多列 12 条
   （超出时 `truncated=true` 并在 `hints` 说明）；
-- 同步输出 `domain_id`、`handler_signatures`、`referenced_types`、`effects`、`signals`、`doc`
-  与 `deprecated`：effects 来自同代 `FlowIndex.effect_summary`，域来自当前 `ArchSpec`；`read_method_has_write_effect`
+- 同步输出 `domain_id`、`handler_signatures`、`handler_ports`、`referenced_types`、`effects`、`signals`、`doc`
+  与 `deprecated`：`handler_ports` 按 handler 提供 `inputs / outputs / errors`，每个端口含
+  `binding / source / type_text / raw_type / dto_id`，是主卡、DTO 链接与边标签的唯一事实源；
+  显式请求语法优先，普通类型仅按图字段中的运行时句柄排除，前端不复拆签名；effects 来自同代 `FlowIndex.effect_summary`，域来自当前 `ArchSpec`；`read_method_has_write_effect`
   保留 Must/May 模态，`similar_endpoints` 携带共享调用/表/DTO 与整数 Jaccard 万分比；`doc` 与 `deprecated`
   来自源码、OpenAPI/Proto 等可核实的显式标记，端点缺失时继承 handler 文档/废弃状态，不自动生成业务说明；
 - `test_caller_count` 单独统计指向端点或 handler 的去重测试节点，不受 `hide_tests` 影响，也不计入生产

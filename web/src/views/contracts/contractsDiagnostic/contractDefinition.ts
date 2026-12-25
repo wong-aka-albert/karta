@@ -1,8 +1,9 @@
 /**
- * L3 契约定义图纯模型：数据规范化、handler 签名拆解、字段/变体摘要解析。
+ * L3 契约定义图纯模型：flow 数据规范化、DTO 语义/展示模型、字段/变体摘要与类型标识符匹配。
  *
- * 全部为确定性纯函数，不依赖 React / DOM / ELK / worker；供下一片 UI 与右栏直接使用。
+ * 全部为确定性纯函数，不依赖 React / DOM / ELK / worker；供 UI 与右栏直接使用。
  * 规范化的唯一事实来源是 `endpoint.flow` 的真实 nodes / edges，绝不补造节点或连线。
+ * handler 端口唯一事实来源是后端输出的 `endpoint.handler_ports`，这里不再拆解签名。
  */
 
 import type {
@@ -24,14 +25,6 @@ import type {
 
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function isWhitespace(ch: string | undefined): boolean {
-  return ch !== undefined && /\s/.test(ch);
-}
-
-function isIdentChar(ch: string | undefined): boolean {
-  return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
 }
 
 /** `text[index] === '"'`：返回闭合引号之后的下标；未闭合时返回文本长度。 */
@@ -107,6 +100,64 @@ function skipQuoted(text: string, index: number): number {
     return end > 0 ? end : index;
   }
   return index;
+}
+
+/** 顶层逗号拆分（忽略泛型尖括号、圆/方/花括号、引号/转义）。 */
+function splitTopLevel(text: string, delimiter = ","): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let round = 0;
+  let square = 0;
+  let curly = 0;
+  let angle = 0;
+  for (let cursor = 0; cursor < text.length; cursor += 1) {
+    const skipped = skipQuoted(text, cursor);
+    if (skipped > cursor) {
+      cursor = skipped - 1;
+      continue;
+    }
+    const ch = text[cursor]!;
+    if (ch === "(") {
+      round += 1;
+      continue;
+    }
+    if (ch === ")") {
+      round = Math.max(0, round - 1);
+      continue;
+    }
+    if (ch === "[") {
+      square += 1;
+      continue;
+    }
+    if (ch === "]") {
+      square = Math.max(0, square - 1);
+      continue;
+    }
+    if (ch === "{") {
+      curly += 1;
+      continue;
+    }
+    if (ch === "}") {
+      curly = Math.max(0, curly - 1);
+      continue;
+    }
+    if (round !== 0 || square !== 0 || curly !== 0) continue;
+    if (ch === "<" && text[cursor + 1] !== "=") {
+      angle += 1;
+      continue;
+    }
+    if (ch === ">") {
+      if (cursor > 0 && text[cursor - 1] === "-") continue;
+      if (angle > 0) angle -= 1;
+      continue;
+    }
+    if (ch === delimiter && angle === 0) {
+      parts.push(text.slice(start, cursor));
+      start = cursor + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
 }
 
 // ---------------------------------------------------------------------------
@@ -597,730 +648,8 @@ export function buildContractDefinitionModel(endpoint: ContractEndpointCard): Co
 }
 
 // ---------------------------------------------------------------------------
-// 2. Handler 签名拆解
+// 2. 静态类型标识符匹配（仅用于字段摘要与真实子节点 label 的展示关联）
 // ---------------------------------------------------------------------------
-
-export interface ContractSignatureInput {
-  raw: string;
-  name: string | null;
-  kind: "request" | "injected" | "other";
-}
-
-export interface ParsedContractHandlerSignature {
-  raw: string;
-  handlerName: string;
-  inputs: ContractSignatureInput[];
-  /** request + other：不含框架注入的入参展示。 */
-  clientInputs: ContractSignatureInput[];
-  injectedInputs: ContractSignatureInput[];
-  returnType: string | null;
-  /** Result 成功侧或普通返回；无返回 / `()` 时为 null。 */
-  successType: string | null;
-  /** Result Err 侧；非 Result 或单泛型 Result<T> 时为 null（不猜）。 */
-  errorType: string | null;
-  /**
-   * Rust `fn` 头与参数列表已成功拆解（空参也算拆解成功）；非 Rust / 残缺签名 false。
-   * UI 只在 true 时展示「无入参」，false 时必须展示 raw 原文，不能只剩函数名。
-   */
-  structured: boolean;
-}
-
-const FRAMEWORK_INJECTED_EXTRACTORS = new Set([
-  "State",
-  "Extension",
-  "ConnectInfo",
-  "HttpRequest",
-  "Request",
-  "HeaderMap",
-  "Method",
-  "Uri",
-  "OriginalUri",
-  "Host",
-  "SocketAddr",
-  "RemoteAddr",
-]);
-
-const CLIENT_REQUEST_EXTRACTORS = new Set([
-  "Path",
-  "Query",
-  "Json",
-  "Form",
-  "Multipart",
-  "RawForm",
-  "RawQuery",
-  "NdJson",
-  "TypedHeader",
-]);
-
-interface RustFnHeader {
-  name: string;
-  nameEnd: number;
-}
-
-function findRustFnHeader(text: string): RustFnHeader | null {
-  const match = /\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)/.exec(text);
-  if (!match) return null;
-  return { name: match[1]!, nameEnd: match.index + match[0].length };
-}
-
-function findMatchingGenericAngle(text: string, openIndex: number): number {
-  let angle = 1;
-  let round = 0;
-  let square = 0;
-  let curly = 0;
-  for (let cursor = openIndex + 1; cursor < text.length; cursor += 1) {
-    const skipped = skipQuoted(text, cursor);
-    if (skipped > cursor) {
-      cursor = skipped - 1;
-      continue;
-    }
-    const ch = text[cursor]!;
-    if (ch === "(") {
-      round += 1;
-      continue;
-    }
-    if (ch === ")") {
-      round = Math.max(0, round - 1);
-      continue;
-    }
-    if (ch === "[") {
-      square += 1;
-      continue;
-    }
-    if (ch === "]") {
-      square = Math.max(0, square - 1);
-      continue;
-    }
-    if (ch === "{") {
-      curly += 1;
-      continue;
-    }
-    if (ch === "}") {
-      curly = Math.max(0, curly - 1);
-      continue;
-    }
-    if (round !== 0 || square !== 0 || curly !== 0) continue;
-    if (ch === "<" && text[cursor + 1] !== "=") {
-      angle += 1;
-      continue;
-    }
-    if (ch === ">") {
-      if (cursor > 0 && text[cursor - 1] === "-") continue;
-      angle -= 1;
-      if (angle === 0) return cursor;
-    }
-  }
-  return -1;
-}
-
-function findParamsOpen(text: string, nameEnd: number): number {
-  let cursor = nameEnd;
-  while (cursor < text.length && isWhitespace(text[cursor])) cursor += 1;
-  if (text[cursor] === "<") {
-    const close = findMatchingGenericAngle(text, cursor);
-    if (close < 0) return -1;
-    cursor = close + 1;
-    while (cursor < text.length && isWhitespace(text[cursor])) cursor += 1;
-  }
-  return text[cursor] === "(" ? cursor : -1;
-}
-
-interface ParameterListScan {
-  params: string[];
-  closeIndex: number;
-}
-
-/** 按顶层逗号切参数列表：忽略泛型尖括号、圆/方/花括号、字符串与字符字面量内的逗号。 */
-function scanParameterList(text: string, openIndex: number): ParameterListScan | null {
-  const params: string[] = [];
-  let round = 1;
-  let square = 0;
-  let curly = 0;
-  let angle = 0;
-  let segmentStart = openIndex + 1;
-  for (let cursor = openIndex + 1; cursor < text.length; cursor += 1) {
-    const skipped = skipQuoted(text, cursor);
-    if (skipped > cursor) {
-      cursor = skipped - 1;
-      continue;
-    }
-    const ch = text[cursor]!;
-    if (ch === "(") {
-      round += 1;
-      continue;
-    }
-    if (ch === ")") {
-      round -= 1;
-      if (round === 0) {
-        const tail = text.slice(segmentStart, cursor);
-        if (tail.trim().length > 0) params.push(tail);
-        return { params, closeIndex: cursor };
-      }
-      continue;
-    }
-    if (ch === "[") {
-      square += 1;
-      continue;
-    }
-    if (ch === "]") {
-      square = Math.max(0, square - 1);
-      continue;
-    }
-    if (ch === "{") {
-      curly += 1;
-      continue;
-    }
-    if (ch === "}") {
-      curly = Math.max(0, curly - 1);
-      continue;
-    }
-    if (round !== 1 || square !== 0 || curly !== 0) continue;
-    if (ch === "<" && text[cursor + 1] !== "=") {
-      angle += 1;
-      continue;
-    }
-    if (ch === ">") {
-      if (cursor > 0 && text[cursor - 1] === "-") continue;
-      if (angle > 0) angle -= 1;
-      continue;
-    }
-    if (ch === "," && angle === 0) {
-      const segment = text.slice(segmentStart, cursor);
-      if (segment.trim().length > 0) params.push(segment);
-      segmentStart = cursor + 1;
-    }
-  }
-  return null;
-}
-
-function stripLeadingAttributes(text: string): string {
-  let cursor = 0;
-  for (;;) {
-    while (cursor < text.length && isWhitespace(text[cursor])) cursor += 1;
-    if (text[cursor] !== "#") break;
-    let open = cursor + 1;
-    if (text[open] === "!") open += 1;
-    if (text[open] !== "[") break;
-    let depth = 0;
-    let end = -1;
-    for (let i = open; i < text.length; i += 1) {
-      const skipped = skipQuoted(text, i);
-      if (skipped > i) {
-        i = skipped - 1;
-        continue;
-      }
-      if (text[i] === "[") depth += 1;
-      if (text[i] === "]") {
-        depth -= 1;
-        if (depth === 0) {
-          end = i + 1;
-          break;
-        }
-      }
-    }
-    if (end < 0) break;
-    cursor = end;
-  }
-  return text.slice(cursor);
-}
-
-/** 找顶层单冒号（跳过 `::` 路径分隔、括号/泛型内部）。 */
-function findTopLevelColon(text: string): number {
-  let round = 0;
-  let square = 0;
-  let curly = 0;
-  let angle = 0;
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
-    const skipped = skipQuoted(text, cursor);
-    if (skipped > cursor) {
-      cursor = skipped - 1;
-      continue;
-    }
-    const ch = text[cursor]!;
-    if (ch === "(") {
-      round += 1;
-      continue;
-    }
-    if (ch === ")") {
-      round = Math.max(0, round - 1);
-      continue;
-    }
-    if (ch === "[") {
-      square += 1;
-      continue;
-    }
-    if (ch === "]") {
-      square = Math.max(0, square - 1);
-      continue;
-    }
-    if (ch === "{") {
-      curly += 1;
-      continue;
-    }
-    if (ch === "}") {
-      curly = Math.max(0, curly - 1);
-      continue;
-    }
-    if (round !== 0 || square !== 0 || curly !== 0) continue;
-    if (ch === "<" && text[cursor + 1] !== "=") {
-      angle += 1;
-      continue;
-    }
-    if (ch === ">") {
-      if (cursor > 0 && text[cursor - 1] === "-") continue;
-      if (angle > 0) angle -= 1;
-      continue;
-    }
-    if (angle !== 0) continue;
-    if (ch === ":") {
-      if (text[cursor + 1] === ":") {
-        cursor += 1;
-        continue;
-      }
-      return cursor;
-    }
-  }
-  return -1;
-}
-
-function parseParamPatternName(rawPattern: string): string | null {
-  const pattern = stripLeadingAttributes(rawPattern).trim();
-  if (!pattern) return null;
-  if (/^(?:&\s*)?(?:'\s*[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?self$/.test(pattern)) return "self";
-  const simple = /^(?:(?:ref|mut)\s+)*(?:r#)?([A-Za-z_][A-Za-z0-9_]*)$/.exec(pattern);
-  if (simple) {
-    const name = simple[1]!;
-    return name === "_" ? null : name;
-  }
-  if (/^_+$/.test(pattern)) return null;
-  const wrapper = /^(?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*((?:(?:ref|mut)\s+)*)(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*\)$/.exec(pattern);
-  if (wrapper) {
-    const name = wrapper[2]!;
-    return name === "_" ? null : name;
-  }
-  const binding = /^([A-Za-z_][A-Za-z0-9_]*)\s*@/.exec(pattern);
-  if (binding && binding[1] !== "_") return binding[1]!;
-  return null;
-}
-
-/** 提取参数类型最外层的路径末段名（如 `axum::Json<T>` → `Json`）。 */
-function typeHeadName(rawType: string): string | null {
-  let text = stripLeadingAttributes(rawType).trim();
-  for (let guard = 0; guard < 8 && text.length > 0; guard += 1) {
-    if (text.startsWith("&")) {
-      text = text.slice(1).trimStart();
-      continue;
-    }
-    if (text.startsWith("'")) {
-      const lifetime = /^'(?:[A-Za-z_][A-Za-z0-9_]*|_)\s+/.exec(text);
-      if (lifetime) {
-        text = text.slice(lifetime[0].length).trimStart();
-        continue;
-      }
-    }
-    if (/^mut\s+/.test(text)) {
-      text = text.replace(/^mut\s+/, "");
-      continue;
-    }
-    if (text.startsWith("*")) {
-      text = text.slice(1).trimStart();
-      if (/^(?:const|mut)\s+/.test(text)) text = text.replace(/^(?:const|mut)\s+/, "");
-      continue;
-    }
-    break;
-  }
-  text = text.replace(/^::/, "");
-  const match = /^(?:dyn\s+|impl\s+)?((?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*)/.exec(text);
-  if (!match) return null;
-  const head = match[1]!.split("::").filter(Boolean).at(-1) ?? null;
-  if (head === null) return null;
-  return head.startsWith("r#") ? head.slice(2) : head;
-}
-
-function classifyParameter(head: string | null): ContractSignatureInput["kind"] {
-  if (head === null) return "other";
-  if (FRAMEWORK_INJECTED_EXTRACTORS.has(head)) return "injected";
-  if (CLIENT_REQUEST_EXTRACTORS.has(head)) return "request";
-  return "other";
-}
-
-function parseSignatureParam(rawFragment: string): ContractSignatureInput {
-  const raw = rawFragment.trim();
-  const clean = stripLeadingAttributes(raw).trim();
-  const colon = findTopLevelColon(clean);
-  let pattern = clean;
-  let typeText: string | null = null;
-  if (colon >= 0) {
-    pattern = clean.slice(0, colon).trim();
-    typeText = clean.slice(colon + 1).trim();
-  }
-  const name = parseParamPatternName(pattern);
-  if (name === "self") return { raw, name, kind: "injected" };
-  if (typeText === null || typeText.length === 0) {
-    return { raw, name, kind: "other" };
-  }
-  return { raw, name, kind: classifyParameter(typeHeadName(typeText)) };
-}
-
-/** 从参数右括号之后提取顶层返回类型，止于顶层 `where` / 函数体 `{` / `;`。 */
-function extractReturnType(text: string, closeIndex: number): string | null {
-  let cursor = closeIndex + 1;
-  while (cursor < text.length && isWhitespace(text[cursor])) cursor += 1;
-  if (text.slice(cursor, cursor + 2) !== "->") return null;
-  cursor += 2;
-  const start = cursor;
-  let round = 0;
-  let square = 0;
-  let curly = 0;
-  let angle = 0;
-  for (; cursor < text.length; cursor += 1) {
-    const skipped = skipQuoted(text, cursor);
-    if (skipped > cursor) {
-      cursor = skipped - 1;
-      continue;
-    }
-    const ch = text[cursor]!;
-    const atTop = round === 0 && square === 0 && curly === 0 && angle === 0;
-    if (ch === "(") {
-      round += 1;
-      continue;
-    }
-    if (ch === ")") {
-      round = Math.max(0, round - 1);
-      continue;
-    }
-    if (ch === "[") {
-      square += 1;
-      continue;
-    }
-    if (ch === "]") {
-      square = Math.max(0, square - 1);
-      continue;
-    }
-    if (ch === "{") {
-      if (atTop) break;
-      curly += 1;
-      continue;
-    }
-    if (ch === "}") {
-      curly = Math.max(0, curly - 1);
-      continue;
-    }
-    if (ch === ";" && atTop) break;
-    if (
-      ch === "w"
-      && atTop
-      && !isIdentChar(text[cursor - 1])
-      && text.startsWith("where", cursor)
-      && !isIdentChar(text[cursor + 5])
-    ) {
-      break;
-    }
-    if (round !== 0 || square !== 0 || curly !== 0) continue;
-    if (ch === "<" && text[cursor + 1] !== "=") {
-      angle += 1;
-      continue;
-    }
-    if (ch === ">") {
-      if (cursor > 0 && text[cursor - 1] === "-") continue;
-      if (angle > 0) angle -= 1;
-    }
-  }
-  const returnText = text.slice(start, cursor).trim();
-  if (!returnText) return null;
-  if (returnText.replace(/\s+/g, "") === "()") return null;
-  return returnText;
-}
-
-/** 顶层逗号拆分（忽略泛型尖括号、圆/方/花括号、引号/转义）。 */
-function splitTopLevel(text: string, delimiter = ","): string[] {
-  const parts: string[] = [];
-  let start = 0;
-  let round = 0;
-  let square = 0;
-  let curly = 0;
-  let angle = 0;
-  for (let cursor = 0; cursor < text.length; cursor += 1) {
-    const skipped = skipQuoted(text, cursor);
-    if (skipped > cursor) {
-      cursor = skipped - 1;
-      continue;
-    }
-    const ch = text[cursor]!;
-    if (ch === "(") {
-      round += 1;
-      continue;
-    }
-    if (ch === ")") {
-      round = Math.max(0, round - 1);
-      continue;
-    }
-    if (ch === "[") {
-      square += 1;
-      continue;
-    }
-    if (ch === "]") {
-      square = Math.max(0, square - 1);
-      continue;
-    }
-    if (ch === "{") {
-      curly += 1;
-      continue;
-    }
-    if (ch === "}") {
-      curly = Math.max(0, curly - 1);
-      continue;
-    }
-    if (round !== 0 || square !== 0 || curly !== 0) continue;
-    if (ch === "<" && text[cursor + 1] !== "=") {
-      angle += 1;
-      continue;
-    }
-    if (ch === ">") {
-      if (cursor > 0 && text[cursor - 1] === "-") continue;
-      if (angle > 0) angle -= 1;
-      continue;
-    }
-    if (ch === delimiter && angle === 0) {
-      parts.push(text.slice(start, cursor));
-      start = cursor + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
-}
-
-const RESULT_RETURN_RE = /^(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*::)*Result\s*</;
-
-function parseResultReturn(returnText: string): { successType: string | null; errorType: string | null } {
-  if (!RESULT_RETURN_RE.test(returnText)) {
-    return { successType: returnText, errorType: null };
-  }
-  const openIndex = returnText.indexOf("<");
-  const closeIndex = findMatchingGenericAngle(returnText, openIndex);
-  if (closeIndex < 0 || returnText.slice(closeIndex + 1).trim().length > 0) {
-    return { successType: returnText, errorType: null };
-  }
-  const inner = returnText.slice(openIndex + 1, closeIndex);
-  const args = splitTopLevel(inner).map((part) => part.trim()).filter((part) => part.length > 0);
-  if (args.length === 0) return { successType: null, errorType: null };
-  if (args.length === 1) return { successType: args[0]!, errorType: null };
-  return { successType: args[0]!, errorType: args[1]! };
-}
-
-function nonRustHandlerName(raw: string): string | null {
-  const jsFn = /\bfunction\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(raw);
-  if (jsFn) return jsFn[1]!;
-  const nameBeforeParen = /([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
-  let match: RegExpExecArray | null;
-  while ((match = nameBeforeParen.exec(raw)) !== null) {
-    const prev = raw[match.index - 1];
-    if (prev === "." || prev === ":" || prev === "@" || prev === "$") continue;
-    if (prev === ">" || prev === "<") continue;
-    return match[1]!;
-  }
-  return null;
-}
-
-/**
- * 稳健拆解 Rust / Axum handler 签名（也安全降级处理非 Rust 文本）。
- *
- * 不按类型名猜 HTTP 状态码；不编造 Result 单泛型的 Err 类型；任何输入都不抛异常，
- * 无法可靠解析时保留 `raw` 原文，inputs 为空、返回侧为 null。
- */
-export function parseContractHandlerSignature(
-  signature: string,
-  fallbackName?: string,
-): ParsedContractHandlerSignature {
-  const raw = typeof signature === "string" ? signature : "";
-  const fallback = typeof fallbackName === "string" && fallbackName.trim().length > 0
-    ? fallbackName.trim()
-    : null;
-  const empty = (handlerName: string): ParsedContractHandlerSignature => ({
-    raw,
-    handlerName,
-    inputs: [],
-    clientInputs: [],
-    injectedInputs: [],
-    returnType: null,
-    successType: null,
-    errorType: null,
-    structured: false,
-  });
-
-  const header = findRustFnHeader(raw);
-  if (!header) {
-    return empty(nonRustHandlerName(raw) ?? fallback ?? "");
-  }
-  const handlerName = header.name || fallback || "";
-  const openIndex = findParamsOpen(raw, header.nameEnd);
-  if (openIndex < 0) return empty(handlerName);
-  const scan = scanParameterList(raw, openIndex);
-  if (!scan) return empty(handlerName);
-  const inputs = scan.params.map(parseSignatureParam);
-  const clientInputs = inputs.filter((input) => input.kind !== "injected");
-  const injectedInputs = inputs.filter((input) => input.kind === "injected");
-  const returnText = extractReturnType(raw, scan.closeIndex);
-  if (returnText === null) {
-    return { ...empty(handlerName), inputs, clientInputs, injectedInputs, structured: true };
-  }
-  const parsedReturn = parseResultReturn(returnText);
-  return {
-    raw,
-    handlerName,
-    inputs,
-    clientInputs,
-    injectedInputs,
-    returnType: returnText,
-    successType: parsedReturn.successType,
-    errorType: parsedReturn.errorType,
-    structured: true,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 2b. 结构化参数端口 / 返回 / 错误（仅按语法拆解，不猜业务语义）
-// ---------------------------------------------------------------------------
-
-export type ContractPortExtractor =
-  | "path"
-  | "query"
-  | "json"
-  | "form"
-  | "multipart"
-  | "header"
-  | "param"
-  | "injected"
-  | "other";
-
-export type ContractPortTargetKind = "request" | "injected" | "other";
-
-export type ContractOutputTransport = "json" | "html";
-
-export interface ContractDtoLinkTarget {
-  id: string;
-  label: string;
-}
-
-export interface ContractInputPort {
-  /** 原始参数片段，如 `Path(path): Path<ContentPath>`。 */
-  raw: string;
-  /** 绑定名（`Path(path)` → `path`，`mut multipart` → `multipart`）；无法提取时为 null。 */
-  bindingName: string | null;
-  /** 实际裸类型：`Path<ContentPath>` → `ContentPath`，`user: AuthUser` → `AuthUser`。 */
-  typeText: string;
-  /** 原始类型文本：`Path<ContentPath>` / `Json<LoginRequest>` / `AuthUser`。 */
-  rawType: string;
-  extractor: ContractPortExtractor;
-  /** 徽标短码：PATH / QUERY / JSON / FORM / MULTIPART / HEADER / PARAM / INJECT。 */
-  extractorCode: string;
-  /** 人类短标：路径 / 查询 / JSON 体 / 表单 / 参数 / 服务端注入。 */
-  extractorLabel: string;
-  /** 请求端口 = request；服务端注入端口 = injected（两者绝不混放）。 */
-  targetKind: ContractPortTargetKind;
-  /** 仅按真实 referenced_types / flow DTO label 做静态类型名匹配，不生成边。 */
-  linkedDtoLabels: string[];
-  linkedDtoIds: string[];
-}
-
-export interface ContractOutputPort {
-  /** 原始成功侧文本，如 `Json<AuthResponse>`。 */
-  raw: string;
-  rawType: string;
-  /** 去掉 transport 包装后的裸类型：`AuthResponse` / `Vec<Post>` / `StatusCode`。 */
-  typeText: string;
-  transport: ContractOutputTransport | null;
-  /** transport 短码：JSON / HTML；无包装时为 null。 */
-  transportCode: string | null;
-  transportLabel: string | null;
-  /** 包装头语法名（Json / Html）；无包装为 null。 */
-  wrapper: string | null;
-  linkedDtoLabels: string[];
-  linkedDtoIds: string[];
-}
-
-export interface ContractErrorPort {
-  raw: string;
-  typeText: string;
-  linkedDtoLabels: string[];
-  linkedDtoIds: string[];
-}
-
-export interface ContractHandlerPorts {
-  inputPorts: ContractInputPort[];
-  injectedPorts: ContractInputPort[];
-  success: ContractOutputPort | null;
-  error: ContractErrorPort | null;
-}
-
-interface ExtractorDescriptor {
-  extractor: ContractPortExtractor;
-  code: string;
-  label: string;
-}
-
-/**
- * 客户端端口 extractor 数据与徽标中文短标。
- * 徽标直接显示 `label`（不再渲染 PARAM / PATH / INJECT 等英文代码）；
- * `code` 仅作为稳定数据口径保留给解析测试/兼容消费者。
- */
-const CLIENT_EXTRACTOR_DESCRIPTORS: Record<string, ExtractorDescriptor> = {
-  Path: { extractor: "path", code: "PATH", label: "路径" },
-  Query: { extractor: "query", code: "QUERY", label: "查询" },
-  Json: { extractor: "json", code: "JSON", label: "JSON" },
-  Form: { extractor: "form", code: "FORM", label: "表单" },
-  Multipart: { extractor: "multipart", code: "MULTIPART", label: "文件" },
-  RawForm: { extractor: "form", code: "FORM", label: "表单" },
-  RawQuery: { extractor: "query", code: "QUERY", label: "查询" },
-  NdJson: { extractor: "json", code: "NDJSON", label: "NDJSON" },
-  TypedHeader: { extractor: "header", code: "HEADER", label: "请求头" },
-};
-
-const INJECTED_EXTRACTOR_DESCRIPTOR: ExtractorDescriptor = {
-  extractor: "injected",
-  code: "INJECT",
-  label: "服务端注入",
-};
-
-const PARAM_EXTRACTOR_DESCRIPTOR: ExtractorDescriptor = {
-  extractor: "param",
-  code: "PARAM",
-  label: "参数",
-};
-
-const OTHER_EXTRACTOR_DESCRIPTOR: ExtractorDescriptor = {
-  extractor: "other",
-  code: "OTHER",
-  label: "其他",
-};
-
-const OUTPUT_TRANSPORT_DESCRIPTORS: Record<string, {
-  transport: ContractOutputTransport;
-  code: string;
-  label: string;
-}> = {
-  Json: { transport: "json", code: "JSON", label: "JSON 响应" },
-  Html: { transport: "html", code: "HTML", label: "HTML 页面" },
-};
-
-function splitParamPatternType(raw: string): { pattern: string; typeText: string | null } {
-  const clean = stripLeadingAttributes(raw).trim();
-  const colon = findTopLevelColon(clean);
-  if (colon < 0) return { pattern: clean, typeText: null };
-  const typeText = clean.slice(colon + 1).trim();
-  return { pattern: clean.slice(0, colon).trim(), typeText: typeText.length > 0 ? typeText : null };
-}
-
-/** 提取泛型包装的内层文本：`Path<ContentPath>` → `ContentPath`；无泛型/不闭合返回 null。 */
-function extractWrapperInnerType(rawType: string): string | null {
-  const text = stripLeadingAttributes(rawType).trim();
-  const open = text.indexOf("<");
-  if (open < 0) return null;
-  const close = findMatchingGenericAngle(text, open);
-  if (close < 0) return null;
-  const inner = text.slice(open + 1, close).trim();
-  return inner.length > 0 ? inner : null;
-}
 
 function escapeIdentifierForRegExp(label: string): string {
   return label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1345,133 +674,6 @@ export function contractTypeMentionsLabel(
     if (pattern.test(text)) return true;
   }
   return false;
-}
-
-function linkDtoTargets(
-  typeText: string,
-  targets: readonly ContractDtoLinkTarget[] | undefined,
-): { labels: string[]; ids: string[] } {
-  const labels: string[] = [];
-  const ids: string[] = [];
-  if (!Array.isArray(targets) || targets.length === 0) return { labels, ids };
-  for (const target of targets) {
-    if (!target || typeof target.label !== "string") continue;
-    const label = target.label.trim();
-    if (!label || !contractTypeMentionsLabel(typeText, label)) continue;
-    if (!labels.includes(label)) labels.push(label);
-    if (typeof target.id === "string" && target.id.length > 0 && !ids.includes(target.id)) ids.push(target.id);
-  }
-  return { labels, ids };
-}
-
-function buildInputPort(
-  input: ContractSignatureInput,
-  targetKind: ContractPortTargetKind,
-  targets: readonly ContractDtoLinkTarget[] | undefined,
-): ContractInputPort {
-  const raw = input.raw.trim();
-  const rawType = splitParamPatternType(raw).typeText ?? "";
-  const head = rawType.length > 0 ? typeHeadName(rawType) : null;
-  let descriptor: ExtractorDescriptor;
-  let typeText: string;
-  if (targetKind === "injected" || (head !== null && FRAMEWORK_INJECTED_EXTRACTORS.has(head))) {
-    descriptor = INJECTED_EXTRACTOR_DESCRIPTOR;
-    typeText = (rawType.length > 0 ? extractWrapperInnerType(rawType) : null) ?? rawType ?? raw;
-  } else if (targetKind === "request" || targetKind === "other") {
-    const clientDescriptor = head !== null ? CLIENT_EXTRACTOR_DESCRIPTORS[head] : undefined;
-    if (clientDescriptor) {
-      descriptor = clientDescriptor;
-      typeText = (rawType.length > 0 ? extractWrapperInnerType(rawType) : null) ?? rawType ?? raw;
-    } else if (rawType.length > 0) {
-      descriptor = PARAM_EXTRACTOR_DESCRIPTOR;
-      typeText = rawType;
-    } else {
-      descriptor = OTHER_EXTRACTOR_DESCRIPTOR;
-      typeText = raw;
-    }
-  } else {
-    descriptor = OTHER_EXTRACTOR_DESCRIPTOR;
-    typeText = rawType.length > 0 ? rawType : raw;
-  }
-  const linkType = typeText.length > 0 ? typeText : rawType;
-  const linked = linkDtoTargets(linkType, targets);
-  return {
-    raw,
-    bindingName: input.name,
-    typeText,
-    rawType: rawType.length > 0 ? rawType : typeText,
-    extractor: descriptor.extractor,
-    extractorCode: descriptor.code,
-    extractorLabel: descriptor.label,
-    targetKind,
-    linkedDtoLabels: linked.labels,
-    linkedDtoIds: linked.ids,
-  };
-}
-
-function buildSuccessPort(
-  successType: string | null,
-  targets: readonly ContractDtoLinkTarget[] | undefined,
-): ContractOutputPort | null {
-  const rawSuccess = typeof successType === "string" ? successType.trim() : "";
-  if (!rawSuccess) return null;
-  // `()` / `( )` 不造返回端口。
-  if (rawSuccess.replace(/\s+/g, "") === "()") return null;
-  const head = typeHeadName(rawSuccess);
-  const descriptor = head !== null ? OUTPUT_TRANSPORT_DESCRIPTORS[head] : undefined;
-  const inner = descriptor ? extractWrapperInnerType(rawSuccess) : null;
-  const typeText = descriptor && inner ? inner : rawSuccess;
-  const linked = linkDtoTargets(typeText, targets);
-  const wrapper = descriptor && inner ? head : null;
-  return {
-    raw: rawSuccess,
-    rawType: rawSuccess,
-    typeText,
-    transport: wrapper ? descriptor!.transport : null,
-    transportCode: wrapper ? descriptor!.code : null,
-    transportLabel: wrapper ? descriptor!.label : null,
-    wrapper,
-    linkedDtoLabels: linked.labels,
-    linkedDtoIds: linked.ids,
-  };
-}
-
-function buildErrorPort(
-  errorType: string | null,
-  targets: readonly ContractDtoLinkTarget[] | undefined,
-): ContractErrorPort | null {
-  const rawError = typeof errorType === "string" ? errorType.trim() : "";
-  if (!rawError) return null;
-  const linked = linkDtoTargets(rawError, targets);
-  return {
-    raw: rawError,
-    typeText: rawError,
-    linkedDtoLabels: linked.labels,
-    linkedDtoIds: linked.ids,
-  };
-}
-
-/**
- * 将 `ParsedContractHandlerSignature` 转为可渲染的结构化端口：
- * 客户端入参逐项拆成 inputPorts（保持真实顺序），框架注入单独成 injectedPorts，互不混放；
- * 返回端口只按 Json/Html 语法包装拆 transport，普通类型不造 transport，`()` 不造返回；
- * 仅按 DTO label 做静态类型名关联，不猜业务、不生成新边。
- */
-export function contractHandlerPorts(
-  parsed: ParsedContractHandlerSignature,
-  targets: readonly ContractDtoLinkTarget[] = [],
-): ContractHandlerPorts {
-  if (!parsed.structured) {
-    return { inputPorts: [], injectedPorts: [], success: null, error: null };
-  }
-  const inputPorts = parsed.clientInputs.map((input) => buildInputPort(input, "request", targets));
-  const injectedPorts = parsed.injectedInputs.map((input) => buildInputPort(input, "injected", targets));
-  return {
-    inputPorts,
-    injectedPorts,
-    success: buildSuccessPort(parsed.successType, targets),
-    error: buildErrorPort(parsed.errorType, targets),
-  };
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import type {
   ContractFlowEdge,
   ContractFlowNode,
   ContractFlowOccurrence,
+  ContractHandlerPorts,
   ContractTypeRef,
   NodeKind,
 } from "../../api/types";
@@ -39,9 +40,7 @@ import {
   contractFlowNodeSummary,
   contractFlowOccurrences,
   contractFlowRoleLabel,
-  contractHandlerPorts,
   contractTypeMentionsLabel,
-  parseContractHandlerSignature,
   parseContractTypeSummary,
   pathEdgeFromFlowEdge,
 } from "./contractsDiagnostic";
@@ -133,6 +132,18 @@ function endpoint(
     doc: null,
     flow: { nodes, edges },
     ...extra,
+  };
+}
+
+function handlerPortFixture(
+  partial: Pick<ContractHandlerPorts, "signature" | "handler_name"> & Partial<ContractHandlerPorts>,
+): ContractHandlerPorts {
+  return {
+    structured: true,
+    inputs: [],
+    outputs: [],
+    errors: [],
+    ...partial,
   };
 }
 
@@ -447,157 +458,6 @@ describe("契约 API 新 schema 夹具与 L3 定义图模型", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. Handler 签名拆解
-// ---------------------------------------------------------------------------
-
-describe("parseContractHandlerSignature", () => {
-  it("拆解真实 Axum 签名：框架注入与客户端入参分开，Result 成功/错误侧准确", () => {
-    const signature = "pub async fn create_plugin(State(state): State<AppState>, Extension(ctx): Extension<AuthCtx>, Json(payload): Json<CreatePluginReq>) -> Result<Json<PluginResp>, AppError>";
-    const parsed = parseContractHandlerSignature(signature);
-    expect(parsed.raw).toBe(signature);
-    expect(parsed.handlerName).toBe("create_plugin");
-    expect(parsed.inputs).toEqual([
-      { raw: "State(state): State<AppState>", name: "state", kind: "injected" },
-      { raw: "Extension(ctx): Extension<AuthCtx>", name: "ctx", kind: "injected" },
-      { raw: "Json(payload): Json<CreatePluginReq>", name: "payload", kind: "request" },
-    ]);
-    expect(parsed.injectedInputs.map((input) => input.name)).toEqual(["state", "ctx"]);
-    expect(parsed.clientInputs).toEqual([
-      { raw: "Json(payload): Json<CreatePluginReq>", name: "payload", kind: "request" },
-    ]);
-    expect(parsed.returnType).toBe("Result<Json<PluginResp>, AppError>");
-    expect(parsed.successType).toBe("Json<PluginResp>");
-    expect(parsed.errorType).toBe("AppError");
-  });
-
-  it("拆解多种 extractor、普通参数、泛型函数与 where 子句", () => {
-    const signature = "pub async fn handler<'a, T>(State(state): State<AppState>, Extension(ctx): Extension<AuthCtx>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(payload): Json<T>, Path(id): Path<u64>, Query(q): Query<Filter>, Form(form): Form<CreateReq>, Multipart(mut m): Multipart, RawForm(rf): RawForm, RawQuery(rq): RawQuery, NdJson(n): NdJson<Value>, TypedHeader(h): TypedHeader<UserAgent>, plain: u64) -> Result<Json<Vec<Order>>, AppError> where T: Serialize + DeserializeOwned";
-    const parsed = parseContractHandlerSignature(signature, "fallback");
-    expect(parsed.raw).toBe(signature);
-    expect(parsed.handlerName).toBe("handler");
-    expect(parsed.inputs.map((input) => input.name)).toEqual([
-      "state", "ctx", "addr", "payload", "id", "q", "form", "m", "rf", "rq", "n", "h", "plain",
-    ]);
-    expect(parsed.injectedInputs.map((input) => input.name)).toEqual(["state", "ctx", "addr"]);
-    expect(parsed.clientInputs.map((input) => input.name)).toEqual([
-      "payload", "id", "q", "form", "m", "rf", "rq", "n", "h", "plain",
-    ]);
-    expect(parsed.inputs.find((input) => input.name === "id")?.kind).toBe("request");
-    expect(parsed.inputs.find((input) => input.name === "plain")).toEqual({ raw: "plain: u64", name: "plain", kind: "other" });
-    expect(parsed.inputs.find((input) => input.name === "payload")?.raw).toBe("Json(payload): Json<T>");
-    expect(parsed.returnType).toBe("Result<Json<Vec<Order>>, AppError>");
-    expect(parsed.successType).toBe("Json<Vec<Order>>");
-    expect(parsed.errorType).toBe("AppError");
-  });
-
-  it("支持 Json(payload): Json<Value>、路径限定 extractor 与普通返回", () => {
-    const signature = "pub async fn update(axum::Json(payload): axum::Json<Value>, web::Json(other): web::Json<Value>) -> Json<Value>";
-    const parsed = parseContractHandlerSignature(signature);
-    expect(parsed.handlerName).toBe("update");
-    expect(parsed.inputs.map((input) => [input.name, input.kind])).toEqual([["payload", "request"], ["other", "request"]]);
-    expect(parsed.clientInputs).toHaveLength(2);
-    expect(parsed.injectedInputs).toEqual([]);
-    expect(parsed.returnType).toBe("Json<Value>");
-    expect(parsed.successType).toBe("Json<Value>");
-    expect(parsed.errorType).toBeNull();
-
-    const simple = parseContractHandlerSignature("fn list_orders(State(state): State<AppState>) -> Vec<Order>");
-    expect(simple.successType).toBe("Vec<Order>");
-    expect(simple.errorType).toBeNull();
-    expect(simple.clientInputs).toEqual([]);
-    expect(simple.injectedInputs.map((input) => input.name)).toEqual(["state"]);
-  });
-
-  it("单泛型 Result 不编造错误类型；嵌套泛型与 Result 变体正确拆分", () => {
-    const anyhow = parseContractHandlerSignature("async fn load(id: u64) -> anyhow::Result<Order>");
-    expect(anyhow.returnType).toBe("anyhow::Result<Order>");
-    expect(anyhow.successType).toBe("Order");
-    expect(anyhow.errorType).toBeNull();
-
-    const single = parseContractHandlerSignature("fn load() -> Result<Json<Order>>");
-    expect(single.successType).toBe("Json<Order>");
-    expect(single.errorType).toBeNull();
-
-    const nested = parseContractHandlerSignature("fn load() -> std::result::Result<Vec<HashMap<String, Vec<u32>>>, DbError>");
-    expect(nested.returnType).toBe("std::result::Result<Vec<HashMap<String, Vec<u32>>>, DbError>");
-    expect(nested.successType).toBe("Vec<HashMap<String, Vec<u32>>>");
-    expect(nested.errorType).toBe("DbError");
-
-    const boxed = parseContractHandlerSignature("fn run() -> Result<Json<OrderResp>, Box<dyn Error + Send + Sync>>");
-    expect(boxed.successType).toBe("Json<OrderResp>");
-    expect(boxed.errorType).toBe("Box<dyn Error + Send + Sync>");
-  });
-
-  it("无返回与 () 不伪造类型；花括号函数体与 where 不污染返回类型", () => {
-    const noReturn = parseContractHandlerSignature("fn ping()");
-    expect(noReturn.returnType).toBeNull();
-    expect(noReturn.successType).toBeNull();
-    expect(noReturn.errorType).toBeNull();
-
-    const unit = parseContractHandlerSignature("pub fn ping() -> ( )");
-    expect(unit.returnType).toBeNull();
-    expect(unit.successType).toBeNull();
-    expect(unit.errorType).toBeNull();
-
-    const body = parseContractHandlerSignature("pub async fn handler(Json(payload): Json<Req>) -> Result<Json<Resp>, AppError> { Ok(Json(resp)) }");
-    expect(body.successType).toBe("Json<Resp>");
-    expect(body.errorType).toBe("AppError");
-
-    const unitResult = parseContractHandlerSignature("fn delete() -> Result<(), AppError>");
-    expect(unitResult.successType).toBe("()");
-    expect(unitResult.errorType).toBe("AppError");
-
-    const whereOnly = parseContractHandlerSignature("fn f<T>() where T: Clone");
-    expect(whereOnly.returnType).toBeNull();
-  });
-
-  it("参数串内的泛型 / 圆括号 / 方括号逗号不拆开参数；生命周期与函数指针安全", () => {
-    const signature = "fn complex<T>(a: (u8, u8), b: [u8; 2], c: HashMap<String, Vec<u8>>, d: fn(u32, u64) -> u32, state: State<AppState>) -> Result<(), AppError>";
-    const parsed = parseContractHandlerSignature(signature);
-    expect(parsed.inputs.map((input) => input.name)).toEqual(["a", "b", "c", "d", "state"]);
-    expect(parsed.inputs[0]!.raw).toBe("a: (u8, u8)");
-    expect(parsed.inputs[2]!.raw).toBe("c: HashMap<String, Vec<u8>>");
-    expect(parsed.inputs[3]!.raw).toBe("d: fn(u32, u64) -> u32");
-    expect(parsed.injectedInputs.map((input) => input.name)).toEqual(["state"]);
-    expect(parsed.errorType).toBe("AppError");
-  });
-
-  it("非 Rust 或无法解析的签名保留 raw，不抛异常、不猜类型", () => {
-    const js = "function greet(name: string): string";
-    const parsedJs = parseContractHandlerSignature(js, "ignored");
-    expect(parsedJs.raw).toBe(js);
-    expect(parsedJs.handlerName).toBe("greet");
-    expect(parsedJs.inputs).toEqual([]);
-    expect(parsedJs.clientInputs).toEqual([]);
-    expect(parsedJs.injectedInputs).toEqual([]);
-    expect(parsedJs.returnType).toBeNull();
-    expect(parsedJs.successType).toBeNull();
-    expect(parsedJs.errorType).toBeNull();
-
-    const nest = "@Post() async create(@Body() dto: CreateReq): Promise<Resp>";
-    const parsedNest = parseContractHandlerSignature(nest);
-    expect(parsedNest.raw).toBe(nest);
-    expect(parsedNest.handlerName).toBe("create");
-    expect(parsedNest.inputs).toEqual([]);
-    expect(parsedNest.returnType).toBeNull();
-
-    const unstructured = "listOrders - List orders";
-    const parsedUnstructured = parseContractHandlerSignature(unstructured, "fallback_handler");
-    expect(parsedUnstructured.raw).toBe(unstructured);
-    expect(parsedUnstructured.handlerName).toBe("fallback_handler");
-    expect(parsedUnstructured.inputs).toEqual([]);
-    expect(parsedUnstructured.returnType).toBeNull();
-
-    const broken = "fn broken(State(state): State<AppState>";
-    const parsedBroken = parseContractHandlerSignature(broken);
-    expect(parsedBroken.raw).toBe(broken);
-    expect(parsedBroken.handlerName).toBe("broken");
-    expect(parsedBroken.inputs).toEqual([]);
-    expect(parsedBroken.returnType).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
 // 3. 字段 / 变体摘要解析
 // ---------------------------------------------------------------------------
 
@@ -785,6 +645,13 @@ describe("L3 role / edge 标签与样式", () => {
 
 describe("L3 节点尺寸与 ELK 布局输入", () => {
   const fullSignature = "pub async fn create_plugin(State(state): State<AppState>, Extension(ctx): Extension<AuthCtx>, Json(payload): Json<CreatePluginReq>) -> Result<Json<PluginResp>, AppError>";
+  const fullPorts = () => [handlerPortFixture({
+    signature: fullSignature,
+    handler_name: "create_plugin",
+    inputs: [{ binding: "payload", source: "json", type_text: "CreatePluginReq", raw_type: "Json<CreatePluginReq>", dto_id: null }],
+    outputs: [{ binding: null, source: "json", type_text: "PluginResp", raw_type: "Json<PluginResp>", dto_id: null }],
+    errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: null }],
+  })];
 
   it("主卡 endpoint 比普通 handler 更宽更高，并按 handler 内容增长", () => {
     const endpointNode = flowNode({ id: "ep", label: "POST /api/plugins", role: "endpoint", kind: "api_endpoint", file: "src/routes.rs", line: 10, signature: "create_plugin - create" });
@@ -793,6 +660,7 @@ describe("L3 节点尺寸与 ELK 布局输入", () => {
       method: "POST",
       path: "/api/plugins",
       handler_signatures: [fullSignature],
+      handler_ports: fullPorts(),
     });
     const endpointSize = contractFlowNodeSize(endpointNode, card);
     const handlerSize = contractFlowNodeSize(handler);
@@ -863,6 +731,7 @@ describe("L3 节点尺寸与 ELK 布局输入", () => {
       method: "POST",
       path: "/api/plugins",
       handler_signatures: [fullSignature],
+      handler_ports: fullPorts(),
       referenced_types: [{ id: "dto", label: "CreatePluginReq", kind: "struct", file: "src/dto.rs", line: 3, role: "request", summary: "name: String" }],
     });
     const model = buildContractDefinitionModel(card);
@@ -930,19 +799,22 @@ describe("L3 节点尺寸与 ELK 布局输入", () => {
 // ---------------------------------------------------------------------------
 
 describe("L3 定义卡内容模型与 caller 调用点", () => {
-  it("handler 拆解标记 structured：Rust 空参为 true，非 Rust / 残缺签名为 false", () => {
-    expect(parseContractHandlerSignature("fn ping()").structured).toBe(true);
-    expect(parseContractHandlerSignature("fn broken(State(state): State<AppState>").structured).toBe(false);
-    expect(parseContractHandlerSignature("function greet(name: string): string").structured).toBe(false);
-    expect(parseContractHandlerSignature("listOrders - List orders", "fallback").structured).toBe(false);
-  });
-
-  it("主卡定义视图：客户端入参与服务端注入分列、无错误不造错误、非 Rust 展示 raw、多处理方逐项", () => {
+  it("主卡定义视图：结构化 handler_ports 原样渲染 inputs/outputs/errors；binding/type_text 直接显示、dto_id 决定链接", () => {
     const node = flowNode({ id: "ep", label: "POST /api/plugins", role: "endpoint", kind: "api_endpoint", file: "src/routes.rs", line: 10 });
-    const full = endpoint("ep", [node], [], {
+    const dtoReq = flowNode({ id: "dto:CreateReq", label: "CreateReq", role: "dto", kind: "struct", file: "src/dto.rs", line: 3 });
+    const dtoResp = flowNode({ id: "dto:Resp", label: "Resp", role: "dto", kind: "struct", file: "src/dto.rs", line: 4 });
+    const dtoErr = flowNode({ id: "dto:AppError", label: "AppError", role: "dto", kind: "enum", file: "src/error.rs", line: 5 });
+    const full = endpoint("ep", [node, dtoReq, dtoResp, dtoErr], [], {
       method: "POST",
       path: "/api/plugins",
       handler_signatures: ["pub async fn create_plugin(State(state): State<AppState>, Json(payload): Json<CreateReq>) -> Result<Json<Resp>, AppError>"],
+      handler_ports: [handlerPortFixture({
+        signature: "pub async fn create_plugin(State(state): State<AppState>, Json(payload): Json<CreateReq>) -> Result<Json<Resp>, AppError>",
+        handler_name: "create_plugin",
+        inputs: [{ binding: "payload", source: "json", type_text: "CreateReq", raw_type: "Json<CreateReq>", dto_id: "dto:CreateReq" }],
+        outputs: [{ binding: null, source: "json", type_text: "Resp", raw_type: "Json<Resp>", dto_id: "dto:Resp" }],
+        errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: "dto:AppError" }],
+      })],
       doc: "Create a plugin",
     });
     const definition = contractEndpointDefinition(node, full);
@@ -953,43 +825,114 @@ describe("L3 定义卡内容模型与 caller 调用点", () => {
     const block = definition.blocks[0]!;
     expect(block.structured).toBe(true);
     expect(block.handlerName).toBe("create_plugin");
-    expect(block.rows.map((row) => [row.label, row.value])).toEqual([
-      ["处理函数", "create_plugin"],
-      ["入参", "Json(payload): Json<CreateReq>"],
-      ["返回", "Json<Resp>"],
-      ["错误", "AppError"],
-      ["服务端注入", "State(state): State<AppState>"],
-    ]);
-    expect(block.rows.find((row) => row.kind === "input")!.value).not.toContain("State(state)");
+    expect(block.inputs).toHaveLength(1);
+    expect(block.inputs[0]).toMatchObject({
+      bindingName: "payload",
+      source: "json",
+      sourceLabel: "JSON",
+      typeText: "CreateReq",
+      rawType: "Json<CreateReq>",
+      dtoId: "dto:CreateReq",
+      dtoLabel: "CreateReq",
+    });
+    expect(block.inputs[0]!.typeText).not.toContain("State");
+    expect(block.outputs).toHaveLength(1);
+    expect(block.outputs[0]).toMatchObject({
+      source: "json",
+      transport: "json",
+      transportCode: "JSON",
+      transportLabel: "JSON 响应",
+      typeText: "Resp",
+      rawType: "Json<Resp>",
+      dtoId: "dto:Resp",
+      dtoLabel: "Resp",
+    });
+    expect(block.errors).toHaveLength(1);
+    expect(block.errors[0]).toMatchObject({
+      source: "error",
+      transport: null,
+      typeText: "AppError",
+      rawType: "AppError",
+      dtoId: "dto:AppError",
+      dtoLabel: "AppError",
+    });
+    expect(block.hasNoInputs).toBe(false);
 
+    // 无错误不造错误；普通响应无 transport；空 outputs/errors 保持空数组。
     const noError = endpoint("ep", [node], [], {
       handler_signatures: ["fn list_orders(State(state): State<AppState>) -> Vec<Order>"],
+      handler_ports: [handlerPortFixture({
+        signature: "fn list_orders(State(state): State<AppState>) -> Vec<Order>",
+        handler_name: "list_orders",
+        outputs: [{ binding: null, source: "response", type_text: "Vec<Order>", raw_type: "Vec<Order>", dto_id: null }],
+      })],
     });
-    const noErrorRows = contractEndpointDefinition(node, noError).blocks[0]!.rows;
-    expect(noErrorRows.find((row) => row.kind === "error")).toBeUndefined();
-    expect(noErrorRows.find((row) => row.kind === "input")!.value).toBe("无入参");
-    expect(noErrorRows.find((row) => row.kind === "return")!.value).toBe("Vec<Order>");
-    expect(noErrorRows.find((row) => row.kind === "injected")!.value).toContain("State(state)");
+    const noErrorBlock = contractEndpointDefinition(node, noError).blocks[0]!;
+    expect(noErrorBlock.inputs).toEqual([]);
+    expect(noErrorBlock.hasNoInputs).toBe(true);
+    expect(noErrorBlock.outputs).toMatchObject([{ typeText: "Vec<Order>", transport: null, transportCode: null }]);
+    expect(noErrorBlock.errors).toEqual([]);
 
-    const unit = endpoint("ep", [node], [], { handler_signatures: ["pub fn ping()"] });
-    expect(contractEndpointDefinition(node, unit).blocks[0]!.rows.map((row) => [row.kind, row.value])).toEqual([
-      ["handler", "ping"],
-      ["input", "无入参"],
-    ]);
+    const unit = endpoint("ep", [node], [], {
+      handler_signatures: ["pub fn ping()"],
+      handler_ports: [handlerPortFixture({ signature: "pub fn ping()", handler_name: "ping" })],
+    });
+    const unitBlock = contractEndpointDefinition(node, unit).blocks[0]!;
+    expect(unitBlock.structured).toBe(true);
+    expect(unitBlock.inputs).toEqual([]);
+    expect(unitBlock.outputs).toEqual([]);
+    expect(unitBlock.errors).toEqual([]);
+    expect(unitBlock.hasNoInputs).toBe(true);
 
+    // 后端显式 structured=false：诚实 raw，不造端口。
     const jsSignature = "function legacyHandler(req: Request): Response";
-    const js = endpoint("ep", [node], [], { handler_signatures: [jsSignature] });
+    const js = endpoint("ep", [node], [], {
+      handler_signatures: [jsSignature],
+      handler_ports: [handlerPortFixture({ signature: jsSignature, handler_name: "legacyHandler", structured: false })],
+    });
     const jsBlock = contractEndpointDefinition(node, js).blocks[0]!;
     expect(jsBlock.structured).toBe(false);
-    expect(jsBlock.rows).toEqual([{ kind: "raw", label: "签名", value: jsSignature }]);
+    expect(jsBlock.raw).toBe(jsSignature);
+    expect(jsBlock.inputs).toEqual([]);
+    expect(jsBlock.outputs).toEqual([]);
+    expect(jsBlock.errors).toEqual([]);
+    expect(jsBlock.hasNoInputs).toBe(false);
+
+    // 旧合成夹具缺省 handler_ports：只展示 raw 签名，绝不解析成结构化端口。
+    const legacy = endpoint("ep", [node], [], {
+      handler_signatures: ["pub async fn create_plugin(State(state): State<AppState>, Json(payload): Json<CreateReq>) -> Result<Json<Resp>, AppError>"],
+    });
+    const legacyBlock = contractEndpointDefinition(node, legacy).blocks[0]!;
+    expect(legacyBlock.structured).toBe(false);
+    expect(legacyBlock.raw).toContain("create_plugin");
+    expect(legacyBlock.inputs).toEqual([]);
+    expect(legacyBlock.outputs).toEqual([]);
+    expect(legacyBlock.errors).toEqual([]);
+    expect(legacyBlock.hasNoInputs).toBe(false);
 
     const none = endpoint("ep", [node], [], { handler_signatures: [] });
     const noneDefinition = contractEndpointDefinition(node, none);
     expect(noneDefinition.blocks).toEqual([]);
     expect(noneDefinition.emptyText).toBe("暂无处理函数签名");
 
-    const multi = endpoint("ep", [node], [], { handler_signatures: ["fn a()", "fn b(Json(p): Json<P>) -> Result<(), E>"] });
-    expect(contractEndpointDefinition(node, multi).blocks.map((item) => item.handlerName)).toEqual(["a", "b"]);
+    // 多处理方按 handler_ports 顺序逐项保留，不混合参数顺序。
+    const multi = endpoint("ep", [node], [], {
+      handler_signatures: ["fn a()", "fn b(Json(p): Json<P>) -> Result<(), E>"],
+      handler_ports: [
+        handlerPortFixture({ signature: "fn a()", handler_name: "a" }),
+        handlerPortFixture({
+          signature: "fn b(Json(p): Json<P>) -> Result<(), E>",
+          handler_name: "b",
+          inputs: [{ binding: "p", source: "json", type_text: "P", raw_type: "Json<P>", dto_id: null }],
+          errors: [{ binding: null, source: "error", type_text: "E", raw_type: "E", dto_id: null }],
+        }),
+      ],
+    });
+    const multiBlocks = contractEndpointDefinition(node, multi).blocks;
+    expect(multiBlocks.map((item) => item.handlerName)).toEqual(["a", "b"]);
+    expect(multiBlocks[0]!.hasNoInputs).toBe(true);
+    expect(multiBlocks[1]!.inputs.map((port) => port.bindingName)).toEqual(["p"]);
+    expect(multiBlocks[1]!.errors.map((port) => port.typeText)).toEqual(["E"]);
   });
 
   it("DTO / 枚举 / 表摘要视图直接给出字段与变体，空摘要诚实提示", () => {
@@ -1020,16 +963,35 @@ describe("L3 定义卡内容模型与 caller 调用点", () => {
 
   it("长签名/长字段折行计入尺寸：卡片高度随内容增长且宽度保持有界", () => {
     const node = flowNode({ id: "ep", label: "POST /api/items", role: "endpoint", kind: "api_endpoint", file: "src/routes.rs", line: 10 });
+    const shortSignature = "fn list_items(Json(p): Json<P>) -> Result<Json<R>, E>";
     const shortCard = endpoint("ep", [node], [], {
       method: "POST",
       path: "/api/items",
-      handler_signatures: ["fn list_items(Json(p): Json<P>) -> Result<Json<R>, E>"],
+      handler_signatures: [shortSignature],
+      handler_ports: [handlerPortFixture({
+        signature: shortSignature,
+        handler_name: "list_items",
+        inputs: [{ binding: "p", source: "json", type_text: "P", raw_type: "Json<P>", dto_id: null }],
+        outputs: [{ binding: null, source: "json", type_text: "R", raw_type: "Json<R>", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "E", raw_type: "E", dto_id: null }],
+      })],
     });
+    const longSignature = "pub async fn approve_order(State(state): State<AppState>, Extension(actor): Extension<Actor>, Path(order_id): Path<u64>, Json(payload): Json<ApproveOrderReq>) -> Result<Json<OrderResp>, OrderError>";
     const longCard = endpoint("ep", [node], [], {
       method: "POST",
       path: "/api/orders/{order_id}/approve",
       doc: "Approve a pending order and record the approver.",
-      handler_signatures: ["pub async fn approve_order(State(state): State<AppState>, Extension(actor): Extension<Actor>, Path(order_id): Path<u64>, Json(payload): Json<ApproveOrderReq>) -> Result<Json<OrderResp>, OrderError>"],
+      handler_signatures: [longSignature],
+      handler_ports: [handlerPortFixture({
+        signature: longSignature,
+        handler_name: "approve_order",
+        inputs: [
+          { binding: "order_id", source: "path", type_text: "u64", raw_type: "Path<u64>", dto_id: null },
+          { binding: "payload", source: "json", type_text: "ApproveOrderReq", raw_type: "Json<ApproveOrderReq>", dto_id: null },
+        ],
+        outputs: [{ binding: null, source: "json", type_text: "OrderResp", raw_type: "Json<OrderResp>", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "OrderError", raw_type: "OrderError", dto_id: null }],
+      })],
     });
     const shortSize = contractFlowNodeSize(node, shortCard);
     const longSize = contractFlowNodeSize(node, longCard);
@@ -1092,52 +1054,15 @@ describe("L3 定义卡内容模型与 caller 调用点", () => {
 // 7. 接口契约蓝图：结构化端口 / DTO 语义 / 语义边 / 新尺寸
 // ---------------------------------------------------------------------------
 
-describe("L3 结构化端口：真实签名逐项拆解，注入不混入", () => {
+describe("L3 结构化端口：消费后端 handler_ports，不再拆解前端签名", () => {
   const deleteSignature = "pub async fn delete_content(State(state): State<AppState>, user: AuthUser, Path(path): Path<ContentPath>) -> Result<StatusCode, AppError>";
 
-  it("delete_content：PARAM user→AuthUser 与 PATH path→ContentPath 是两个独立端口；state 仅注入；StatusCode 无 transport", () => {
-    const parsed = parseContractHandlerSignature(deleteSignature);
-    expect(parsed.structured).toBe(true);
-    const ports = contractHandlerPorts(parsed);
-    expect(ports.inputPorts.map((port) => ({
-      binding: port.bindingName,
-      type: port.typeText,
-      rawType: port.rawType,
-      extractor: port.extractor,
-      code: port.extractorCode,
-      label: port.extractorLabel,
-      target: port.targetKind,
-    }))).toEqual([
-      { binding: "user", type: "AuthUser", rawType: "AuthUser", extractor: "param", code: "PARAM", label: "参数", target: "request" },
-      { binding: "path", type: "ContentPath", rawType: "Path<ContentPath>", extractor: "path", code: "PATH", label: "路径", target: "request" },
-    ]);
-    expect(ports.injectedPorts.map((port) => ({
-      binding: port.bindingName,
-      type: port.typeText,
-      rawType: port.rawType,
-      extractor: port.extractor,
-      code: port.extractorCode,
-      label: port.extractorLabel,
-      target: port.targetKind,
-    }))).toEqual([
-      { binding: "state", type: "AppState", rawType: "State<AppState>", extractor: "injected", code: "INJECT", label: "服务端注入", target: "injected" },
-    ]);
-    // 注入绝不进入客户端入参端口；客户端入参也不被 join 成字符串。
-    expect(ports.inputPorts.some((port) => port.bindingName === "state" || port.typeText === "AppState")).toBe(false);
-    expect(ports.inputPorts.every((port) => port.targetKind === "request")).toBe(true);
-    expect(ports.success).toMatchObject({
-      raw: "StatusCode",
-      typeText: "StatusCode",
-      transport: null,
-      transportCode: null,
-      transportLabel: null,
-      wrapper: null,
-    });
-    expect(ports.error).toMatchObject({ raw: "AppError", typeText: "AppError" });
-
-    // 主卡定义模型携带同一组结构化端口（不是旧 row.value 文本）。
+  it("delete_content：inputs 按后端顺序直接显示；dto_id 决定链接；State 不在入参；StatusCode 无 transport", () => {
+    const auth = flowNode({ id: "dto:auth", label: "AuthUser", role: "dto", kind: "struct", file: "src/auth.rs", line: 1 });
+    const pathDto = flowNode({ id: "dto:path", label: "ContentPath", role: "dto", kind: "struct", file: "src/content.rs", line: 2 });
+    const errDto = flowNode({ id: "dto:err", label: "AppError", role: "dto", kind: "enum", file: "src/error.rs", line: 3 });
     const node = flowNode({ id: "ep", label: "DELETE /api/content/{path}", role: "endpoint", kind: "api_endpoint" });
-    const card = endpoint("ep", [node], [], {
+    const card = endpoint("ep", [node, auth, pathDto, errDto], [], {
       method: "DELETE",
       path: "/api/content/{path}",
       handler_signatures: [deleteSignature],
@@ -1146,162 +1071,251 @@ describe("L3 结构化端口：真实签名逐项拆解，注入不混入", () =
         { id: "dto:path", label: "ContentPath", kind: "struct", file: "src/content.rs", line: 2, role: "request", summary: "raw: String" },
         { id: "dto:err", label: "AppError", kind: "enum", file: "src/error.rs", line: 3, role: "error", summary: "NotFound" },
       ],
+      handler_ports: [handlerPortFixture({
+        signature: deleteSignature,
+        handler_name: "delete_content",
+        inputs: [
+          { binding: "user", source: "param", type_text: "AuthUser", raw_type: "AuthUser", dto_id: "dto:auth" },
+          { binding: "path", source: "path", type_text: "ContentPath", raw_type: "Path<ContentPath>", dto_id: "dto:path" },
+        ],
+        outputs: [{ binding: null, source: "response", type_text: "StatusCode", raw_type: "StatusCode", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: "dto:err" }],
+      })],
     });
-    const definition = contractEndpointDefinition(node, card);
-    expect(definition.blocks).toHaveLength(1);
-    const block = definition.blocks[0]!;
+    const block = contractEndpointDefinition(node, card).blocks[0]!;
     expect(block.hasNoInputs).toBe(false);
-    expect(block.inputPorts.map((port) => [port.extractorCode, port.bindingName, port.typeText])).toEqual([
-      ["PARAM", "user", "AuthUser"],
-      ["PATH", "path", "ContentPath"],
+    expect(block.inputs.map((port) => ({
+      binding: port.bindingName,
+      source: port.source,
+      label: port.sourceLabel,
+      type: port.typeText,
+      rawType: port.rawType,
+      dtoId: port.dtoId,
+      dtoLabel: port.dtoLabel,
+    }))).toEqual([
+      { binding: "user", source: "param", label: "参数", type: "AuthUser", rawType: "AuthUser", dtoId: "dto:auth", dtoLabel: "AuthUser" },
+      { binding: "path", source: "path", label: "路径", type: "ContentPath", rawType: "Path<ContentPath>", dtoId: "dto:path", dtoLabel: "ContentPath" },
     ]);
-    expect(block.inputPorts[0]!.linkedDtoLabels).toEqual(["AuthUser"]);
-    expect(block.inputPorts[1]!.linkedDtoLabels).toEqual(["ContentPath"]);
-    expect(block.injectedPorts.map((port) => [port.bindingName, port.typeText])).toEqual([["state", "AppState"]]);
-    expect(block.success).toMatchObject({ typeText: "StatusCode", transport: null });
-    expect(block.error).toMatchObject({ typeText: "AppError", linkedDtoLabels: ["AppError"] });
-    // 旧 rows 仅作兼容投影；UI 不使用其 joined value。
-    expect(block.rows.find((row) => row.kind === "input")!.value).toContain("Path(path): Path<ContentPath>");
+    // State 只存在于签名原文里（由后端排除），前端绝不从 handler_signatures 推导端口。
+    expect(block.inputs.some((port) => port.bindingName === "state" || port.typeText === "AppState")).toBe(false);
+    expect(block.outputs).toMatchObject([{ typeText: "StatusCode", source: "response", transport: null, transportCode: null, dtoId: null, dtoLabel: null }]);
+    expect(block.errors).toMatchObject([{ typeText: "AppError", source: "error", dtoId: "dto:err", dtoLabel: "AppError" }]);
   });
 
-  it("Login/Post 多 extractor 逐项绑定名/裸类型/transport；Result/Json/Vec/Html 与无返回/无错误不造", () => {
+  it("source 只映射既有中文徽标/transport；裸 &Query 作为参数直接显示并由 dto_id 链接真实 Query DTO；dto_id 为空不按名字猜", () => {
+    const queryDto = flowNode({ id: "dto:Query", label: "Query", role: "dto", kind: "struct", file: "src/dto.rs", line: 1 });
+    const node = flowNode({ id: "ep", label: "GET /api/items", role: "endpoint", kind: "api_endpoint" });
+    const card = endpoint("ep", [node, queryDto], [], {
+      method: "GET",
+      path: "/api/items",
+      handler_signatures: ["fn list(query: &Query) -> Result<Html<String>, PageError>"],
+      handler_ports: [handlerPortFixture({
+        signature: "fn list(query: &Query) -> Result<Html<String>, PageError>",
+        handler_name: "list",
+        inputs: [{ binding: "query", source: "param", type_text: "&Query", raw_type: "&Query", dto_id: "dto:Query" }],
+        outputs: [{ binding: null, source: "html", type_text: "String", raw_type: "Html<String>", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "PageError", raw_type: "PageError", dto_id: null }],
+      })],
+    });
+    const block = contractEndpointDefinition(node, card).blocks[0]!;
+    expect(block.inputs[0]).toMatchObject({
+      bindingName: "query",
+      source: "param",
+      sourceLabel: "参数",
+      typeText: "&Query",
+      rawType: "&Query",
+      dtoId: "dto:Query",
+      dtoLabel: "Query",
+    });
+    expect(block.outputs[0]).toMatchObject({
+      source: "html",
+      transport: "html",
+      transportCode: "HTML",
+      transportLabel: "HTML 页面",
+      typeText: "String",
+      rawType: "Html<String>",
+    });
+    expect(block.errors[0]).toMatchObject({ source: "error", typeText: "PageError" });
+
+    // dto_id 为空时即便 type_text 恰好等于真实 DTO label 也不建立链接（不按类型名/标签文本猜）。
+    const noId = endpoint("ep", [node, queryDto], [], {
+      handler_signatures: ["fn list(Json(payload): Json<Query>) -> Json<Query>"],
+      handler_ports: [handlerPortFixture({
+        signature: "fn list(Json(payload): Json<Query>) -> Json<Query>",
+        handler_name: "list",
+        inputs: [{ binding: "payload", source: "json", type_text: "Query", raw_type: "Json<Query>", dto_id: null }],
+        outputs: [{ binding: null, source: "json", type_text: "Query", raw_type: "Json<Query>", dto_id: null }],
+      })],
+    });
+    const noIdBlock = contractEndpointDefinition(node, noId).blocks[0]!;
+    expect(noIdBlock.inputs[0]).toMatchObject({ dtoId: null, dtoLabel: null });
+    expect(noIdBlock.outputs[0]).toMatchObject({ dtoId: null, dtoLabel: null, transport: "json", transportCode: "JSON" });
+
+    // dto_id 非空但 flow 中找不到对应节点：身份仍保留 dtoId，展示 label 缺失不伪造。
+    const missingLabel = endpoint("ep", [node], [], {
+      handler_signatures: ["fn load(payload: Payload) -> StatusCode"],
+      handler_ports: [handlerPortFixture({
+        signature: "fn load(payload: Payload) -> StatusCode",
+        handler_name: "load",
+        inputs: [{ binding: "payload", source: "param", type_text: "Payload", raw_type: "Payload", dto_id: "dto:Missing" }],
+      })],
+    });
+    expect(contractEndpointDefinition(node, missingLabel).blocks[0]!.inputs[0]).toMatchObject({
+      dtoId: "dto:Missing",
+      dtoLabel: null,
+    });
+  });
+
+  it("显式 Json<CreateSnapshotReq> 保留 binding/source/dto 链接；VizSnapshot 不在 inputs", () => {
+    const snapDto = flowNode({ id: "dto:CreateSnapshotReq", label: "CreateSnapshotReq", role: "dto", kind: "struct", file: "src/dto.rs", line: 1 });
+    const vizDto = flowNode({ id: "dto:VizSnapshot", label: "VizSnapshot", role: "dto", kind: "struct", file: "src/bridge.rs", line: 2 });
+    const node = flowNode({ id: "ep", label: "POST /api/snapshots", role: "endpoint", kind: "api_endpoint" });
+    const signature = "pub async fn create_snapshot(snapshot: &VizSnapshot, Json(payload): Json<CreateSnapshotReq>) -> Result<Json<SnapshotResp>, AppError>";
+    const card = endpoint("ep", [node, snapDto, vizDto], [], {
+      method: "POST",
+      path: "/api/snapshots",
+      handler_signatures: [signature],
+      handler_ports: [handlerPortFixture({
+        signature,
+        handler_name: "create_snapshot",
+        inputs: [{
+          binding: "payload",
+          source: "json",
+          type_text: "CreateSnapshotReq",
+          raw_type: "Json<CreateSnapshotReq>",
+          dto_id: "dto:CreateSnapshotReq",
+        }],
+        outputs: [{ binding: null, source: "json", type_text: "SnapshotResp", raw_type: "Json<SnapshotResp>", dto_id: null }],
+      })],
+    });
+    const block = contractEndpointDefinition(node, card).blocks[0]!;
+    expect(block.inputs).toEqual([expect.objectContaining({
+      bindingName: "payload",
+      source: "json",
+      sourceLabel: "JSON",
+      typeText: "CreateSnapshotReq",
+      rawType: "Json<CreateSnapshotReq>",
+      dtoId: "dto:CreateSnapshotReq",
+      dtoLabel: "CreateSnapshotReq",
+    })]);
+    expect(block.inputs.some((port) => (
+      port.bindingName === "snapshot"
+      || port.typeText.includes("VizSnapshot")
+      || port.rawType.includes("VizSnapshot")
+      || port.dtoId === "dto:VizSnapshot"
+    ))).toBe(false);
+    expect(block.structured).toBe(true);
+  });
+
+  it("Login/Post 多 source 逐项显示中文徽标/裸类型/transport；空 outputs/errors 不造端口", () => {
+    const node = flowNode({ id: "ep", label: "POST /api/plugins", role: "endpoint", kind: "api_endpoint" });
     const login = "pub async fn login(State(state): State<AppState>, Query(query): Query<LoginQuery>, Json(payload): Json<LoginRequest>, mut multipart: Multipart) -> Result<Json<AuthResponse>, AppError>";
-    const loginPorts = contractHandlerPorts(parseContractHandlerSignature(login));
-    expect(loginPorts.inputPorts.map((port) => ({
+    const loginCard = endpoint("ep", [node], [], {
+      handler_signatures: [login],
+      handler_ports: [handlerPortFixture({
+        signature: login,
+        handler_name: "login",
+        inputs: [
+          { binding: "query", source: "query", type_text: "LoginQuery", raw_type: "Query<LoginQuery>", dto_id: null },
+          { binding: "payload", source: "json", type_text: "LoginRequest", raw_type: "Json<LoginRequest>", dto_id: null },
+          { binding: "multipart", source: "multipart", type_text: "Multipart", raw_type: "Multipart", dto_id: null },
+        ],
+        outputs: [{ binding: null, source: "json", type_text: "AuthResponse", raw_type: "Json<AuthResponse>", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: null }],
+      })],
+    });
+    const loginBlock = contractEndpointDefinition(node, loginCard).blocks[0]!;
+    expect(loginBlock.inputs.map((port) => ({
       binding: port.bindingName,
       type: port.typeText,
       rawType: port.rawType,
-      extractor: port.extractor,
-      code: port.extractorCode,
+      source: port.source,
+      label: port.sourceLabel,
     }))).toEqual([
-      { binding: "query", type: "LoginQuery", rawType: "Query<LoginQuery>", extractor: "query", code: "QUERY" },
-      { binding: "payload", type: "LoginRequest", rawType: "Json<LoginRequest>", extractor: "json", code: "JSON" },
-      { binding: "multipart", type: "Multipart", rawType: "Multipart", extractor: "multipart", code: "MULTIPART" },
+      { binding: "query", type: "LoginQuery", rawType: "Query<LoginQuery>", source: "query", label: "查询" },
+      { binding: "payload", type: "LoginRequest", rawType: "Json<LoginRequest>", source: "json", label: "JSON" },
+      { binding: "multipart", type: "Multipart", rawType: "Multipart", source: "multipart", label: "文件" },
     ]);
-    expect(loginPorts.injectedPorts.map((port) => [port.bindingName, port.typeText])).toEqual([["state", "AppState"]]);
-    expect(loginPorts.success).toMatchObject({
-      raw: "Json<AuthResponse>",
-      transport: "json",
-      transportCode: "JSON",
-      wrapper: "Json",
+    expect(loginBlock.outputs[0]).toMatchObject({
       typeText: "AuthResponse",
-    });
-    expect(loginPorts.error).toMatchObject({ raw: "AppError", typeText: "AppError" });
-
-    const post = "pub async fn create_post(Path(name): Path<String>, Form(form): Form<LoginForm>, TypedHeader(auth): TypedHeader<Authorization<Bearer>>, NdJson(nd): NdJson<Event>, RawQuery(rq): RawQuery, RawForm(rf): RawForm) -> Result<Json<Vec<Post>>, AppError>";
-    const postPorts = contractHandlerPorts(parseContractHandlerSignature(post));
-    expect(postPorts.inputPorts.map((port) => [port.bindingName, port.typeText, port.extractor, port.extractorCode])).toEqual([
-      ["name", "String", "path", "PATH"],
-      ["form", "LoginForm", "form", "FORM"],
-      ["auth", "Authorization<Bearer>", "header", "HEADER"],
-      ["nd", "Event", "json", "NDJSON"],
-      ["rq", "RawQuery", "query", "QUERY"],
-      ["rf", "RawForm", "form", "FORM"],
-    ]);
-    expect(postPorts.success).toMatchObject({
-      raw: "Json<Vec<Post>>",
+      rawType: "Json<AuthResponse>",
       transport: "json",
       transportCode: "JSON",
-      typeText: "Vec<Post>",
+      transportLabel: "JSON 响应",
     });
+    expect(loginBlock.errors[0]).toMatchObject({ typeText: "AppError", source: "error" });
 
-    const html = contractHandlerPorts(parseContractHandlerSignature("fn page(Path(name): Path<String>) -> Result<Html<String>, PageError>"));
-    expect(html.success).toMatchObject({ raw: "Html<String>", transport: "html", transportCode: "HTML", typeText: "String" });
-    expect(html.error).toMatchObject({ typeText: "PageError" });
-    expect(html.injectedPorts).toEqual([]);
-
-    const plain = contractHandlerPorts(parseContractHandlerSignature("fn list(State(state): State<AppState>) -> Vec<Order>"));
-    expect(plain.inputPorts).toEqual([]);
-    expect(plain.injectedPorts.map((port) => [port.bindingName, port.typeText])).toEqual([["state", "AppState"]]);
-    expect(plain.success).toMatchObject({ raw: "Vec<Order>", transport: null, typeText: "Vec<Order>", wrapper: null });
-    expect(plain.error).toBeNull();
-
-    const unit = contractHandlerPorts(parseContractHandlerSignature("fn ping() -> Result<(), AppError>"));
-    expect(unit.inputPorts).toEqual([]);
-    expect(unit.injectedPorts).toEqual([]);
-    expect(unit.success).toBeNull();
-    expect(unit.error).toMatchObject({ typeText: "AppError" });
-
-    const nothing = contractHandlerPorts(parseContractHandlerSignature("pub fn ping()"));
-    expect(nothing).toEqual({ inputPorts: [], injectedPorts: [], success: null, error: null });
-
-    const jsParsed = parseContractHandlerSignature("function legacy(req, res) { return ok; }");
-    expect(contractHandlerPorts(jsParsed)).toEqual({ inputPorts: [], injectedPorts: [], success: null, error: null });
-    const node = flowNode({ id: "ep", label: "POST /api/plugins", role: "endpoint", kind: "api_endpoint" });
-    const jsCard = endpoint("ep", [node], [], { handler_signatures: ["function legacy(req, res) { return ok; }"] });
-    const jsBlock = contractEndpointDefinition(node, jsCard).blocks[0]!;
-    expect(jsBlock.structured).toBe(false);
-    expect(jsBlock.inputPorts).toEqual([]);
-    expect(jsBlock.success).toBeNull();
-    expect(jsBlock.error).toBeNull();
-    expect(jsBlock.hasNoInputs).toBe(false);
-    expect(jsBlock.raw).toContain("function legacy");
-
-    const noInputCard = endpoint("ep", [node], [], {
-      handler_signatures: ["fn list_orders(State(state): State<AppState>) -> Vec<Order>"],
+    const post = "pub async fn create_post(Path(name): Path<String>, Form(form): Form<LoginForm>, TypedHeader(auth): TypedHeader<Authorization<Bearer>>, RawQuery(rq): RawQuery, RawForm(rf): RawForm) -> Result<Json<Vec<Post>>, AppError>";
+    const postCard = endpoint("ep", [node], [], {
+      handler_signatures: [post],
+      handler_ports: [handlerPortFixture({
+        signature: post,
+        handler_name: "create_post",
+        inputs: [
+          { binding: "name", source: "path", type_text: "String", raw_type: "Path<String>", dto_id: null },
+          { binding: "form", source: "form", type_text: "LoginForm", raw_type: "Form<LoginForm>", dto_id: null },
+          { binding: "auth", source: "header", type_text: "Authorization<Bearer>", raw_type: "TypedHeader<Authorization<Bearer>>", dto_id: null },
+          { binding: "rq", source: "query", type_text: "RawQuery", raw_type: "RawQuery", dto_id: null },
+          { binding: "rf", source: "form", type_text: "RawForm", raw_type: "RawForm", dto_id: null },
+        ],
+        outputs: [{ binding: null, source: "json", type_text: "Vec<Post>", raw_type: "Json<Vec<Post>>", dto_id: null }],
+      })],
     });
-    const noInputBlock = contractEndpointDefinition(node, noInputCard).blocks[0]!;
-    expect(noInputBlock.hasNoInputs).toBe(true);
-    expect(noInputBlock.inputPorts).toEqual([]);
-    expect(noInputBlock.error).toBeNull();
+    const postBlock = contractEndpointDefinition(node, postCard).blocks[0]!;
+    expect(postBlock.inputs.map((port) => [port.bindingName, port.typeText, port.source, port.sourceLabel])).toEqual([
+      ["name", "String", "path", "路径"],
+      ["form", "LoginForm", "form", "表单"],
+      ["auth", "Authorization<Bearer>", "header", "请求头"],
+      ["rq", "RawQuery", "query", "查询"],
+      ["rf", "RawForm", "form", "表单"],
+    ]);
+    expect(postBlock.outputs[0]).toMatchObject({ typeText: "Vec<Post>", transport: "json", transportCode: "JSON" });
+    expect(postBlock.errors).toEqual([]);
+
+    const nothing = endpoint("ep", [node], [], {
+      handler_signatures: ["pub fn ping()"],
+      handler_ports: [handlerPortFixture({ signature: "pub fn ping()", handler_name: "ping" })],
+    });
+    const nothingBlock = contractEndpointDefinition(node, nothing).blocks[0]!;
+    expect(nothingBlock.inputs).toEqual([]);
+    expect(nothingBlock.outputs).toEqual([]);
+    expect(nothingBlock.errors).toEqual([]);
+    expect(nothingBlock.hasNoInputs).toBe(true);
   });
 
-  it("端口/返回/错误只按 referenced_types 与真实 DTO label 做静态标识符匹配", () => {
+  it("不改写后端 inputs：绑定名恰为 state 的真实请求体照常显示；多 outputs/errors 原样保留", () => {
+    const node = flowNode({ id: "ep", label: "PATCH /api/state", role: "endpoint", kind: "api_endpoint" });
+    const card = endpoint("ep", [node], [], {
+      method: "PATCH",
+      path: "/api/state",
+      handler_signatures: ["fn patch(@RequestBody state: OrderStatePatch) -> Result<StatusCode, ConflictError>"],
+      handler_ports: [handlerPortFixture({
+        signature: "fn patch(@RequestBody state: OrderStatePatch) -> Result<StatusCode, ConflictError>",
+        handler_name: "patch",
+        inputs: [{ binding: "state", source: "json", type_text: "OrderStatePatch", raw_type: "OrderStatePatch", dto_id: null }],
+        outputs: [
+          { binding: null, source: "response", type_text: "StatusCode", raw_type: "StatusCode", dto_id: null },
+          { binding: null, source: "html", type_text: "String", raw_type: "Html<String>", dto_id: null },
+        ],
+        errors: [
+          { binding: null, source: "error", type_text: "ConflictError", raw_type: "ConflictError", dto_id: null },
+          { binding: null, source: "error", type_text: "ValidationError", raw_type: "ValidationError", dto_id: null },
+        ],
+      })],
+    });
+    const block = contractEndpointDefinition(node, card).blocks[0]!;
+    expect(block.inputs.map((port) => [port.bindingName, port.source, port.typeText])).toEqual([["state", "json", "OrderStatePatch"]]);
+    expect(block.outputs.map((port) => [port.typeText, port.transport])).toEqual([["StatusCode", null], ["String", "html"]]);
+    expect(block.errors.map((port) => port.typeText)).toEqual(["ConflictError", "ValidationError"]);
+  });
+
+  it("contractTypeMentionsLabel 仍用于字段摘要的完整标识符匹配（不做子串猜测）", () => {
     expect(contractTypeMentionsLabel("Vec<Post>", "Post")).toBe(true);
     expect(contractTypeMentionsLabel("Option<PostStatus>", "PostStatus")).toBe(true);
     expect(contractTypeMentionsLabel("HashMap<String, Vec<OrderTag>>", "OrderTag")).toBe(true);
     expect(contractTypeMentionsLabel("PostStatus", "Post")).toBe(false);
     expect(contractTypeMentionsLabel("AuthUser", "Auth")).toBe(false);
     expect(contractTypeMentionsLabel("StatusCode", "Status")).toBe(false);
-
-    const node = flowNode({ id: "ep", label: "GET /api/posts", role: "endpoint", kind: "api_endpoint" });
-    const signature = "pub async fn list_posts(State(state): State<AppState>, Json(payload): Json<CreatePostReq>) -> Result<Json<Vec<Post>>, PostError>";
-    const card = endpoint("ep", [node], [], {
-      handler_signatures: [signature],
-      referenced_types: [
-        { id: "dto:create", label: "CreatePostReq", kind: "struct", file: "src/post.rs", line: 1, role: "request", summary: "title: String" },
-        { id: "dto:post", label: "Post", kind: "struct", file: "src/post.rs", line: 2, role: "response", summary: "id: u64" },
-        { id: "dto:err", label: "PostError", kind: "enum", file: "src/post.rs", line: 3, role: "error", summary: "NotFound" },
-        { id: "dto:other", label: "OtherType", kind: "struct", file: "src/other.rs", line: 4, role: "reference", summary: null },
-      ],
-      flow: {
-        nodes: [
-          node,
-          flowNode({ id: "dto:create", label: "CreatePostReq", role: "dto", kind: "struct", signature: "title: String" }),
-          flowNode({ id: "dto:post", label: "Post", role: "dto", kind: "struct", signature: "id: u64" }),
-          flowNode({ id: "dto:err", label: "PostError", role: "dto", kind: "enum", signature: "NotFound" }),
-        ],
-        edges: [],
-      },
-    });
-    const block = contractEndpointDefinition(node, card).blocks[0]!;
-    expect(block.inputPorts[0]).toMatchObject({
-      extractor: "json",
-      bindingName: "payload",
-      typeText: "CreatePostReq",
-      linkedDtoLabels: ["CreatePostReq"],
-      linkedDtoIds: ["dto:create"],
-    });
-    expect(block.injectedPorts[0]!.linkedDtoLabels).toEqual([]);
-    expect(block.success).toMatchObject({
-      transport: "json",
-      typeText: "Vec<Post>",
-      linkedDtoLabels: ["Post"],
-      linkedDtoIds: ["dto:post"],
-    });
-    expect(block.error).toMatchObject({
-      typeText: "PostError",
-      linkedDtoLabels: ["PostError"],
-      linkedDtoIds: ["dto:err"],
-    });
-    // 普通 StatusCode 不含任何 DTO 标识符，不产生链接。
-    const statusPorts = contractHandlerPorts(
-      parseContractHandlerSignature("fn remove(Path(path): Path<ContentPath>) -> Result<StatusCode, AppError>"),
-      [{ id: "dto:err", label: "AppError" }, { id: "dto:path", label: "ContentPath" }],
-    );
-    expect(statusPorts.success).toMatchObject({ typeText: "StatusCode", linkedDtoLabels: [], linkedDtoIds: [] });
-    expect(statusPorts.error).toMatchObject({ linkedDtoLabels: ["AppError"], linkedDtoIds: ["dto:err"] });
-    expect(statusPorts.inputPorts[0]).toMatchObject({ linkedDtoLabels: ["ContentPath"], linkedDtoIds: ["dto:path"] });
   });
 });
 
@@ -1407,8 +1421,9 @@ describe("L3 语义化边展示：绑定名 / DTO label / HasField 真实字段�
     flowNode({ id: "dto:config", label: "Config", role: "dto", kind: "struct", file: "src/dto.rs", line: 15 }),
     flowNode({ id: "dto:truncated-parent", label: "TruncatedParent", role: "dto", kind: "struct", file: "src/dto.rs", line: 16, signature: "id: u64, metadata: Option<PostStatus>, ..." }),
   ];
-  const makeEndpoint = (signature: string) => endpoint("ep", nodes, [], {
+  const makeEndpoint = (signature: string, handlerPorts: ContractHandlerPorts[] = []) => endpoint("ep", nodes, [], {
     handler_signatures: [signature],
+    handler_ports: handlerPorts,
     referenced_types: nodes.filter((node) => node.role === "dto").map((node) => ({
       id: node.id,
       label: node.label,
@@ -1423,13 +1438,24 @@ describe("L3 语义化边展示：绑定名 / DTO label / HasField 真实字段�
     src, dst, relation: "references", contract_role: role, effect: null, modality: null,
   });
 
-  it("request 关联真实绑定名；response/error/reference 带 DTO label；无法关联时回退 DTO 或基础角色", () => {
-    const card = makeEndpoint("pub async fn login(Query(query): Query<LoginQuery>, Json(payload): Json<LoginRequest>, Path(path): Path<PostId>) -> Result<Json<AuthResponse>, AppError>");
+  it("request 按 handler_ports dto_id 显示真实 binding；response/error/reference 带 DTO label；无法关联时回退 DTO 或基础角色", () => {
+    const loginSignature = "pub async fn login(Query(query): Query<LoginQuery>, Json(payload): Json<LoginRequest>, Path(path): Path<PostId>) -> Result<Json<AuthResponse>, AppError>";
+    const card = makeEndpoint(loginSignature, [handlerPortFixture({
+      signature: loginSignature,
+      handler_name: "login",
+      inputs: [
+        { binding: "query", source: "query", type_text: "LoginQuery", raw_type: "Query<LoginQuery>", dto_id: "dto:login-query" },
+        { binding: "payload", source: "json", type_text: "LoginRequest", raw_type: "Json<LoginRequest>", dto_id: "dto:login-req" },
+        { binding: "path", source: "path", type_text: "PostId", raw_type: "Path<PostId>", dto_id: "dto:post-id" },
+      ],
+      outputs: [{ binding: null, source: "json", type_text: "AuthResponse", raw_type: "Json<AuthResponse>", dto_id: "dto:resp" }],
+      errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: "dto:err" }],
+    })]);
     const request = (dst: string) => contractDefinitionEdgePresentation(roleEdge("ep", dst, "request"), card, nodes);
     expect(request("dto:login-query")).toMatchObject({ label: "入参 · query", kind: "request", bindingName: "query", dtoLabel: "LoginQuery" });
     expect(request("dto:login-req")).toMatchObject({ label: "入参 · payload", bindingName: "payload", dtoLabel: "LoginRequest" });
     expect(request("dto:post-id")).toMatchObject({ label: "入参 · path", bindingName: "path", dtoLabel: "PostId" });
-    // signature 中不存在该 DTO → 无法关联 binding，回退 `入参 · DTO label`。
+    // handler_ports 中没有 dto_id 匹配该 DTO 的端口 → 无法关联 binding，回退 `入参 · DTO label`。
     expect(request("dto:mystery")).toMatchObject({ label: "入参 · MysteryDto", bindingName: null, dtoLabel: "MysteryDto" });
     const noNode = contractDefinitionEdgePresentation(roleEdge("ep", "dto:none", "request"), card, nodes);
     expect(noNode).toMatchObject({ label: "入参", bindingName: null, dtoLabel: null });
@@ -1442,7 +1468,12 @@ describe("L3 语义化边展示：绑定名 / DTO label / HasField 真实字段�
       .toMatchObject({ label: "引用 · AuditMeta", kind: "reference", dtoLabel: "AuditMeta" });
 
     // Json<Vec<Post>> 的返回标签使用真实 DTO label Post（不是 transport 名）。
-    const listCard = makeEndpoint("pub async fn list_posts() -> Json<Vec<Post>>");
+    const listSignature = "pub async fn list_posts() -> Json<Vec<Post>>";
+    const listCard = makeEndpoint(listSignature, [handlerPortFixture({
+      signature: listSignature,
+      handler_name: "list_posts",
+      outputs: [{ binding: null, source: "json", type_text: "Vec<Post>", raw_type: "Json<Vec<Post>>", dto_id: "dto:post" }],
+    })]);
     const listNodes = [
       ...nodes,
       flowNode({ id: "ep", label: "GET /api/posts", role: "endpoint", kind: "api_endpoint", file: "src/routes.rs", line: 20 }),
@@ -1452,6 +1483,31 @@ describe("L3 语义化边展示：绑定名 / DTO label / HasField 真实字段�
     // modality 仍保留在标签尾部。
     const mustEdge = flowEdge({ src: "ep", dst: "dto:resp", relation: "references", contract_role: "response", effect: null, modality: "must" });
     expect(contractDefinitionEdgePresentation(mustEdge, card, nodes).label).toBe("返回 · AuthResponse · Must");
+  });
+
+  it("请求边 binding 只按 handler_ports.inputs.dto_id 与边 DTO node.id 精确相等，不按 typeText/label 猜端口", () => {
+    const signature = "pub async fn batch(Json(a): Json<LoginRequest>, Query(b): Query<LoginQuery>) -> Json<AuthResponse>";
+    const card = makeEndpoint(signature, [handlerPortFixture({
+      signature,
+      handler_name: "batch",
+      inputs: [
+        // 类型文本写着 LoginRequest，但 dto_id 指向 login-query：只信 dto_id。
+        { binding: "bound-by-id", source: "json", type_text: "LoginRequest", raw_type: "Json<LoginRequest>", dto_id: "dto:login-query" },
+        // 类型文本与 DTO label 不同，但 dto_id 精确命中 login-req。
+        { binding: "real-payload", source: "param", type_text: "SomethingElse", raw_type: "SomethingElse", dto_id: "dto:login-req" },
+        // type_text 恰好等于 LoginQuery 但没有 dto_id：不按名字猜。
+        { binding: "never-guessed", source: "query", type_text: "LoginQuery", raw_type: "Query<LoginQuery>", dto_id: null },
+        // dto_id 只差大小写/后缀，不精确相等。
+        { binding: "near-miss", source: "path", type_text: "MysteryDto", raw_type: "Path<MysteryDto>", dto_id: "DTO:Mystery" },
+      ],
+    })]);
+    const request = (dst: string) => contractDefinitionEdgePresentation(roleEdge("ep", dst, "request"), card, nodes);
+    expect(request("dto:login-query")).toMatchObject({ label: "入参 · bound-by-id", bindingName: "bound-by-id" });
+    expect(request("dto:login-req")).toMatchObject({ label: "入参 · real-payload", bindingName: "real-payload" });
+    expect(request("dto:mystery")).toMatchObject({ label: "入参 · MysteryDto", bindingName: null, dtoLabel: "MysteryDto" });
+    // 传入节点池时同样只按 dto_id 匹配。
+    expect(contractDefinitionEdgePresentation(roleEdge("ep", "dto:login-req", "request"), card, nodes))
+      .toMatchObject({ label: "入参 · real-payload", bindingName: "real-payload" });
   });
 
   it("HasField 标真实字段名（完整标识符匹配）；截断/未知回退中性「字段」；枚举 payload 可匹配", () => {
@@ -1499,11 +1555,28 @@ describe("L3 端口面板与 schema 表新尺寸估算", () => {
       method: "DELETE",
       path: "/api/content/{path}",
       handler_signatures: ["pub async fn delete_content(user: AuthUser) -> StatusCode"],
+      handler_ports: [handlerPortFixture({
+        signature: "pub async fn delete_content(user: AuthUser) -> StatusCode",
+        handler_name: "delete_content",
+        inputs: [{ binding: "user", source: "param", type_text: "AuthUser", raw_type: "AuthUser", dto_id: null }],
+        outputs: [{ binding: null, source: "response", type_text: "StatusCode", raw_type: "StatusCode", dto_id: null }],
+      })],
     });
+    const fullPorts = () => [handlerPortFixture({
+      signature: deleteSignature,
+      handler_name: "delete_content",
+      inputs: [
+        { binding: "user", source: "param", type_text: "AuthUser", raw_type: "AuthUser", dto_id: null },
+        { binding: "path", source: "path", type_text: "ContentPath", raw_type: "Path<ContentPath>", dto_id: null },
+      ],
+      outputs: [{ binding: null, source: "response", type_text: "StatusCode", raw_type: "StatusCode", dto_id: null }],
+      errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: null }],
+    })];
     const full = endpoint("ep", [node], [], {
       method: "DELETE",
       path: "/api/content/{path}",
       handler_signatures: [deleteSignature],
+      handler_ports: fullPorts(),
     });
     const oneSize = contractFlowNodeSize(node, onePort);
     const fullSize = contractFlowNodeSize(node, full);
@@ -1516,15 +1589,19 @@ describe("L3 端口面板与 schema 表新尺寸估算", () => {
     expect(fullSize.height).toBeGreaterThanOrEqual(210);
     expect(fullSize.height).toBeLessThanOrEqual(225);
     expect(fullSize.height).toBe(217);
-    // 框架注入只保留在 injectedPorts 数据里，不再影响主卡尺寸；去掉 State 的同参签名高度一致。
+    // 框架注入由后端在 handler_ports 中排除，不占主卡高度/DOM；只有签名原文（含 State）不同，高度一致。
     const withoutInjected = endpoint("ep", [node], [], {
       method: "DELETE",
       path: "/api/content/{path}",
       handler_signatures: ["pub async fn delete_content(user: AuthUser, Path(path): Path<ContentPath>) -> Result<StatusCode, AppError>"],
+      handler_ports: fullPorts(),
     });
     expect(contractFlowNodeSize(node, withoutInjected).height).toBe(fullSize.height);
-    expect(contractEndpointDefinition(node, full).blocks[0]!.injectedPorts.map((port) => [port.bindingName, port.typeText]))
-      .toEqual([["state", "AppState"]]);
+    const fullBlock = contractEndpointDefinition(node, full).blocks[0]!;
+    expect(fullBlock.structured).toBe(true);
+    expect(fullBlock.inputs.map((port) => [port.bindingName, port.typeText]))
+      .toEqual([["user", "AuthUser"], ["path", "ContentPath"]]);
+    expect(fullBlock.inputs.some((port) => port.bindingName === "state" || port.typeText === "AppState")).toBe(false);
 
     const manyPorts = endpoint("ep", [node], [], {
       method: "POST",
@@ -1534,11 +1611,31 @@ describe("L3 端口面板与 schema 表新尺寸估算", () => {
         "pub async fn approve_order(State(state): State<AppState>, Extension(actor): Extension<Actor>, Path(order_id): Path<u64>, Json(payload): Json<ApproveOrderReq>, Query(flags): Query<HashMap<String, Vec<OrderTag>>>) -> Result<Json<Vec<OrderResp>>, OrderError>",
         "fn approve_order_audit(State(state): State<AppState>, Json(payload): Json<AuditPayload>) -> Result<(), AuditError>",
       ],
+      handler_ports: [
+        handlerPortFixture({
+          signature: "pub async fn approve_order(State(state): State<AppState>, Extension(actor): Extension<Actor>, Path(order_id): Path<u64>, Json(payload): Json<ApproveOrderReq>, Query(flags): Query<HashMap<String, Vec<OrderTag>>>) -> Result<Json<Vec<OrderResp>>, OrderError>",
+          handler_name: "approve_order",
+          inputs: [
+            { binding: "order_id", source: "path", type_text: "u64", raw_type: "Path<u64>", dto_id: null },
+            { binding: "payload", source: "json", type_text: "ApproveOrderReq", raw_type: "Json<ApproveOrderReq>", dto_id: null },
+            { binding: "flags", source: "query", type_text: "HashMap<String, Vec<OrderTag>>", raw_type: "Query<HashMap<String, Vec<OrderTag>>>", dto_id: null },
+          ],
+          outputs: [{ binding: null, source: "json", type_text: "Vec<OrderResp>", raw_type: "Json<Vec<OrderResp>>", dto_id: null }],
+          errors: [{ binding: null, source: "error", type_text: "OrderError", raw_type: "OrderError", dto_id: null }],
+        }),
+        handlerPortFixture({
+          signature: "fn approve_order_audit(State(state): State<AppState>, Json(payload): Json<AuditPayload>) -> Result<(), AuditError>",
+          handler_name: "approve_order_audit",
+          inputs: [{ binding: "payload", source: "json", type_text: "AuditPayload", raw_type: "Json<AuditPayload>", dto_id: null }],
+          errors: [{ binding: null, source: "error", type_text: "AuditError", raw_type: "AuditError", dto_id: null }],
+        }),
+      ],
     });
     const manySize = contractFlowNodeSize(node, manyPorts);
     expect(manySize.height).toBeGreaterThan(fullSize.height);
     expect(manySize.width).toBeLessThanOrEqual(460);
 
+    // 缺省 handler_ports 的旧夹具：只诚实展示 raw 签名块。
     const raw = endpoint("ep", [node], [], {
       method: "POST",
       path: "/api/legacy",
@@ -1546,14 +1643,29 @@ describe("L3 端口面板与 schema 表新尺寸估算", () => {
     });
     const rawSize = contractFlowNodeSize(node, raw);
     expect(rawSize.height).toBeGreaterThan(120);
+    expect(contractEndpointDefinition(node, raw).blocks[0]!.structured).toBe(false);
 
     // 极长路径/长签名仍被宽度上限约束，折行计入高度。
     const hugeSignature = `pub async fn huge(${Array.from({ length: 12 }, (_, index) => `payload_${index}: PayloadTypeWithLongName${index}`).join(", ")}) -> Result<Json<VeryLongResponseTypeName>, HugeError>`;
+    const hugeInputs = Array.from({ length: 12 }, (_, index) => ({
+      binding: `payload_${index}`,
+      source: "param" as const,
+      type_text: `PayloadTypeWithLongName${index}`,
+      raw_type: `PayloadTypeWithLongName${index}`,
+      dto_id: null,
+    }));
     const huge = endpoint("ep", [node], [], {
       method: "DELETE",
       path: "/api/" + "very-long-path-segment/".repeat(8),
       doc: "Long documentation text that must wrap rather than overflow the main contract blueprint card.",
       handler_signatures: [hugeSignature],
+      handler_ports: [handlerPortFixture({
+        signature: hugeSignature,
+        handler_name: "huge",
+        inputs: hugeInputs,
+        outputs: [{ binding: null, source: "json", type_text: "VeryLongResponseTypeName", raw_type: "Json<VeryLongResponseTypeName>", dto_id: null }],
+        errors: [{ binding: null, source: "error", type_text: "HugeError", raw_type: "HugeError", dto_id: null }],
+      })],
     });
     const hugeSize = contractFlowNodeSize(node, huge);
     expect(hugeSize.width).toBeLessThanOrEqual(460);
@@ -2550,20 +2662,30 @@ describe("L3 四段分区 ELK 布局：左入参 → 中主卡 → 右1（上 DT
       flowNode({ id: "h", label: "handle_long_request", role: "handler", kind: "function", file: longFile, line: 12345 }),
     ];
     const edges = [flowEdge({ src: "ep", dst: "h", relation: "handled_by", line: 5 })];
-    const card = endpoint("ep", nodes, edges, { method: "GET", path: "/api/long", handler_signatures: [signature] });
+    const ports = () => [handlerPortFixture({
+      signature,
+      handler_name: "handle_long_request",
+      inputs: [{ binding: "user", source: "param", type_text: "AuthUser", raw_type: "AuthUser", dto_id: null }],
+      outputs: [{ binding: null, source: "json", type_text: "OrderResp", raw_type: "Json<OrderResp>", dto_id: null }],
+      errors: [{ binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: null }],
+    })];
+    const card = endpoint("ep", nodes, edges, { method: "GET", path: "/api/long", handler_signatures: [signature], handler_ports: ports() });
     const endpointNode = nodes[0]!;
     const handlerNode = nodes[1]!;
     const size = contractFlowNodeSize(endpointNode, card);
-    // 主卡不再因 handler 名称/文件位置/注入 State 增重：同一路由签名下与无 handler 流程时尺寸完全一致。
-    const bareCard = endpoint("ep", [endpointNode], [], { method: "GET", path: "/api/long", handler_signatures: [signature] });
+    // 主卡不再因 handler 名称/文件位置/注入 State 增重：同一 handler_ports 下与无 handler 流程时尺寸完全一致。
+    const bareCard = endpoint("ep", [endpointNode], [], { method: "GET", path: "/api/long", handler_signatures: [signature], handler_ports: ports() });
     expect(size).toEqual(contractFlowNodeSize(endpointNode, bareCard));
     const injectedCard = endpoint("ep", [endpointNode], [], {
       method: "GET",
       path: "/api/long",
       handler_signatures: ["pub async fn handle_long_request(State(state): State<AppState>, user: AuthUser) -> Result<Json<OrderResp>, AppError>"],
+      handler_ports: ports(),
     });
     expect(contractFlowNodeSize(endpointNode, injectedCard)).toEqual(size);
-    expect(contractEndpointDefinition(endpointNode, injectedCard).blocks[0]!.injectedPorts).toHaveLength(1);
+    const injectedBlock = contractEndpointDefinition(endpointNode, injectedCard).blocks[0]!;
+    expect(injectedBlock.structured).toBe(true);
+    expect(injectedBlock.inputs.map((port) => [port.bindingName, port.typeText])).toEqual([["user", "AuthUser"]]);
     // 独立 handler 紧凑卡：宽 216；长路径位置在 192px 内容宽度内折成 2 行（行高 15），
     // 高度 = chrome 18 + role 20 + title 18 + sub 2×15 + gap 4 + safety 6 = 96，与 DOM 折行一致。
     expect(contractFlowNodeSize(handlerNode, card)).toEqual({ width: 216, height: 96 });

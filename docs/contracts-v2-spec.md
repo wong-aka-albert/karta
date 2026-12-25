@@ -36,7 +36,7 @@ pub fn contracts_view_with_context(
 1. **`ContractEndpointCard`**（单接口事实底账）：
    - **基础身份**：`id`（规范 ID `endpoint:http|rpc|mcp:...`）、`protocol`、`method`、`path`、`label`、`health`（`connected` / `dangling_client` / `orphan_server`）、定义 `file:line`、`domain_id`；
    - **用途与弃用**：`doc`（优先端点文档、其次 handler 文档、其次 OpenAPI `summary`，缺失留空不编造）、`deprecated`（显式源码或 IDL 废弃标记）；
-   - **处理方与数据契约（Schema / DTO）**：`handler_signatures`、`referenced_types`（含 `id / label / kind / file:line`、由语言解析器静态 AST 提取的紧凑字段/变体摘要（类似 `DbTable` 列摘要，不猜），并结合 `handler` 签名标注契约角色 `request | response | error | reference`、剥离框架注入容器包装）；同时沿图内 `Relation::HasField` 展开 1–2 跳嵌套子 DTO 节点与边，供 L3 在画布上直接绘制契约类图；
+   - **处理方与数据契约（Schema / DTO）**：`handler_signatures`、按 handler 分组的 `handler_ports`（`signature / handler_name / structured / inputs / outputs / errors`，端口含 `binding / source / type_text / raw_type / dto_id`）与 `referenced_types`（含 `id / label / kind / file:line`、字段/变体摘要及 `request | response | error | reference` 角色）。后端一次解析签名并统一驱动主卡、DTO 下划线与边标签；显式请求语法优先，普通类型仅在自身或 `HasField` 字段含进程内运行时句柄时排除，禁止参数名黑名单。嵌套 DTO 沿 `HasField` 展开 1–2 跳，单端点共享 64 唯一节点预算，遇运行时子类型停止；
    - **调用规模**：生产 `caller_count`（去重）与独立统计的 `test_caller_count`（不受排除测试开关影响，不污染生产调用计数）；
    - **下游去向 `effects`**：`reads_tables`、`writes_tables`、`emits_events`、`external_calls`（每项带 `Must | May` 模态）与 `is_pure_utility`；
    - **单接口契约图 `flow`**：除 `calls_endpoint`、`handled_by`、`calls`、`reads_table`、`writes_table`、`publishes_event` 与外调边（每条 `calls_endpoint` 保留调用边自身真实触发 `line`）外，纳入入参/返回/错误 DTO 节点与 `has_field` 嵌套边，并透传 `DbTable` 已知列摘要与 `Struct`/`Enum` 字段摘要；同一 `(src, dst, relation)` 跨多行调用保留全部触发行证据供右栏查看，但在图上**聚合为单条带计数（如 `调用 ×3`）的边**，禁止画出多条重合平行线，同时弱化/过滤纯错误构造函数噪音（如 `::new` / `::default`）；
@@ -222,8 +222,8 @@ pub fn contracts_view_with_context(
 - **后端静态提取与投影增强（Rust，全静态 AST 不猜）**：
   1. **语言解析器**（`crates/karta-rust/src/walk.rs` 及其他语言 crate 对应 `Struct`/`Enum` 提取处）：提取紧凑字段/变体摘要写入 `Node.signature`（与 `crates/karta-artifacts/src/data/orm.rs` 存表列风格一致，受长度上限约束，避免图体积膨胀）；
   2. **`crates/karta-view/src/boundaries/contracts/evidence.rs`**：
-     - 结合 `handler` 签名对 `referenced_types` 标出契约角色（`request` / `response` / `error` / `reference`），剔除框架注入容器包装；
-     - 沿图内 `Relation::HasField` 展开 1–2 跳嵌套子 DTO 节点与边进入单接口契约图载荷；
+     - 结合 `handler` 签名输出 `handler_ports` 并对 `referenced_types` 标出契约角色（`request` / `response` / `error` / `reference`）；显式请求提取器/注解优先，显式注入与顶层运行时容器排除，普通类型按图内字段运行时句柄排除；
+     - 沿图内 `Relation::HasField` 展开 1–2 跳嵌套子 DTO 节点与边进入单接口契约图载荷，单端点共享 64 唯一节点预算，运行时子类型不展开；
      - 透传 `DbTable` 已知列摘要与 `Struct`/`Enum` 字段摘要；
      - 按 `(src, dst, relation)` 聚合跨多行的重复调用边（保留全部源码触发行证据列表 + 展示计数 `call_count`），并弱化/过滤错误构造函数等纯构造噪音边。
 - **公共画布平台收口（彻底根治 `LR/TB` 反复丢失）**：

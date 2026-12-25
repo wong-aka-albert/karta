@@ -20,6 +20,20 @@ export const contractEndpointFixture: ContractEndpointCard = {
   handler_count: 1,
   domain_id: "sales",
   handler_signatures: ["fn list_orders(State(state): State<AppState>) -> Vec<Order>"],
+  handler_ports: [{
+    signature: "fn list_orders(State(state): State<AppState>) -> Vec<Order>",
+    handler_name: "list_orders",
+    structured: true,
+    inputs: [],
+    outputs: [{
+      binding: null,
+      source: "response",
+      type_text: "Vec<Order>",
+      raw_type: "Vec<Order>",
+      dto_id: null,
+    }],
+    errors: [],
+  }],
   referenced_types: [{
     id: "src/types.rs::Order",
     label: "Order",

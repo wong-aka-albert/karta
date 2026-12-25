@@ -25,7 +25,8 @@ use karta_index::{ExtractorRegistry, IndexOptions};
 use karta_model::filter::FilterOptions;
 use karta_model::{Graph, NodeKind, Relation};
 use karta_view::{
-    DomainEngineOptions, FileGraph, ReflexionOptions, compute_domains_with_spec, parse_arch_spec,
+    ContractFlowRole, ContractOptions, ContractPortSource, ContractTypeRole, DomainEngineOptions,
+    FileGraph, ReflexionOptions, compute_domains_with_spec, contracts_view, parse_arch_spec,
     reflexion_view,
 };
 
@@ -650,5 +651,91 @@ fn root_arch_spec_maps_the_real_repository_into_declared_domains() {
         serde_json::to_string(&view).expect("序列化领域视图"),
         serde_json::to_string(&second).expect("序列化领域视图"),
         "真实本仓图的领域投影不稳定"
+    );
+
+    // 6) 手写路由器的内部快照不是 HTTP DTO；普通 ApiResponse 仍保留真实响应角色。
+    let contracts = contracts_view(
+        &graph,
+        &ContractOptions {
+            limit: 500,
+            ..ContractOptions::default()
+        },
+    );
+    let status = contracts
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.id == "endpoint:http:GET:/api/status")
+        .expect("真实本仓应包含 GET /api/status");
+    assert!(
+        !status
+            .referenced_types
+            .iter()
+            .any(|ty| ty.label == "VizSnapshot"),
+        "VizSnapshot 不得作为 HTTP 入参 DTO: {:#?}",
+        status.referenced_types
+    );
+    for internal in [
+        "VizSnapshot",
+        "GraphFile",
+        "IndexManifest",
+        "SnapshotStamps",
+        "FlowSnapshotBundle",
+    ] {
+        assert!(
+            !status
+                .flow
+                .nodes
+                .iter()
+                .any(|node| node.role == ContractFlowRole::Dto && node.label == internal),
+            "内部运行时类型不得沿 HasField 展开到 L3: {internal}"
+        );
+    }
+    assert!(
+        status
+            .referenced_types
+            .iter()
+            .any(|ty| { ty.label == "ApiResponse" && ty.role == ContractTypeRole::Response }),
+        "普通响应 DTO 不得被内部上下文过滤误伤: {:#?}",
+        status.referenced_types
+    );
+    assert!(
+        status.handler_ports.iter().all(|handler| {
+            handler
+                .inputs
+                .iter()
+                .all(|port| !port.type_text.contains("VizSnapshot"))
+        }),
+        "VizSnapshot 也必须从主卡结构化入参消失: {:#?}",
+        status.handler_ports
+    );
+
+    let arch = contracts
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.id == "endpoint:http:GET:/api/view/arch")
+        .expect("真实本仓应包含 GET /api/view/arch");
+    let query = arch
+        .handler_ports
+        .iter()
+        .flat_map(|handler| handler.inputs.iter())
+        .find(|port| port.binding.as_deref() == Some("query"))
+        .expect("裸 &Query 必须保留在主卡入参");
+    assert_eq!(query.type_text, "&Query");
+    assert_eq!(query.source, ContractPortSource::Param);
+    let query_id = query.dto_id.as_ref().expect("Query 应直接链接真实 DTO");
+    assert_eq!(query_id, "crates/karta-viz-server/src/api/params.rs::Query");
+    assert!(
+        arch.referenced_types
+            .iter()
+            .any(|ty| ty.id == *query_id && ty.role == ContractTypeRole::Request),
+        "主卡 Query 与 referenced_types 必须同源: {:#?}",
+        arch.referenced_types
+    );
+    assert!(
+        arch.flow
+            .nodes
+            .iter()
+            .any(|node| node.id == *query_id && node.role == ContractFlowRole::Dto),
+        "主卡 Query 与左侧 DTO 卡必须同源"
     );
 }

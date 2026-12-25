@@ -421,6 +421,14 @@ function makeEndpoint(spec: EndpointSpec): ContractEndpointCard {
     handler_count: 1,
     domain_id: null,
     handler_signatures: [`fn ${handlerNode.label}()`],
+    handler_ports: [{
+      signature: `fn ${handlerNode.label}()`,
+      handler_name: handlerNode.label,
+      structured: true,
+      inputs: [],
+      outputs: [],
+      errors: [],
+    }],
     referenced_types: [],
     test_caller_count: 0,
     effects: { reads_tables: [], writes_tables: [], emits_events: [], external_calls: [], is_pure_utility: false },
@@ -865,6 +873,33 @@ function definitionEndpointFixture(): {
     handler_count: 2,
     domain_id: null,
     handler_signatures: [signatureMain, signatureAudit],
+    handler_ports: [
+      {
+        signature: signatureMain,
+        handler_name: "approve_order",
+        structured: true,
+        inputs: [
+          { binding: "order_id", source: "path", type_text: "u64", raw_type: "Path<u64>", dto_id: null },
+          { binding: "payload", source: "json", type_text: "ApproveOrderReq", raw_type: "Json<ApproveOrderReq>", dto_id: reqDtoId },
+        ],
+        outputs: [
+          { binding: null, source: "json", type_text: "OrderResp", raw_type: "Json<OrderResp>", dto_id: respDtoId },
+        ],
+        errors: [
+          { binding: null, source: "error", type_text: "OrderError", raw_type: "OrderError", dto_id: errorDtoId },
+        ],
+      },
+      {
+        signature: signatureAudit,
+        handler_name: "approve_order_audit",
+        structured: true,
+        inputs: [],
+        outputs: [],
+        errors: [
+          { binding: null, source: "error", type_text: "AuditError", raw_type: "AuditError", dto_id: null },
+        ],
+      },
+    ],
     referenced_types: [
       { id: reqDtoId, label: "ApproveOrderReq", kind: "struct", file: "src/dto/orders.rs", line: 12, role: "request", summary: "reason: String, notify: bool" },
       { id: respDtoId, label: "OrderResp", kind: "struct", file: "src/dto/orders.rs", line: 28, role: "response", summary: "id: u64, status: OrderStatus" },
@@ -2932,6 +2967,8 @@ describe("ContractsView 三层中栏画布", () => {
       caller_count: 0,
       test_caller_count: 0,
     };
+    // 旧合成夹具缺省 handler_ports：主卡只诚实展示 raw 签名。
+    delete rawEndpoint.handler_ports;
     const rawCard = renderEndpointCard(rawEndpoint);
     expect(rawCard.html).toContain("签名");
     expect(rawCard.html).toContain("contract-handler-raw");
@@ -2940,6 +2977,24 @@ describe("ContractsView 三层中栏画布", () => {
     expect(rawCard.html).not.toContain("无入参");
     expect(rawCard.html).not.toContain("处理函数");
     expect(rawCard.html).not.toContain("contract-io-port");
+
+    // 后端显式 structured=false 同样只展示 raw 原文，不假装结构化端口。
+    const unstructuredEndpoint: ContractEndpointCard = {
+      ...rawEndpoint,
+      handler_ports: [{
+        signature: jsSignature,
+        handler_name: "legacyApprove",
+        structured: false,
+        inputs: [],
+        outputs: [],
+        errors: [],
+      }],
+    };
+    const unstructuredCard = renderEndpointCard(unstructuredEndpoint);
+    expect(unstructuredCard.html).toContain("contract-handler-raw");
+    expect(decodeHtml(unstructuredCard.html)).toContain(jsSignature);
+    expect(unstructuredCard.html).not.toContain("无入参");
+    expect(unstructuredCard.html).not.toContain("contract-io-port");
 
     // 无任何真实 handler 签名：诚实提示，不造行。
     const noSignatureEndpoint: ContractEndpointCard = { ...rawEndpoint, handler_signatures: [] };
@@ -2980,6 +3035,179 @@ describe("ContractsView 三层中栏画布", () => {
     const danglingEdge = danglingCard.stage.edges.find((edge) => edge.source === prodCallerNode.id)!;
     expect((danglingEdge as unknown as { style?: { stroke?: string } }).style?.stroke).toBe("var(--sem-risk)");
     expect(danglingEdge.className).toContain("is-dangling");
+  });
+
+  it("L3 主卡结构化端口：裸 &Query 作为参数带下划线并显示 Query 卡；VizSnapshot 不在 inputs；Json<CreateSnapshotReq> 保留 binding/source/dto 链接；请求边按 dto_id 显示 binding", () => {
+    const endpointId = "endpoint:http:POST:/api/snapshots";
+    const routeFile = "src/routes/snapshots.rs";
+    const handlerId = `${routeFile}::create_snapshot`;
+    const queryDtoId = "src/dto/snapshots.rs::Query";
+    const createDtoId = "src/dto/snapshots.rs::CreateSnapshotReq";
+    const vizDtoId = "src/bridge.rs::VizSnapshot";
+    const respDtoId = "src/dto/snapshots.rs::SnapshotResp";
+    const group = makeGroup("group-structured", routeFile, routeFile);
+    const node = (
+      id: string,
+      label: string,
+      role: ContractFlowRole,
+      kind: ContractFlowNode["kind"],
+      line: number,
+      signature: string | null = null,
+    ): ContractFlowNode => ({ id, label, role, kind, file: routeFile, line, signature, is_test: false });
+    const nodes: ContractFlowNode[] = [
+      node(endpointId, "POST /api/snapshots", "endpoint", "api_endpoint", 10, "create_snapshot - Create snapshot"),
+      node(handlerId, "create_snapshot", "handler", "function", 20),
+      node(queryDtoId, "Query", "dto", "struct", 30, "limit: Option<u32>"),
+      node(createDtoId, "CreateSnapshotReq", "dto", "struct", 31, "name: String"),
+      node(vizDtoId, "VizSnapshot", "dto", "struct", 40, null),
+      node(respDtoId, "SnapshotResp", "dto", "struct", 32, "id: u64"),
+    ];
+    const edge = (
+      src: string,
+      dst: string,
+      relation: ContractFlowEdge["relation"],
+      contract_role: ContractFlowEdge["contract_role"],
+      line: number,
+    ): ContractFlowEdge => ({
+      src,
+      dst,
+      relation,
+      confidence: "EXTRACTED",
+      file: routeFile,
+      line,
+      effect: null,
+      modality: null,
+      call_count: 1,
+      occurrences: [{ file: routeFile, line }],
+      contract_role,
+    });
+    const signature = "pub async fn create_snapshot(State(state): State<AppState>, snapshot: &VizSnapshot, query: &Query, Json(payload): Json<CreateSnapshotReq>) -> Result<Json<SnapshotResp>, AppError>";
+    const card: ContractEndpointCard = {
+      id: endpointId,
+      protocol: "http",
+      method: "POST",
+      path: "/api/snapshots",
+      label: "POST /api/snapshots",
+      health: "connected",
+      file: routeFile,
+      line: 10,
+      signature: "create_snapshot - Create snapshot",
+      caller_count: 0,
+      handler_count: 1,
+      domain_id: null,
+      handler_signatures: [signature],
+      handler_ports: [{
+        signature,
+        handler_name: "create_snapshot",
+        structured: true,
+        inputs: [
+          { binding: "query", source: "param", type_text: "&Query", raw_type: "&Query", dto_id: queryDtoId },
+          { binding: "payload", source: "json", type_text: "CreateSnapshotReq", raw_type: "Json<CreateSnapshotReq>", dto_id: createDtoId },
+        ],
+        outputs: [
+          { binding: null, source: "json", type_text: "SnapshotResp", raw_type: "Json<SnapshotResp>", dto_id: respDtoId },
+        ],
+        errors: [],
+      }],
+      referenced_types: [
+        { id: queryDtoId, label: "Query", kind: "struct", file: routeFile, line: 30, role: "request", summary: "limit: Option<u32>" },
+        { id: createDtoId, label: "CreateSnapshotReq", kind: "struct", file: routeFile, line: 31, role: "request", summary: "name: String" },
+        { id: respDtoId, label: "SnapshotResp", kind: "struct", file: routeFile, line: 32, role: "response", summary: "id: u64" },
+      ],
+      test_caller_count: 0,
+      effects: { reads_tables: [], writes_tables: [], emits_events: [], external_calls: [], is_pure_utility: false },
+      signals: {
+        dangling_client: false,
+        zero_in_repo_callers: true,
+        zero_test_refs: true,
+        no_downstream_effects: true,
+        read_method_has_write_effect: null,
+        cross_domain_drift: [],
+        similar_endpoints: [],
+      },
+      deprecated: false,
+      doc: null,
+      group_ids: [group.id],
+      flow: {
+        nodes,
+        edges: [
+          edge(endpointId, handlerId, "handled_by", null, 11),
+          edge(endpointId, queryDtoId, "references", "request", 20),
+          edge(endpointId, createDtoId, "references", "request", 21),
+          edge(endpointId, respDtoId, "references", "response", 22),
+        ],
+      },
+    };
+    harness.data = {
+      ...dataFixture.projection,
+      groups: [group],
+      endpoints: [card],
+      total_count: 1,
+      summary: { total_endpoints: 1, connected_count: 0, dangling_client_count: 0, orphan_server_count: 1 },
+    };
+    renderView(recipe({ contractDisplay: "endpoint", contractGroup: group.id, contractEndpoint: endpointId }));
+    const stage = harness.stageProps!;
+    const renderCard = stage.nodeTypes!.contractFlowNode!;
+    const stageNode = (id: string) => stage.nodes.find((item) => item.id === id)!;
+    const cardHtml = (id: string) => renderToStaticMarkup(
+      <GraphDirectionContext.Provider value="RIGHT">
+        <ReactFlowProvider>{renderCard({ data: stageNode(id).data, selected: false })}</ReactFlowProvider>
+      </GraphDirectionContext.Provider>,
+    );
+    const decode = (fragment: string) => fragment
+      .replace(/<[^>]+>/g, "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;/g, "'");
+    const mainHtml = cardHtml(endpointId);
+    const mainText = decode(mainHtml);
+    const requestPorts = [
+      ...mainHtml.matchAll(/<li class="contract-io-port[^"]*is-request[^"]*"[^>]*>([\s\S]*?)<\/li>/g),
+    ].map((match) => ({ html: match[0], text: decode(match[1]!) }));
+    expect(requestPorts).toHaveLength(2);
+
+    // 裸 &Query：作为参数原样直显（不剥成壳名、不当注入过滤），param source 映射「参数」徽标，dto_id 决定下划线/链接，并显示 Query DTO 卡。
+    expect(requestPorts[0]!.html).toContain("extractor-param");
+    expect(requestPorts[0]!.html).toContain('data-extractor="param"');
+    expect(requestPorts[0]!.html).toContain('data-binding="query"');
+    expect(requestPorts[0]!.html).toContain("has-dto-link");
+    expect(requestPorts[0]!.html).toContain('data-linked-dto="Query"');
+    expect(requestPorts[0]!.html).toContain(">参数<");
+    expect(requestPorts[0]!.text).toContain("&Query");
+    expect(requestPorts[0]!.text).not.toContain("Query<");
+    const queryCard = cardHtml(queryDtoId);
+    expect(decode(queryCard)).toContain("Query");
+    expect(decode(queryCard)).toContain("入参结构");
+
+    // 显式 Json<CreateSnapshotReq>：binding、JSON 徽标、裸类型直显、dto_id 链接 CreateSnapshotReq。
+    expect(requestPorts[1]!.html).toContain("extractor-json");
+    expect(requestPorts[1]!.html).toContain('data-extractor="json"');
+    expect(requestPorts[1]!.html).toContain('data-binding="payload"');
+    expect(requestPorts[1]!.html).toContain("has-dto-link");
+    expect(requestPorts[1]!.html).toContain('data-linked-dto="CreateSnapshotReq"');
+    expect(requestPorts[1]!.html).toContain(">JSON<");
+    expect(requestPorts[1]!.text).toContain("payload");
+    expect(requestPorts[1]!.text).toContain("CreateSnapshotReq");
+    expect(requestPorts[1]!.html).toContain('title="Json&lt;CreateSnapshotReq&gt;"');
+
+    // VizSnapshot 是后端排除的内部上下文：不在 inputs、不在主卡 DOM（连签名原文也不漏出）。
+    expect(mainText).not.toContain("VizSnapshot");
+    expect(mainText).not.toContain("State");
+    expect(mainText).not.toContain("AppState");
+    expect(mainText).not.toContain("无入参");
+    expect(stage.edges.some((edge) => edge.source === vizDtoId || edge.target === vizDtoId)).toBe(false);
+
+    // 请求语义边展示方向 dto → 主卡，binding 只按 dto_id 与 inputs 精确匹配。
+    const queryEdge = stage.edges.find((edge) => edge.source === queryDtoId)!;
+    const createEdge = stage.edges.find((edge) => edge.source === createDtoId)!;
+    expect(queryEdge.target).toBe(endpointId);
+    expect(createEdge.target).toBe(endpointId);
+    expect((queryEdge as unknown as { label?: string }).label).toBe("入参 · query");
+    expect((createEdge as unknown as { label?: string }).label).toBe("入参 · payload");
+    const responseEdge = stage.edges.find((edge) => edge.target === respDtoId)!;
+    expect((responseEdge as unknown as { label?: string }).label).toBe("返回 · SnapshotResp");
   });
 
   it("L3 单处理方真实 Halo posts：独立保留 list_posts 节点（主卡无 handler 名称/位置/INJECT/叠词），入参边反向仍标真实绑定，handler 下游/证据/点击精确；13 节点显示 MiniMap", () => {
@@ -3235,6 +3463,22 @@ describe("ContractsView 三层中栏画布", () => {
       file: attachmentFile,
       line: 121,
       handler_signatures: ["pub async fn upload_attachment( State(state): State<AppState>, user: AuthUser, Query(query): Query<UploadQuery>, mut multipart: Multipart, ) -> Result<Json<Value>, AppError>"],
+      handler_ports: [{
+        signature: "pub async fn upload_attachment( State(state): State<AppState>, user: AuthUser, Query(query): Query<UploadQuery>, mut multipart: Multipart, ) -> Result<Json<Value>, AppError>",
+        handler_name: "upload_attachment",
+        structured: true,
+        inputs: [
+          { binding: "user", source: "param", type_text: "AuthUser", raw_type: "AuthUser", dto_id: authId },
+          { binding: "query", source: "query", type_text: "UploadQuery", raw_type: "Query<UploadQuery>", dto_id: queryId },
+          { binding: "multipart", source: "multipart", type_text: "Multipart", raw_type: "Multipart", dto_id: null },
+        ],
+        outputs: [
+          { binding: null, source: "json", type_text: "Value", raw_type: "Json<Value>", dto_id: valueId },
+        ],
+        errors: [
+          { binding: null, source: "error", type_text: "AppError", raw_type: "AppError", dto_id: appErrorId },
+        ],
+      }],
       referenced_types: [
         { id: authId, label: "AuthUser", kind: "struct", file: "crates/halo-app/src/auth.rs", line: 19, role: "request", summary: "id: String" },
         { id: queryId, label: "UploadQuery", kind: "struct", file: attachmentFile, line: 20, role: "request", summary: "path: Option<String>" },

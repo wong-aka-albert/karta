@@ -1108,6 +1108,41 @@ export interface ContractGroupEdge {
 /** 契约类型在 handler 签名中的静态位置语义；无法判定时保持 `reference`，不按名字猜测。 */
 export type ContractTypeRole = "request" | "response" | "error" | "reference";
 
+/** 结构化端口的传输/位置来源；由后端签名语法确定，前端不再拆解签名。 */
+export type ContractPortSource =
+  | "path"
+  | "query"
+  | "json"
+  | "form"
+  | "multipart"
+  | "header"
+  | "param"
+  | "response"
+  | "html"
+  | "error";
+
+/** 一个可直接渲染的输入/输出/错误端口。 */
+export interface ContractPort {
+  binding: string | null;
+  source: ContractPortSource;
+  /** 去掉显式传输外壳后的类型；无泛型裸类型保留原文（如 `&Query`）。 */
+  type_text: string;
+  /** 参数或返回位置上的原始类型文本。 */
+  raw_type: string;
+  /** 最终保留的真实 DTO 节点；内部类型、未知类型与多义未决引用为 `null`。 */
+  dto_id: string | null;
+}
+
+/** 一个 handler 的完整契约端口；多处理方之间不混合参数顺序。 */
+export interface ContractHandlerPorts {
+  signature: string;
+  handler_name: string;
+  structured: boolean;
+  inputs: ContractPort[];
+  outputs: ContractPort[];
+  errors: ContractPort[];
+}
+
 export interface ContractTypeRef {
   id: string;
   label: string;
@@ -1223,6 +1258,13 @@ export interface ContractEndpointCard {
   handler_count: number;
   domain_id: string | null;
   handler_signatures: string[];
+  /**
+   * 后端一次解析得到的结构化端口；主卡、DTO 链接与请求边 binding 共用这一事实源。
+   *
+   * 真实后端总会输出该字段；旧合成夹具缺省（或为空且仍有 raw 签名）时前端只诚实展示 raw 签名，
+   * 绝不自行解析签名或猜测端口。
+   */
+  handler_ports?: ContractHandlerPorts[];
   referenced_types: ContractTypeRef[];
   test_caller_count: number;
   effects: ContractEffectProfile;

@@ -284,7 +284,7 @@ describe("工作台重建后的布局契约", () => {
     expect(contracts).toContain("contract-handler-raw");
     expect(contracts).toContain('<span className="contract-io-label">签名</span>');
     expect(contracts).toContain("contract-raw-signature");
-    expect(contracts).toContain("port.extractorLabel");
+    expect(contracts).toContain("port.sourceLabel");
     expect(contracts).not.toContain("port.extractorCode");
 
     // 展示模型纯函数：保留全部真实节点与边（含每个独立 handler 与 handled_by），不造 handler 合并字段；

@@ -68,7 +68,7 @@ import {
   visibleContractEndpoints,
   type ContractBadge,
   type ContractDefinitionEdgePresentation,
-  type ContractInputPort,
+  type ContractPortView,
 } from "./contractsDiagnostic";
 import {
   buildContractOverview,
@@ -367,18 +367,18 @@ function LinkedTypeText({ text, labels }: { text: string; labels: readonly strin
   return <>{parts}</>;
 }
 
-function ContractInputPortRow({ port, mode }: { port: ContractInputPort; mode: "request" | "injected" }) {
-  const linked = port.linkedDtoLabels.length > 0;
+function ContractInputPortRow({ port }: { port: ContractPortView }) {
+  const linked = port.dtoId !== null;
   return (
     <li
-      className={`contract-io-port is-${mode} extractor-${port.extractor}${linked ? " has-dto-link" : ""}`}
-      data-extractor={port.extractor}
+      className={`contract-io-port is-request extractor-${port.source}${linked ? " has-dto-link" : ""}`}
+      data-extractor={port.source}
       data-binding={port.bindingName ?? ""}
-      data-port-kind={mode}
-      {...(linked ? { "data-linked-dto": port.linkedDtoLabels.join(",") } : {})}
+      data-port-kind="request"
+      {...(linked && port.dtoLabel !== null ? { "data-linked-dto": port.dtoLabel } : {})}
     >
-      <span className="contract-port-extractor" title={port.extractorLabel} aria-label={`提取方式 ${port.extractorLabel}`}>
-        {port.extractorLabel}
+      <span className="contract-port-extractor" title={port.sourceLabel} aria-label={`提取方式 ${port.sourceLabel}`}>
+        {port.sourceLabel}
       </span>
       <span className={`contract-port-binding${port.bindingName ? "" : " is-missing"}`}>
         {port.bindingName ?? "—"}
@@ -386,6 +386,35 @@ function ContractInputPortRow({ port, mode }: { port: ContractInputPort; mode: "
       <span className="contract-port-arrow" aria-hidden="true">→</span>
       <span className="contract-port-type" title={port.rawType || port.typeText}>{port.typeText}</span>
     </li>
+  );
+}
+
+function ContractOutputPort({
+  port,
+  tone,
+}: {
+  port: ContractPortView;
+  tone: "response" | "error";
+}) {
+  const linked = port.dtoId !== null;
+  const className = tone === "response"
+    ? `contract-output-port is-response${port.transport ? ` transport-${port.transport}` : ""}${linked ? " has-dto-link" : ""}`
+    : `contract-output-port is-error${linked ? " has-dto-link" : ""}`;
+  return (
+    <div
+      className={className}
+      {...(tone === "response" ? { "data-transport": port.transport ?? "none" } : {})}
+      {...(linked && port.dtoLabel !== null ? { "data-linked-dto": port.dtoLabel } : {})}
+    >
+      {tone === "response" && port.transportCode && (
+        <span
+          className="contract-port-extractor"
+          title={port.transportLabel ?? ""}
+          aria-label={`响应方式 ${port.transportLabel ?? port.transportCode}`}
+        >{port.transportCode}</span>
+      )}
+      <span className="contract-port-type" title={port.rawType || port.typeText}>{port.typeText}</span>
+    </div>
   );
 }
 
@@ -435,10 +464,10 @@ function DefinitionCardBody({
                   <div className="contract-io-heading">
                     <span className="contract-io-label">入参</span>
                   </div>
-                  {block.inputPorts.length > 0 ? (
+                  {block.inputs.length > 0 ? (
                     <ul className="contract-io-ports" aria-label="客户端入参端口">
-                      {block.inputPorts.map((port, index) => (
-                        <ContractInputPortRow key={`${port.raw}:${index}`} port={port} mode="request" />
+                      {block.inputs.map((port, index) => (
+                        <ContractInputPortRow key={`${port.rawType}:${port.bindingName ?? ""}:${index}`} port={port} />
                       ))}
                     </ul>
                   ) : (
@@ -448,37 +477,23 @@ function DefinitionCardBody({
                 <div className="contract-io-outputs" data-io="output">
                   <div className="contract-output-row is-return">
                     <span className="contract-io-label">返回</span>
-                    {block.success ? (
-                      <div
-                        className={`contract-output-port is-response${block.success.transport ? ` transport-${block.success.transport}` : ""}${block.success.linkedDtoLabels.length > 0 ? " has-dto-link" : ""}`}
-                        data-transport={block.success.transport ?? "none"}
-                        {...(block.success.linkedDtoLabels.length > 0
-                          ? { "data-linked-dto": block.success.linkedDtoLabels.join(",") }
-                          : {})}
-                      >
-                        {block.success.transportCode && (
-                          <span
-                            className="contract-port-extractor"
-                            title={block.success.transportLabel ?? ""}
-                            aria-label={`响应方式 ${block.success.transportLabel ?? block.success.transportCode}`}
-                          >{block.success.transportCode}</span>
-                        )}
-                        <span className="contract-port-type" title={block.success.rawType}>{block.success.typeText}</span>
+                    {block.outputs.length > 0 ? (
+                      <div className="contract-output-ports">
+                        {block.outputs.map((port, index) => (
+                          <ContractOutputPort key={`${port.rawType}:${index}`} port={port} tone="response" />
+                        ))}
                       </div>
                     ) : (
                       <span className="contract-io-none">无返回</span>
                     )}
                   </div>
-                  {block.error && (
+                  {block.errors.length > 0 && (
                     <div className="contract-output-row is-error">
                       <span className="contract-io-label">错误</span>
-                      <div
-                        className={`contract-output-port is-error${block.error.linkedDtoLabels.length > 0 ? " has-dto-link" : ""}`}
-                        {...(block.error.linkedDtoLabels.length > 0
-                          ? { "data-linked-dto": block.error.linkedDtoLabels.join(",") }
-                          : {})}
-                      >
-                        <span className="contract-port-type" title={block.error.raw}>{block.error.typeText}</span>
+                      <div className="contract-output-ports">
+                        {block.errors.map((port, index) => (
+                          <ContractOutputPort key={`${port.rawType}:${index}`} port={port} tone="error" />
+                        ))}
                       </div>
                     </div>
                   )}

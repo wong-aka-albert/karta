@@ -26,6 +26,46 @@ pub enum ContractTypeRole {
     Reference,
 }
 
+/// 结构化端口的传输/位置来源；由后端签名语法确定，前端不再拆解签名。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractPortSource {
+    Path,
+    Query,
+    Json,
+    Form,
+    Multipart,
+    Header,
+    Param,
+    Response,
+    Html,
+    Error,
+}
+
+/// 一个可直接渲染的输入/输出/错误端口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractPort {
+    pub binding: Option<String>,
+    pub source: ContractPortSource,
+    /// 去掉显式传输外壳后的类型；无泛型裸类型保留原文（如 `&Query`）。
+    pub type_text: String,
+    /// 参数或返回位置上的原始类型文本。
+    pub raw_type: String,
+    /// 最终保留的真实 DTO 节点；内部类型、未知类型与多义未决引用为 `None`。
+    pub dto_id: Option<NodeId>,
+}
+
+/// 一个 handler 的完整契约端口；多处理方之间不混合参数顺序。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractHandlerPorts {
+    pub signature: String,
+    pub handler_name: String,
+    pub structured: bool,
+    pub inputs: Vec<ContractPort>,
+    pub outputs: Vec<ContractPort>,
+    pub errors: Vec<ContractPort>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractTypeRef {
     pub id: NodeId,
@@ -164,6 +204,7 @@ pub(super) struct EndpointEvidence {
     pub domain_label: Option<String>,
     pub tables: Vec<String>,
     pub handler_signatures: Vec<String>,
+    pub handler_ports: Vec<ContractHandlerPorts>,
     pub referenced_types: Vec<ContractTypeRef>,
     pub test_caller_count: usize,
     pub deprecated: bool,
@@ -300,6 +341,7 @@ fn endpoint_evidence(
             handler_signatures.insert(signature.clone());
             handler_facts.push(HandlerSignatureFact {
                 signature: signature.clone(),
+                handler_name: node.label.clone(),
                 language: node.language.clone(),
             });
         }
@@ -409,7 +451,7 @@ fn endpoint_evidence(
         }
     }
 
-    let classification = apply_signature_roles(&handler_facts, &mut referenced_types);
+    let classification = apply_signature_roles(graph, &handler_facts, &mut referenced_types);
     if !classification.excluded_ids.is_empty() {
         referenced_types = referenced_types
             .into_iter()
@@ -467,6 +509,7 @@ fn endpoint_evidence(
         domain_label,
         tables: feature_set.tables.iter().cloned().collect(),
         handler_signatures: handler_signatures.into_iter().collect(),
+        handler_ports: classification.handler_ports,
         referenced_types: referenced_types.into_values().collect(),
         test_caller_count: tests.len(),
         deprecated,
@@ -1117,6 +1160,9 @@ fn flow_edge_from_contract(edge: &ContractEdge) -> ContractFlowEdge {
     }
 }
 
+/// 单端点嵌套 DTO 的唯一节点预算；直接签名类型不计入，防止内部模型扇出撑爆 L3。
+const MAX_DTO_EXPANSION_NODES: usize = 64;
+
 fn is_dto_kind(kind: NodeKind) -> bool {
     matches!(
         kind,
@@ -1143,6 +1189,7 @@ fn is_real_dto_node(node: &Node) -> bool {
 
 /// 为每个直接引用的真实 DTO 构造 endpoint→DTO 语义边（角色取自签名归类），
 /// 并沿图内 `HasField` 展开 1–2 跳嵌套子 DTO（根为第 0 跳，最多到第 2 跳）。
+/// 所有根共享同一访问集与 64 节点预算，多个 DTO 不能叠加放大。
 fn insert_dto_flow(
     graph: &Graph,
     candidate: &Candidate,
@@ -1151,6 +1198,8 @@ fn insert_dto_flow(
     non_dto_names: &OrderedSet<String>,
     flow: &mut LocalFlowBuilder,
 ) {
+    let mut visited = OrderedSet::new();
+    let mut remaining = MAX_DTO_EXPANSION_NODES;
     for ty in referenced_types.values() {
         if !is_dto_kind(ty.kind) || non_dto_names.contains(&ty.label) {
             continue;
@@ -1188,7 +1237,14 @@ fn insert_dto_flow(
             occurrences: locations,
             contract_role: Some(ty.role),
         });
-        expand_dto_fields(graph, flow, node, non_dto_names);
+        expand_dto_fields(
+            graph,
+            flow,
+            node,
+            non_dto_names,
+            &mut visited,
+            &mut remaining,
+        );
     }
 }
 
@@ -1197,29 +1253,40 @@ fn expand_dto_fields(
     flow: &mut LocalFlowBuilder,
     root: &Node,
     non_dto_names: &OrderedSet<String>,
+    visited: &mut OrderedSet<NodeId>,
+    remaining: &mut usize,
 ) {
-    let mut visited: OrderedSet<NodeId> = OrderedSet::new();
     let mut queue: VecDeque<(NodeId, u32)> = VecDeque::new();
     visited.insert(root.id.clone());
     queue.push_back((root.id.clone(), 0));
     while let Some((current, depth)) = queue.pop_front() {
-        if depth >= 2 {
+        if depth >= 2 || *remaining == 0 {
             continue;
         }
         for edge in graph.out_edges(&current) {
+            if *remaining == 0 {
+                break;
+            }
             if edge.relation != Relation::HasField {
                 continue;
             }
             let Some(target) = graph.node(&edge.dst) else {
                 continue;
             };
-            if !is_real_dto_node(target) || non_dto_names.contains(&target.label) {
+            if !is_real_dto_node(target)
+                || non_dto_names.contains(&target.label)
+                || is_internal_runtime_type(graph, &target.id)
+            {
                 continue;
+            }
+            let next_depth = depth + 1;
+            let newly_visited = visited.insert(target.id.clone());
+            if newly_visited {
+                *remaining = remaining.saturating_sub(1);
             }
             flow.insert_dto_node(target);
             flow.insert_graph_edge(edge, None, None, None);
-            let next_depth = depth + 1;
-            if visited.insert(target.id.clone()) && next_depth < 2 {
+            if newly_visited && next_depth < 2 {
                 queue.push_back((target.id.clone(), next_depth));
             }
         }
@@ -1229,6 +1296,7 @@ fn expand_dto_fields(
 #[derive(Debug, Clone)]
 struct HandlerSignatureFact {
     signature: String,
+    handler_name: String,
     language: Option<String>,
 }
 
@@ -1238,6 +1306,7 @@ struct RoleClassification {
     excluded_ids: OrderedSet<NodeId>,
     /// 语法包装/框架对象名：即使真实图内有同名类型节点，也不当作契约 DTO。
     non_dto_names: OrderedSet<String>,
+    handler_ports: Vec<ContractHandlerPorts>,
 }
 
 #[derive(Debug)]
@@ -1246,11 +1315,24 @@ struct SignatureAssignment {
     role: ContractTypeRole,
 }
 
+#[derive(Debug, Clone)]
+struct SignaturePortFact {
+    binding: Option<String>,
+    source: ContractPortSource,
+    type_text: String,
+    raw_type: String,
+    explicit_request: bool,
+}
+
 #[derive(Debug, Default)]
 struct SignatureFacts {
     assignments: Vec<SignatureAssignment>,
     injected: OrderedSet<String>,
     wrappers: OrderedSet<String>,
+    inputs: Vec<SignaturePortFact>,
+    outputs: Vec<SignaturePortFact>,
+    errors: Vec<SignaturePortFact>,
+    structured: bool,
 }
 
 /// 多 handler 对同一类型角色不一致时的确定性合并：Error > Response > Request > Reference。
@@ -1264,13 +1346,154 @@ fn role_priority(role: ContractTypeRole) -> u8 {
     }
 }
 
+fn is_runtime_handle_identifier(name: &str) -> bool {
+    name.starts_with("Atomic")
+        || matches!(
+            name,
+            "Arc"
+                | "Rc"
+                | "Mutex"
+                | "RwLock"
+                | "RefCell"
+                | "SystemTime"
+                | "Instant"
+                | "PathBuf"
+                | "File"
+                | "TcpStream"
+                | "Sender"
+                | "Receiver"
+                | "Pool"
+                | "Connection"
+                | "WaitGroup"
+        )
+}
+
+fn contains_runtime_handle(text: &str) -> bool {
+    tokenize_type(text)
+        .iter()
+        .any(|token| matches!(token, TypeToken::Ident(name) if is_runtime_handle_identifier(name)))
+}
+
+/// 无包装普通类型只按图内字段事实判内部状态；不看参数名，也不看类型名后缀。
+fn is_internal_runtime_type(graph: &Graph, id: &str) -> bool {
+    let Some(node) = graph.node(id) else {
+        return false;
+    };
+    if node.kind != NodeKind::Enum
+        && node
+            .signature
+            .as_deref()
+            .is_some_and(contains_runtime_handle)
+    {
+        return true;
+    }
+    graph.out_edges(id).any(|edge| {
+        edge.relation == Relation::HasField
+            && graph.node(&edge.dst).is_some_and(|field| {
+                is_runtime_handle_identifier(&field.label)
+                    || field
+                        .signature
+                        .as_deref()
+                        .is_some_and(contains_runtime_handle)
+            })
+    })
+}
+
+fn type_mentions(text: &str) -> Vec<Vec<String>> {
+    let tokens = tokenize_type(text);
+    let mut mentions = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let TypeToken::Ident(first) = &tokens[index] else {
+            index += 1;
+            continue;
+        };
+        let mut path = vec![first.clone()];
+        index += 1;
+        while matches!(tokens.get(index), Some(TypeToken::PathSep)) {
+            let Some(TypeToken::Ident(next)) = tokens.get(index + 1) else {
+                break;
+            };
+            path.push(next.clone());
+            index += 2;
+        }
+        if !path
+            .last()
+            .is_some_and(|name| is_primitive_or_keyword(name))
+        {
+            mentions.push(path);
+        }
+    }
+    mentions
+}
+
+fn port_dto_id(
+    port: &SignaturePortFact,
+    referenced_types: &OrderedMap<NodeId, ContractTypeRef>,
+    excluded_ids: &OrderedSet<NodeId>,
+) -> Option<NodeId> {
+    for mention in type_mentions(&port.type_text) {
+        for id in matching_type_ids(referenced_types, &mention) {
+            if !excluded_ids.contains(&id)
+                && referenced_types
+                    .get(&id)
+                    .is_some_and(|ty| is_dto_kind(ty.kind))
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn port_is_excluded(
+    port: &SignaturePortFact,
+    referenced_types: &OrderedMap<NodeId, ContractTypeRef>,
+    excluded_ids: &OrderedSet<NodeId>,
+) -> bool {
+    !port.explicit_request
+        && type_mentions(&port.type_text).iter().any(|mention| {
+            matching_type_ids(referenced_types, mention)
+                .iter()
+                .any(|id| excluded_ids.contains(id))
+        })
+}
+
+fn materialize_port(
+    port: &SignaturePortFact,
+    referenced_types: &OrderedMap<NodeId, ContractTypeRef>,
+    excluded_ids: &OrderedSet<NodeId>,
+) -> ContractPort {
+    ContractPort {
+        binding: port.binding.clone(),
+        source: port.source,
+        type_text: port.type_text.clone(),
+        raw_type: port.raw_type.clone(),
+        dto_id: port_dto_id(port, referenced_types, excluded_ids),
+    }
+}
+
+fn materialize_ports(
+    ports: &[SignaturePortFact],
+    referenced_types: &OrderedMap<NodeId, ContractTypeRef>,
+    excluded_ids: &OrderedSet<NodeId>,
+) -> Vec<ContractPort> {
+    ports
+        .iter()
+        .filter(|port| !port_is_excluded(port, referenced_types, excluded_ids))
+        .map(|port| materialize_port(port, referenced_types, excluded_ids))
+        .collect()
+}
+
 fn apply_signature_roles(
+    graph: &Graph,
     handlers: &[HandlerSignatureFact],
     referenced_types: &mut OrderedMap<NodeId, ContractTypeRef>,
 ) -> RoleClassification {
     let mut roles: OrderedMap<NodeId, ContractTypeRole> = OrderedMap::new();
     let mut injected: OrderedSet<String> = OrderedSet::new();
     let mut wrappers: OrderedSet<String> = OrderedSet::new();
+    let mut parsed = Vec::with_capacity(handlers.len());
     for handler in handlers {
         let facts = signature_facts(&handler.signature, handler.language.as_deref());
         injected.extend(facts.injected.iter().cloned());
@@ -1283,27 +1506,51 @@ fn apply_signature_roles(
                 }
             }
         }
+        parsed.push((handler, facts));
     }
+
+    // 显式请求语法优先于图结构过滤：Json(snapshot) / @RequestBody state 永不因字段误杀。
+    let mut explicit_request_ids = OrderedSet::new();
+    for (_, facts) in &parsed {
+        for port in facts.inputs.iter().filter(|port| port.explicit_request) {
+            for mention in type_mentions(&port.type_text) {
+                explicit_request_ids.extend(matching_type_ids(referenced_types, &mention));
+            }
+        }
+    }
+
     let mut excluded_ids = OrderedSet::new();
     let mut non_dto_names = wrappers;
     for (id, ty) in referenced_types.iter_mut() {
         if let Some(role) = roles.get(id) {
             ty.role = *role;
         }
-        // 外层 Router/框架装配包装即使作为普通引用出现在 referenced_types，只要没有真实
-        // 契约角色（仍是 Reference）就必须剔除，不能留下假 DTO。
         if is_response_assembly_wrapper(&ty.label) {
             non_dto_names.insert(ty.label.clone());
         }
-        if ty.role == ContractTypeRole::Reference
-            && (injected.contains(&ty.label) || non_dto_names.contains(&ty.label))
+        if (ty.role == ContractTypeRole::Reference
+            && (injected.contains(&ty.label) || non_dto_names.contains(&ty.label)))
+            || (!explicit_request_ids.contains(id) && is_internal_runtime_type(graph, id))
         {
             excluded_ids.insert(id.clone());
         }
     }
+
+    let handler_ports = parsed
+        .into_iter()
+        .map(|(handler, facts)| ContractHandlerPorts {
+            signature: handler.signature.clone(),
+            handler_name: handler.handler_name.clone(),
+            structured: facts.structured,
+            inputs: materialize_ports(&facts.inputs, referenced_types, &excluded_ids),
+            outputs: materialize_ports(&facts.outputs, referenced_types, &excluded_ids),
+            errors: materialize_ports(&facts.errors, referenced_types, &excluded_ids),
+        })
+        .collect();
     RoleClassification {
         excluded_ids,
         non_dto_names,
+        handler_ports,
     }
 }
 
@@ -1392,6 +1639,8 @@ enum WrapperKind {
     /// 框架路由装配/注入容器（`Router<T>`、`axum::Router<T>`、`utoipa_router` 别名等）。
     ResponseAssembly,
     FrameworkRequest,
+    /// 进程内共享/同步容器，不具备跨边界 DTO 语义。
+    RuntimeContainer,
     None,
 }
 
@@ -1412,12 +1661,14 @@ fn wrapper_kind(name: &str) -> WrapperKind {
         "Path" | "Query" | "Json" | "Form" | "Multipart" | "RawForm" | "RawQuery" | "NdJson"
         | "TypedHeader" => WrapperKind::RequestExtractor,
         "State" | "Extension" | "ConnectInfo" => WrapperKind::Injection,
-        "Option" | "Vec" | "Box" | "Arc" | "Rc" | "Cow" | "Pin" | "Ref" | "RefMut" | "Mutex"
-        | "RwLock" | "Cell" | "HashMap" | "BTreeMap" | "Map" | "HashSet" | "BTreeSet"
-        | "VecDeque" | "LinkedList" | "Array" | "List" | "Set" | "Dict" | "Mapping"
-        | "Sequence" | "Iterable" | "Iterator" | "Collection" | "Optional" | "Union"
-        | "Promise" | "Observable" | "Future" | "CompletableFuture" | "CompletionStage"
-        | "Mono" | "Flux" | "Task" | "IO" | "Deferred" | "Either" | "Tuple" => {
+        "Arc" | "Rc" | "Ref" | "RefMut" | "Mutex" | "RwLock" | "Cell" => {
+            WrapperKind::RuntimeContainer
+        }
+        "Option" | "Vec" | "Box" | "Cow" | "Pin" | "HashMap" | "BTreeMap" | "Map" | "HashSet"
+        | "BTreeSet" | "VecDeque" | "LinkedList" | "Array" | "List" | "Set" | "Dict"
+        | "Mapping" | "Sequence" | "Iterable" | "Iterator" | "Collection" | "Optional"
+        | "Union" | "Promise" | "Observable" | "Future" | "CompletableFuture"
+        | "CompletionStage" | "Mono" | "Flux" | "Task" | "IO" | "Deferred" | "Either" | "Tuple" => {
             WrapperKind::Transparent
         }
         "Annotated" => WrapperKind::Annotated,
@@ -1570,6 +1821,7 @@ fn signature_facts(signature: &str, language: Option<&str>) -> SignatureFacts {
     let Some((open, close)) = locate_param_parens(&chars, syntax) else {
         return facts;
     };
+    facts.structured = true;
     let params: String = chars[open + 1..close].iter().collect();
     for raw in split_top_level_chars(&params, ',') {
         classify_param(&raw, syntax, &mut facts);
@@ -2105,6 +2357,192 @@ fn java_top_level_type_before_name(chars: &[char]) -> Option<String> {
     }
 }
 
+#[derive(Debug)]
+struct OuterTypeShape {
+    head: String,
+    inner: Option<String>,
+}
+
+/// 只识别最外层路径与泛型；没有真实泛型内参时 `inner=None`，裸 Query/Form 不被剥壳。
+fn outer_type_shape(text: &str) -> Option<OuterTypeShape> {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let mut index = skip_ws(&chars, 0);
+    loop {
+        if matches!(chars.get(index), Some('&' | '*' | '?' | '!')) {
+            index = skip_ws(&chars, index + 1);
+            continue;
+        }
+        if chars.get(index) == Some(&'\'')
+            && let Some(next) = skip_quoted_or_lifetime(&chars, index)
+        {
+            index = skip_ws(&chars, next);
+            continue;
+        }
+        let end = skip_identifier(&chars, index);
+        if end > index {
+            let word: String = chars[index..end].iter().collect();
+            if matches!(word.as_str(), "mut" | "const" | "ref" | "readonly") {
+                index = skip_ws(&chars, end);
+                continue;
+            }
+        }
+        break;
+    }
+    let start = index;
+    let end = skip_identifier(&chars, start);
+    if end == start {
+        return None;
+    }
+    let mut head: String = chars[start..end].iter().collect();
+    index = end;
+    loop {
+        let separator = matches!(chars.get(index), Some(':' | '.' | '\\'));
+        if !separator {
+            break;
+        }
+        let next = if chars.get(index) == Some(&':') && chars.get(index + 1) == Some(&':') {
+            index + 2
+        } else if chars.get(index) == Some(&':') {
+            break;
+        } else {
+            index + 1
+        };
+        let end = skip_identifier(&chars, next);
+        if end == next {
+            break;
+        }
+        head = chars[next..end].iter().collect();
+        index = end;
+    }
+    index = skip_ws(&chars, index);
+    let inner = if chars.get(index) == Some(&'<') {
+        matching_delim(&chars, index).map(|close| chars[index + 1..close].iter().collect())
+    } else {
+        None
+    };
+    Some(OuterTypeShape { head, inner })
+}
+
+fn simple_binding(pattern: &str) -> Option<String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let start = skip_leading_annotations(&chars, 0);
+    let text = chars[start..].iter().collect::<String>();
+    let mut text = text.trim();
+    for prefix in ["mut ", "ref ", "final "] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim_start();
+        }
+    }
+    if let Some(open) = text.find('(')
+        && text.ends_with(')')
+    {
+        let inner = text[open + 1..text.len() - 1].trim();
+        return simple_binding(inner);
+    }
+    (!text.is_empty() && text.chars().all(is_ident_char)).then(|| text.to_string())
+}
+
+fn java_binding(chars: &[char]) -> Option<String> {
+    let cleaned = strip_java_annotations_and_modifiers(chars);
+    let text: String = cleaned.iter().collect();
+    simple_binding(text.split_whitespace().last()?)
+}
+
+fn go_binding(chars: &[char]) -> Option<String> {
+    let text: String = chars.iter().collect();
+    let mut parts = text.split_whitespace();
+    let first = parts.next()?;
+    parts.next()?;
+    simple_binding(first)
+}
+
+fn explicit_request_source(raw: &str, default_expr: Option<&str>) -> Option<ContractPortSource> {
+    for (needle, source) in [
+        ("@RequestBody", ContractPortSource::Json),
+        ("@RequestParam", ContractPortSource::Query),
+        ("@PathVariable", ContractPortSource::Path),
+        ("@RequestHeader", ContractPortSource::Header),
+        ("@Body", ContractPortSource::Json),
+        ("@Query", ContractPortSource::Query),
+        ("@Param", ContractPortSource::Path),
+    ] {
+        if raw.contains(needle) {
+            return Some(source);
+        }
+    }
+    for (needle, source) in [
+        ("Body(", ContractPortSource::Json),
+        ("Query(", ContractPortSource::Query),
+        ("Path(", ContractPortSource::Path),
+        ("Header(", ContractPortSource::Header),
+    ] {
+        if default_expr.is_some_and(|expr| expr.contains(needle)) {
+            return Some(source);
+        }
+    }
+    None
+}
+
+fn is_injection_annotation(raw: &str) -> bool {
+    ["@Autowired", "@Inject"]
+        .iter()
+        .any(|annotation| raw.contains(annotation))
+}
+
+fn record_input_port(
+    raw: &str,
+    binding: Option<String>,
+    type_text: &str,
+    default_expr: Option<&str>,
+    facts: &mut SignatureFacts,
+) {
+    let raw_type = type_text.trim();
+    if raw_type.is_empty() {
+        return;
+    }
+    let shape = outer_type_shape(raw_type);
+    if shape.as_ref().is_some_and(|shape| {
+        matches!(
+            wrapper_kind(&shape.head),
+            WrapperKind::FrameworkRequest
+                | WrapperKind::RuntimeContainer
+                | WrapperKind::ResponseAssembly
+        ) || (shape.inner.is_some() && wrapper_kind(&shape.head) == WrapperKind::Injection)
+    }) {
+        return;
+    }
+
+    let mut source =
+        explicit_request_source(raw, default_expr).unwrap_or(ContractPortSource::Param);
+    let mut type_text = raw_type.to_string();
+    if let Some(shape) = shape {
+        let extractor = match shape.head.as_str() {
+            "Path" => Some(ContractPortSource::Path),
+            "Query" | "RawQuery" => Some(ContractPortSource::Query),
+            "Json" | "NdJson" => Some(ContractPortSource::Json),
+            "Form" | "RawForm" => Some(ContractPortSource::Form),
+            "Multipart" => Some(ContractPortSource::Multipart),
+            "TypedHeader" => Some(ContractPortSource::Header),
+            _ => None,
+        };
+        if let (Some(extractor), Some(inner)) = (extractor, shape.inner) {
+            source = extractor;
+            type_text = inner.trim().to_string();
+        } else if shape.head == "Multipart" && source == ContractPortSource::Param {
+            // Multipart 本身即请求对象；没有泛型也不剥掉类型原文。
+            source = ContractPortSource::Multipart;
+        }
+    }
+    let explicit_request = source != ContractPortSource::Param;
+    facts.inputs.push(SignaturePortFact {
+        binding,
+        source,
+        type_text,
+        raw_type: raw_type.to_string(),
+        explicit_request,
+    });
+}
+
 fn classify_param(raw: &str, syntax: SignatureSyntax, facts: &mut SignatureFacts) {
     let param = raw.trim();
     if param.is_empty() {
@@ -2112,6 +2550,13 @@ fn classify_param(raw: &str, syntax: SignatureSyntax, facts: &mut SignatureFacts
     }
     let chars: Vec<char> = param.chars().collect();
     if syntax == SignatureSyntax::Java {
+        let binding = java_binding(&chars);
+        let mode =
+            if is_injection_annotation(param) && explicit_request_source(param, None).is_none() {
+                TypeMode::Injection
+            } else {
+                TypeMode::Request
+            };
         let stripped = strip_java_annotations_and_modifiers(&chars);
         if let Some(colon) = top_level_colon(&stripped) {
             // Java 参数本身没有顶层冒号；保留统一分支以防注解/特殊语法误伤。
@@ -2120,11 +2565,17 @@ fn classify_param(raw: &str, syntax: SignatureSyntax, facts: &mut SignatureFacts
                 return;
             }
             let type_text: String = stripped[colon + 1..].iter().collect();
-            parse_type_string(&type_text, TypeMode::Request, facts);
+            parse_type_string(&type_text, mode, facts);
+            if mode != TypeMode::Injection {
+                record_input_port(param, binding, &type_text, None, facts);
+            }
             return;
         }
         if let Some(type_text) = java_top_level_type_before_name(&chars) {
-            parse_type_string(&type_text, TypeMode::Request, facts);
+            parse_type_string(&type_text, mode, facts);
+            if mode != TypeMode::Injection {
+                record_input_port(param, binding, &type_text, None, facts);
+            }
         }
         return;
     }
@@ -2145,12 +2596,24 @@ fn classify_param(raw: &str, syntax: SignatureSyntax, facts: &mut SignatureFacts
         if type_text.trim().is_empty() {
             return;
         }
-        let mode = if default_expr.as_deref().is_some_and(is_injection_default) {
+        let mode = if (default_expr.as_deref().is_some_and(is_injection_default)
+            || is_injection_annotation(param))
+            && explicit_request_source(param, default_expr.as_deref()).is_none()
+        {
             TypeMode::Injection
         } else {
             TypeMode::Request
         };
         parse_type_string(&type_text, mode, facts);
+        if mode != TypeMode::Injection {
+            record_input_port(
+                param,
+                simple_binding(&pattern),
+                &type_text,
+                default_expr.as_deref(),
+                facts,
+            );
+        }
         return;
     }
     match syntax {
@@ -2160,10 +2623,12 @@ fn classify_param(raw: &str, syntax: SignatureSyntax, facts: &mut SignatureFacts
             }
             let text: String = chars.iter().collect();
             parse_type_string(&text, TypeMode::Request, facts);
+            record_input_port(param, None, &text, None, facts);
         }
         SignatureSyntax::Go => {
             if let Some(type_text) = go_param_type(&chars) {
                 parse_type_string(&type_text, TypeMode::Request, facts);
+                record_input_port(param, go_binding(&chars), &type_text, None, facts);
             }
         }
         SignatureSyntax::Java => {}
@@ -2518,7 +2983,74 @@ fn top_level_token_char(tokens: &[TypeToken], target: char) -> Option<usize> {
     None
 }
 
+fn record_success_port(raw_type: &str, facts: &mut SignatureFacts) {
+    let raw_type = raw_type.trim();
+    if raw_type.is_empty()
+        || raw_type
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .eq(['(', ')'])
+    {
+        return;
+    }
+    let shape = outer_type_shape(raw_type);
+    let (source, type_text) = match shape.as_ref() {
+        Some(OuterTypeShape {
+            head,
+            inner: Some(inner),
+        }) if head == "Json" => (ContractPortSource::Json, inner.trim().to_string()),
+        Some(OuterTypeShape {
+            head,
+            inner: Some(inner),
+        }) if head == "Html" => (ContractPortSource::Html, inner.trim().to_string()),
+        _ => (ContractPortSource::Response, raw_type.to_string()),
+    };
+    facts.outputs.push(SignaturePortFact {
+        binding: None,
+        source,
+        type_text,
+        raw_type: raw_type.to_string(),
+        explicit_request: false,
+    });
+}
+
+fn record_error_port(raw_type: &str, facts: &mut SignatureFacts) {
+    let raw_type = raw_type.trim();
+    if raw_type.is_empty() {
+        return;
+    }
+    facts.errors.push(SignaturePortFact {
+        binding: None,
+        source: ContractPortSource::Error,
+        type_text: raw_type.to_string(),
+        raw_type: raw_type.to_string(),
+        explicit_request: false,
+    });
+}
+
+fn record_return_ports(raw_type: &str, facts: &mut SignatureFacts) {
+    if let Some(OuterTypeShape {
+        head,
+        inner: Some(inner),
+    }) = outer_type_shape(raw_type)
+        && head == "Result"
+    {
+        let parts = split_top_level_chars(&inner, ',');
+        if let Some(success) = parts.first() {
+            record_success_port(success, facts);
+        }
+        for error in parts.iter().skip(1) {
+            record_error_port(error, facts);
+        }
+    } else {
+        record_success_port(raw_type, facts);
+    }
+}
+
 fn parse_type_string(text: &str, mode: TypeMode, facts: &mut SignatureFacts) {
+    if mode == TypeMode::Return {
+        record_return_ports(text, facts);
+    }
     let tokens = tokenize_type(text);
     if tokens.is_empty() {
         return;
@@ -2730,14 +3262,14 @@ impl TypeExpressionParser<'_> {
                 }
                 return index;
             }
-            WrapperKind::RequestExtractor => {
+            WrapperKind::RequestExtractor if args_slice.is_some() => {
                 self.facts.wrappers.insert(last);
                 if let Some(args_tokens) = args_slice {
                     parse_type_tokens(args_tokens, mode, self.facts);
                 }
                 return index;
             }
-            WrapperKind::Injection => {
+            WrapperKind::Injection if args_slice.is_some() => {
                 self.facts.wrappers.insert(last);
                 if let Some(args_tokens) = args_slice {
                     parse_type_tokens(args_tokens, TypeMode::Injection, self.facts);
@@ -2792,7 +3324,20 @@ impl TypeExpressionParser<'_> {
                 }
                 return index;
             }
-            WrapperKind::None => {}
+            WrapperKind::RuntimeContainer => {
+                self.facts.wrappers.insert(last);
+                if let Some(args_tokens) = args_slice {
+                    let nested = if mode == TypeMode::Return {
+                        TypeMode::Reference
+                    } else {
+                        TypeMode::Injection
+                    };
+                    parse_type_tokens(args_tokens, nested, self.facts);
+                }
+                return index;
+            }
+            // 无泛型的 RequestExtractor / Injection 只是普通裸类型，继续按原角色发射。
+            WrapperKind::RequestExtractor | WrapperKind::Injection | WrapperKind::None => {}
         }
         if matches!(tokens.get(index), Some(TypeToken::Punct('(')))
             && let Some(close) = matching_token_delim(tokens, index)
@@ -2868,6 +3413,7 @@ fn matching_resources<'a>(graph: &'a Graph, kind: NodeKind, resource: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ContractHealth, ContractProtocol};
 
     fn roles_of(facts: &SignatureFacts, name: &str) -> Vec<ContractTypeRole> {
         facts
@@ -3078,6 +3624,9 @@ mod tests {
         assert_eq!(roles_of(&ts, "Resp"), vec![ContractTypeRole::Response]);
         assert!(roles_of(&ts, "Promise").is_empty());
         assert!(ts.wrappers.contains("Promise"));
+        assert_eq!(ts.inputs.len(), 1);
+        assert_eq!(ts.inputs[0].binding.as_deref(), Some("dto"));
+        assert_eq!(ts.inputs[0].source, ContractPortSource::Json);
 
         let py = signature_facts(
             "def create(req: CreateReq, user: User = Depends(get_user)) -> Resp:",
@@ -3087,6 +3636,13 @@ mod tests {
         assert_eq!(roles_of(&py, "Resp"), vec![ContractTypeRole::Response]);
         assert!(roles_of(&py, "User").is_empty());
         assert!(py.injected.contains("User"));
+        let body = signature_facts(
+            "def create(snapshot: CreateSnapshotReq = Body(...)) -> Resp:",
+            Some("python"),
+        );
+        assert_eq!(body.inputs.len(), 1);
+        assert!(body.inputs[0].explicit_request);
+        assert_eq!(body.inputs[0].source, ContractPortSource::Json);
 
         let go = signature_facts(
             "func (h *Handler) Create(c *gin.Context, req *CreateReq) (*Resp, error)",
@@ -3108,6 +3664,10 @@ mod tests {
         assert_eq!(roles_of(&java, "Resp"), vec![ContractTypeRole::Response]);
         assert!(roles_of(&java, "ResponseEntity").is_empty());
         assert!(java.wrappers.contains("ResponseEntity"));
+        let injected = signature_facts("public Resp get(@Autowired AppState state)", Some("java"));
+        assert!(injected.inputs.is_empty());
+        assert!(injected.injected.contains("AppState"));
+        assert!(roles_of(&injected, "AppState").is_empty());
     }
 
     #[test]
@@ -3123,10 +3683,12 @@ mod tests {
         );
         let request_handler = HandlerSignatureFact {
             signature: "fn a(Json(req): Json<Shared>)".into(),
+            handler_name: "a".into(),
             language: Some("rust".into()),
         };
         let response_handler = HandlerSignatureFact {
             signature: "fn b() -> Result<Json<Shared>, AppError>".into(),
+            handler_name: "b".into(),
             language: Some("rust".into()),
         };
         for handlers in [
@@ -3134,7 +3696,7 @@ mod tests {
             vec![response_handler.clone(), request_handler.clone()],
         ] {
             let mut types = referenced_types.clone();
-            let classification = apply_signature_roles(&handlers, &mut types);
+            let classification = apply_signature_roles(&Graph::new(), &handlers, &mut types);
             assert!(classification.excluded_ids.is_empty());
             // Error > Response > Request > Reference：Response 稳定压过 Request。
             assert_eq!(
@@ -3150,8 +3712,10 @@ mod tests {
         // 无签名上下文：不猜角色、不改写摘要。
         let mut types = referenced_types.clone();
         let classification = apply_signature_roles(
+            &Graph::new(),
             &[HandlerSignatureFact {
                 signature: "fn plain()".into(),
+                handler_name: "plain".into(),
                 language: Some("rust".into()),
             }],
             &mut types,
@@ -3183,9 +3747,10 @@ mod tests {
         let handlers = [HandlerSignatureFact {
             signature: "fn create(State(state): State<AppState>, Json(req): Json<CreateReq>)"
                 .into(),
+            handler_name: "create".into(),
             language: Some("rust".into()),
         }];
-        let classification = apply_signature_roles(&handlers, &mut referenced_types);
+        let classification = apply_signature_roles(&Graph::new(), &handlers, &mut referenced_types);
         assert!(
             classification
                 .excluded_ids
@@ -3209,6 +3774,289 @@ mod tests {
         );
         assert!(classification.non_dto_names.contains("Json"));
         assert!(classification.non_dto_names.contains("State"));
+    }
+
+    #[test]
+    fn structured_ports_use_explicit_syntax_and_graph_runtime_facts() {
+        let signature = "fn handle(snap: &VizSnapshot, query: &Query, snapshot: Json<CreateSnapshotReq>) -> Result<Json<ApiResponse>, ApiError>";
+        let facts = signature_facts(signature, Some("rust"));
+        assert!(facts.structured);
+        assert!(!facts.wrappers.contains("Query"), "裸 Query 不得剥壳");
+        assert_eq!(roles_of(&facts, "Query"), vec![ContractTypeRole::Request]);
+        assert_eq!(facts.inputs.len(), 3);
+        assert!(!facts.inputs[0].explicit_request);
+        assert!(facts.inputs[2].explicit_request);
+        let runtime = signature_facts("fn runtime(shared: Arc<GraphFile>)", Some("rust"));
+        assert!(runtime.inputs.is_empty());
+        assert!(runtime.injected.contains("GraphFile"));
+        let bare_state = signature_facts("fn bare(state: State)", Some("rust"));
+        assert_eq!(bare_state.inputs.len(), 1);
+        assert_eq!(
+            roles_of(&bare_state, "State"),
+            vec![ContractTypeRole::Request]
+        );
+
+        let specs = [
+            (
+                "src/bridge.rs::VizSnapshot",
+                "VizSnapshot",
+                "graph: Arc<Graph>, root: PathBuf, loaded_at: SystemTime",
+            ),
+            (
+                "src/api/params.rs::Query",
+                "Query",
+                "values: BTreeMap<String, String>",
+            ),
+            (
+                "src/dto.rs::CreateSnapshotReq",
+                "CreateSnapshotReq",
+                "name: String, created_at: SystemTime",
+            ),
+            ("src/api.rs::ApiResponse", "ApiResponse", "status: u16"),
+            ("src/api.rs::ApiError", "ApiError", "message: String"),
+            (
+                "src/dto.rs::OrderStatePatch",
+                "OrderStatePatch",
+                "state: String, runtime: Arc<Runtime>",
+            ),
+        ];
+        let mut graph = Graph::new();
+        let mut referenced_types = OrderedMap::new();
+        for (id, label, summary) in specs {
+            graph.add_node(Node {
+                id: id.into(),
+                label: label.into(),
+                kind: NodeKind::Struct,
+                file: "src/dto.rs".into(),
+                line: 1,
+                end_line: 1,
+                signature: Some(summary.into()),
+                language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
+            });
+            referenced_types.insert(id.into(), type_ref_stub(id, label, Some(summary)));
+        }
+        let handlers = [
+            HandlerSignatureFact {
+                signature: signature.into(),
+                handler_name: "handle".into(),
+                language: Some("rust".into()),
+            },
+            HandlerSignatureFact {
+                signature: "public OrderStatePatch update(@RequestBody OrderStatePatch state)"
+                    .into(),
+                handler_name: "update".into(),
+                language: Some("java".into()),
+            },
+        ];
+        let classification = apply_signature_roles(&graph, &handlers, &mut referenced_types);
+        assert!(
+            classification
+                .excluded_ids
+                .contains("src/bridge.rs::VizSnapshot")
+        );
+        for explicit in [
+            "src/api/params.rs::Query",
+            "src/dto.rs::CreateSnapshotReq",
+            "src/dto.rs::OrderStatePatch",
+        ] {
+            assert!(
+                !classification.excluded_ids.contains(explicit),
+                "{explicit}"
+            );
+        }
+
+        let rust = &classification.handler_ports[0];
+        assert_eq!(rust.inputs.len(), 2, "VizSnapshot 必须同时离开主卡端口");
+        let query = rust
+            .inputs
+            .iter()
+            .find(|port| port.binding.as_deref() == Some("query"))
+            .expect("裸 Query 端口");
+        assert_eq!(query.type_text, "&Query");
+        assert_eq!(query.raw_type, "&Query");
+        assert_eq!(query.source, ContractPortSource::Param);
+        assert_eq!(query.dto_id.as_deref(), Some("src/api/params.rs::Query"));
+        let snapshot = rust
+            .inputs
+            .iter()
+            .find(|port| port.binding.as_deref() == Some("snapshot"))
+            .expect("显式 Json 请求端口");
+        assert_eq!(snapshot.type_text, "CreateSnapshotReq");
+        assert_eq!(snapshot.raw_type, "Json<CreateSnapshotReq>");
+        assert_eq!(snapshot.source, ContractPortSource::Json);
+        assert_eq!(
+            snapshot.dto_id.as_deref(),
+            Some("src/dto.rs::CreateSnapshotReq")
+        );
+        assert_eq!(rust.outputs.len(), 1);
+        assert_eq!(rust.outputs[0].source, ContractPortSource::Json);
+        assert_eq!(rust.outputs[0].type_text, "ApiResponse");
+        assert_eq!(rust.errors.len(), 1);
+        assert_eq!(
+            rust.errors[0].dto_id.as_deref(),
+            Some("src/api.rs::ApiError")
+        );
+
+        let java = &classification.handler_ports[1];
+        assert_eq!(java.inputs.len(), 1);
+        assert_eq!(java.inputs[0].binding.as_deref(), Some("state"));
+        assert_eq!(java.inputs[0].source, ContractPortSource::Json);
+        assert_eq!(java.inputs[0].type_text, "OrderStatePatch");
+        assert_eq!(
+            java.inputs[0].dto_id.as_deref(),
+            Some("src/dto.rs::OrderStatePatch")
+        );
+    }
+
+    #[test]
+    fn enum_variant_names_are_not_runtime_field_evidence() {
+        let id = "src/dto.rs::FileEvent";
+        let mut graph = Graph::new();
+        graph.add_node(Node {
+            id: id.into(),
+            label: "FileEvent".into(),
+            kind: NodeKind::Enum,
+            file: "src/dto.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: Some("File(String), Connection".into()),
+            language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
+        });
+        let mut referenced_types = OrderedMap::new();
+        referenced_types.insert(
+            id.into(),
+            type_ref_stub(id, "FileEvent", Some("File(String), Connection")),
+        );
+        let handlers = [HandlerSignatureFact {
+            signature: "fn upload(input: FileEvent)".into(),
+            handler_name: "upload".into(),
+            language: Some("rust".into()),
+        }];
+        let classification = apply_signature_roles(&graph, &handlers, &mut referenced_types);
+        assert!(!classification.excluded_ids.contains(id));
+        assert_eq!(
+            classification.handler_ports[0].inputs[0].dto_id.as_deref(),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn nested_dto_expansion_has_one_shared_node_budget_per_endpoint() {
+        fn add_struct(graph: &mut Graph, id: &str, label: &str, signature: Option<&str>) {
+            graph.add_node(Node {
+                id: id.into(),
+                label: label.into(),
+                kind: NodeKind::Struct,
+                file: "src/dto.rs".into(),
+                line: 1,
+                end_line: 1,
+                signature: signature.map(str::to_string),
+                language: Some("rust".into()),
+                doc: None,
+                deprecated: false,
+            });
+        }
+
+        let mut graph = Graph::new();
+        let endpoint = "endpoint:http:GET:/dto";
+        graph.add_node(Node {
+            id: endpoint.into(),
+            label: "GET /dto".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: "src/api.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: Some("rust".into()),
+            doc: None,
+            deprecated: false,
+        });
+        for root in ["A", "B"] {
+            let root_id = format!("src/dto.rs::{root}");
+            add_struct(&mut graph, &root_id, root, None);
+            for index in 0..70 {
+                let field_id = format!("src/dto.rs::{root}Field{index}");
+                add_struct(&mut graph, &field_id, &format!("{root}Field{index}"), None);
+                graph.add_edge(karta_model::Edge {
+                    src: root_id.clone(),
+                    dst: field_id,
+                    relation: Relation::HasField,
+                    confidence: Confidence::Extracted,
+                    file: Some("src/dto.rs".into()),
+                    line: index + 1,
+                    scope: EdgeScope::Production,
+                    provenance: Default::default(),
+                });
+            }
+        }
+        add_struct(
+            &mut graph,
+            "src/dto.rs::InternalRuntime",
+            "InternalRuntime",
+            Some("handle: Arc<Runtime>"),
+        );
+        graph.add_edge(karta_model::Edge {
+            src: "src/dto.rs::A".into(),
+            dst: "src/dto.rs::InternalRuntime".into(),
+            relation: Relation::HasField,
+            confidence: Confidence::Extracted,
+            file: Some("src/dto.rs".into()),
+            line: 99,
+            scope: EdgeScope::Production,
+            provenance: Default::default(),
+        });
+        let candidate = Candidate {
+            id: endpoint.into(),
+            protocol: ContractProtocol::Http,
+            method: Some("GET".into()),
+            path: "/dto".into(),
+            label: "GET /dto".into(),
+            file: "src/api.rs".into(),
+            line: 1,
+            signature: None,
+            health: ContractHealth::Connected,
+            callers: OrderedMap::new(),
+            handlers: OrderedMap::new(),
+            edges: Vec::new(),
+        };
+        let mut flow = LocalFlowBuilder::new(&graph, &candidate);
+        let non_dto_names = OrderedSet::new();
+        let mut visited = OrderedSet::new();
+        let mut remaining = MAX_DTO_EXPANSION_NODES;
+        for root_id in ["src/dto.rs::A", "src/dto.rs::B"] {
+            let root = graph.node(root_id).expect("根 DTO");
+            flow.insert_dto_node(root);
+            expand_dto_fields(
+                &graph,
+                &mut flow,
+                root,
+                &non_dto_names,
+                &mut visited,
+                &mut remaining,
+            );
+        }
+        assert_eq!(remaining, 0);
+        let dto_count = flow
+            .nodes
+            .values()
+            .filter(|node| node.role == ContractFlowRole::Dto)
+            .count();
+        assert_eq!(dto_count, MAX_DTO_EXPANSION_NODES + 2);
+        assert!(
+            !flow
+                .nodes
+                .keys()
+                .any(|id| id.starts_with("src/dto.rs::BField")),
+            "共享预算耗尽后第二个根不得再制造 70 个节点"
+        );
+        assert!(
+            !flow.nodes.contains_key("src/dto.rs::InternalRuntime"),
+            "嵌套展开遇运行时字段类型必须停止"
+        );
     }
 
     #[test]

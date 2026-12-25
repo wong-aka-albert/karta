@@ -5,6 +5,8 @@ import type {
   ContractFlowNode,
   ContractFlowRole,
   ContractLocalFlow,
+  ContractPort,
+  ContractPortSource,
   ContractTypeRole,
   NodeKind,
   PathEdge,
@@ -19,17 +21,11 @@ import {
   contractFlowDtoSemantics,
   contractFlowNodeSummary,
   contractFlowOccurrences,
-  contractHandlerPorts,
   contractTypeMentionsLabel,
   normalizeContractFlow,
-  parseContractHandlerSignature,
   parseContractTypeSummary,
   type ContractDefinitionDisplayModel,
   type ContractDigestItem,
-  type ContractDtoLinkTarget,
-  type ContractErrorPort,
-  type ContractInputPort,
-  type ContractOutputPort,
 } from "./contractDefinition";
 
 export {
@@ -223,31 +219,61 @@ function flexWrapRowCount(widths: readonly number[], maxWidth: number, gap: numb
 // L3 卡片内容模型：UI 渲染与尺寸估算共用同一份纯函数输出
 // ---------------------------------------------------------------------------
 
-export type ContractEndpointRowKind = "handler" | "input" | "return" | "error" | "injected" | "raw";
+export type ContractPortTransport = "json" | "html";
 
-export interface ContractEndpointDefinitionRow {
-  kind: ContractEndpointRowKind;
-  /** 固定行标：处理函数 / 入参 / 返回 / 错误 / 服务端注入 / 签名。 */
+interface ContractPortSourceDisplay {
   label: string;
-  value: string;
+  transport: ContractPortTransport | null;
+  transportCode: string | null;
+  transportLabel: string | null;
+}
+
+/**
+ * `ContractPortSource` 仅用于既有中文徽标 / transport 展示映射，不参与语义推断。
+ * 后端已确定 source；前端不拆签名、不按类型名或参数名猜测。
+ */
+const CONTRACT_PORT_SOURCE_DISPLAY: Record<ContractPortSource, ContractPortSourceDisplay> = {
+  path: { label: "路径", transport: null, transportCode: null, transportLabel: null },
+  query: { label: "查询", transport: null, transportCode: null, transportLabel: null },
+  json: { label: "JSON", transport: "json", transportCode: "JSON", transportLabel: "JSON 响应" },
+  form: { label: "表单", transport: null, transportCode: null, transportLabel: null },
+  multipart: { label: "文件", transport: null, transportCode: null, transportLabel: null },
+  header: { label: "请求头", transport: null, transportCode: null, transportLabel: null },
+  param: { label: "参数", transport: null, transportCode: null, transportLabel: null },
+  response: { label: "响应", transport: null, transportCode: null, transportLabel: null },
+  html: { label: "HTML", transport: "html", transportCode: "HTML", transportLabel: "HTML 页面" },
+  error: { label: "错误", transport: null, transportCode: null, transportLabel: null },
+};
+
+/** 主卡展示端口：字段直接来自后端 `ContractPort`，只补展示用 label 与 source 映射。 */
+export interface ContractPortView {
+  bindingName: string | null;
+  source: ContractPortSource;
+  /** 既有中文徽标短标（路径/查询/JSON/表单/文件/请求头/参数…）；仅 source 的展示映射。 */
+  sourceLabel: string;
+  typeText: string;
+  rawType: string;
+  dtoId: string | null;
+  /** 仅辅助展示：按 dto_id 从真实 flow / referenced_types 取得的 label；链接身份只用 dtoId。 */
+  dtoLabel: string | null;
+  /** 既有输出 transport 展示映射（JSON 响应 / HTML 页面）；普通响应为 null。 */
+  transport: ContractPortTransport | null;
+  transportCode: string | null;
+  transportLabel: string | null;
 }
 
 export interface ContractEndpointDefinitionBlock {
   handlerName: string;
-  /** false 表示非 Rust / 无法可靠拆解的签名，UI 必须展示 raw 原文。 */
+  /** false 表示后端未结构化（或完全没有 handler_ports），UI 必须展示 raw 原文。 */
   structured: boolean;
   raw: string;
-  /** 旧版 key-value 投影（兼容旧导出/旧测试）；L3 UI 不再用 rows 拼接展示。 */
-  rows: ContractEndpointDefinitionRow[];
-  /** 客户端入参端口（逐项、按真实顺序；绝不含框架注入）。 */
-  inputPorts: ContractInputPort[];
-  /** 服务端注入端口（State / Extension / ConnectInfo 等），与客户端入参硬分隔。 */
-  injectedPorts: ContractInputPort[];
-  /** 成功返回端口；`()` / 无返回 / raw 时为 null。 */
-  success: ContractOutputPort | null;
-  /** 真实 Result Err 侧错误端口；无错误类型时为 null。 */
-  error: ContractErrorPort | null;
-  /** 仅 structured 且确实无客户端入参时为 true（诚实「无入参」）。 */
+  /** 入参端口（逐项、按后端真实顺序；后端已排除框架注入）。 */
+  inputs: ContractPortView[];
+  /** 成功返回端口（后端 outputs；空表示无返回）。 */
+  outputs: ContractPortView[];
+  /** 错误端口（后端 errors；空表示无错误）。 */
+  errors: ContractPortView[];
+  /** 仅 structured 且确实无入参时为 true（诚实「无入参」）。 */
   hasNoInputs: boolean;
 }
 
@@ -260,34 +286,67 @@ export interface ContractEndpointDefinitionView {
   emptyText: string | null;
 }
 
-function collectEndpointDtoTargets(endpoint?: ContractEndpointCard): ContractDtoLinkTarget[] {
-  const targets: ContractDtoLinkTarget[] = [];
-  const seen = new Set<string>();
-  const add = (id: unknown, label: unknown): void => {
-    if (typeof label !== "string") return;
-    const cleanLabel = label.trim();
-    if (!cleanLabel) return;
-    const cleanId = typeof id === "string" ? id : "";
-    const key = `${cleanId}\u0000${cleanLabel}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push({ id: cleanId, label: cleanLabel });
-  };
-  for (const ref of endpoint?.referenced_types ?? []) add(ref.id, ref.label);
-  for (const flowNode of endpoint?.flow?.nodes ?? []) {
-    if (flowNode && flowNode.role === "dto") add(flowNode.id, flowNode.label);
+/** dto_id → 真实 flow DTO / referenced_types 的展示 label；绝不用于链接或 binding 判定。 */
+function collectEndpointDtoLabels(endpoint?: ContractEndpointCard): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const node of endpoint?.flow?.nodes ?? []) {
+    if (!node || node.role !== "dto" || typeof node.id !== "string" || node.id.length === 0) continue;
+    const label = typeof node.label === "string" ? node.label.trim() : "";
+    if (label.length > 0 && !labels.has(node.id)) labels.set(node.id, label);
   }
-  return targets;
+  for (const ref of endpoint?.referenced_types ?? []) {
+    if (!ref || typeof ref.id !== "string" || ref.id.length === 0) continue;
+    const label = typeof ref.label === "string" ? ref.label.trim() : "";
+    if (label.length > 0 && !labels.has(ref.id)) labels.set(ref.id, label);
+  }
+  return labels;
+}
+
+function contractPortView(
+  port: ContractPort,
+  dtoLabels: ReadonlyMap<string, string>,
+): ContractPortView | null {
+  if (!port || typeof port !== "object") return null;
+  const source = port.source;
+  const display = CONTRACT_PORT_SOURCE_DISPLAY[source] ?? {
+    label: "其他",
+    transport: null,
+    transportCode: null,
+    transportLabel: null,
+  };
+  const typeText = typeof port.type_text === "string" ? port.type_text : "";
+  const rawType = typeof port.raw_type === "string" && port.raw_type.length > 0 ? port.raw_type : typeText;
+  const bindingName = typeof port.binding === "string" && port.binding.length > 0 ? port.binding : null;
+  const dtoId = typeof port.dto_id === "string" && port.dto_id.trim().length > 0 ? port.dto_id : null;
+  return {
+    bindingName,
+    source,
+    sourceLabel: display.label,
+    typeText,
+    rawType,
+    dtoId,
+    dtoLabel: dtoId !== null ? dtoLabels.get(dtoId) ?? null : null,
+    transport: display.transport,
+    transportCode: display.transportCode,
+    transportLabel: display.transportLabel,
+  };
+}
+
+function mapContractPorts(ports: unknown, dtoLabels: ReadonlyMap<string, string>): ContractPortView[] {
+  if (!Array.isArray(ports)) return [];
+  return ports.flatMap((port) => {
+    const view = contractPortView(port as ContractPort, dtoLabels);
+    return view ? [view] : [];
+  });
 }
 
 /**
- * 接口契约主卡定义：只读取真实 `endpoint.handler_signatures` 与 `parseContractHandlerSignature`。
+ * 接口契约主卡定义：唯一事实源是后端 `endpoint.handler_ports`。
  *
- * - 已拆解签名：处理函数 + 客户端入参端口（逐项）+ 返回/错误输出端口 + 服务端注入端口；
- * - 框架注入（State/Extension 等）只进入 injectedPorts，绝不出现在客户端入参里；
- * - 无错误类型不造错误端口；`()` 不造返回；空参只在真实拆解时 hasNoInputs=true；
- * - 非 Rust / 残缺签名原样展示 raw，不伪装结构化；
- * - 端口与 DTO 的关联仅按真实 referenced_types / flow DTO label 做静态类型名匹配。
+ * - structured 条目按 `inputs / outputs / errors` 原样渲染端口，binding 与 type_text 直接显示；
+ * - `dto_id` 非空决定 `has-dto-link` 下划线，`data-linked-dto` 仅用真实 flow label 辅助展示；
+ * - 无 `handler_ports`（旧合成夹具缺省或空数组）时只把 `handler_signatures` / 节点签名原文展示为 raw，
+ *   绝不在前端拆解签名、枚举 extractor 黑名单或猜端口。
  */
 export function contractEndpointDefinition(
   node: ContractFlowNode,
@@ -297,69 +356,61 @@ export function contractEndpointDefinition(
   const path = rawPath.length > 0 ? rawPath : (endpoint?.label?.trim() || node.label).trim();
   const docText = typeof endpoint?.doc === "string" ? endpoint.doc.trim() : "";
   const doc = docText.length > 0 ? docText : null;
-  const signatureSource: string[] = [];
-  if (endpoint) {
-    for (const signature of endpoint.handler_signatures ?? []) {
-      if (typeof signature === "string" && signature.trim().length > 0) signatureSource.push(signature.trim());
+  const dtoLabels = collectEndpointDtoLabels(endpoint);
+  const handlerPorts = Array.isArray(endpoint?.handler_ports) ? endpoint.handler_ports : [];
+  const blocks: ContractEndpointDefinitionBlock[] = [];
+  for (const handler of handlerPorts) {
+    if (!handler || typeof handler !== "object") continue;
+    const handlerName = typeof handler.handler_name === "string" ? handler.handler_name : "";
+    const raw = typeof handler.signature === "string" ? handler.signature.trim() : "";
+    if (handler.structured !== true) {
+      if (raw.length > 0) {
+        blocks.push({
+          handlerName,
+          structured: false,
+          raw,
+          inputs: [],
+          outputs: [],
+          errors: [],
+          hasNoInputs: false,
+        });
+      }
+      continue;
     }
-  } else if (typeof node.signature === "string" && node.signature.trim().length > 0) {
-    signatureSource.push(node.signature.trim());
+    const inputs = mapContractPorts(handler.inputs, dtoLabels);
+    const outputs = mapContractPorts(handler.outputs, dtoLabels);
+    const errors = mapContractPorts(handler.errors, dtoLabels);
+    blocks.push({
+      handlerName,
+      structured: true,
+      raw,
+      inputs,
+      outputs,
+      errors,
+      hasNoInputs: inputs.length === 0,
+    });
   }
-  const dtoTargets = collectEndpointDtoTargets(endpoint);
-  const blocks: ContractEndpointDefinitionBlock[] = signatureSource.map((signature) => {
-    const parsed = parseContractHandlerSignature(signature, node.label);
-    if (!parsed.structured) {
-      return {
-        handlerName: parsed.handlerName,
+  if (blocks.length === 0) {
+    const rawSignatures: string[] = [];
+    if (endpoint) {
+      for (const signature of endpoint.handler_signatures ?? []) {
+        if (typeof signature === "string" && signature.trim().length > 0) rawSignatures.push(signature.trim());
+      }
+    } else if (typeof node.signature === "string" && node.signature.trim().length > 0) {
+      rawSignatures.push(node.signature.trim());
+    }
+    for (const signature of rawSignatures) {
+      blocks.push({
+        handlerName: "",
         structured: false,
         raw: signature,
-        rows: [{ kind: "raw", label: "签名", value: parsed.raw.trim() || signature }],
-        inputPorts: [],
-        injectedPorts: [],
-        success: null,
-        error: null,
+        inputs: [],
+        outputs: [],
+        errors: [],
         hasNoInputs: false,
-      };
-    }
-    const rows: ContractEndpointDefinitionRow[] = [{
-      kind: "handler",
-      label: "处理函数",
-      value: parsed.handlerName || node.label,
-    }];
-    rows.push({
-      kind: "input",
-      label: "入参",
-      value: parsed.clientInputs.length > 0
-        ? parsed.clientInputs.map((input) => input.raw).join("、")
-        : "无入参",
-    });
-    const returns = parsed.successType ?? parsed.returnType;
-    if (returns !== null && returns.length > 0) {
-      rows.push({ kind: "return", label: "返回", value: returns });
-    }
-    if (parsed.errorType !== null && parsed.errorType.length > 0) {
-      rows.push({ kind: "error", label: "错误", value: parsed.errorType });
-    }
-    if (parsed.injectedInputs.length > 0) {
-      rows.push({
-        kind: "injected",
-        label: "服务端注入",
-        value: parsed.injectedInputs.map((input) => input.raw).join("、"),
       });
     }
-    const ports = contractHandlerPorts(parsed, dtoTargets);
-    return {
-      handlerName: parsed.handlerName,
-      structured: true,
-      raw: parsed.raw,
-      rows,
-      inputPorts: ports.inputPorts,
-      injectedPorts: ports.injectedPorts,
-      success: ports.success,
-      error: ports.error,
-      hasNoInputs: ports.inputPorts.length === 0,
-    };
-  });
+  }
   return { path, doc, blocks, emptyText: blocks.length === 0 ? "暂无处理函数签名" : null };
 }
 
@@ -545,9 +596,9 @@ function endpointTopRowsHeight(endpoint: ContractEndpointCard | undefined, conte
   return Math.max(ENDPOINT_TOP_MIN, rows * ENDPOINT_TOP_LINE + Math.max(0, rows - 1) * ENDPOINT_TOP_GAP_Y);
 }
 
-function portRowHeight(port: ContractInputPort, contentWidth: number): number {
+function portRowHeight(port: ContractPortView, contentWidth: number): number {
   const innerWidth = Math.max(80, contentWidth - IO_PORT_TRACK - IO_PORT_PAD_X - IO_PORT_BORDER_X);
-  const badgeWidth = textUnits(port.extractorLabel) * IO_PORT_BADGE_CHAR + IO_PORT_BADGE_PAD;
+  const badgeWidth = textUnits(port.sourceLabel) * IO_PORT_BADGE_CHAR + IO_PORT_BADGE_PAD;
   const bindingText = port.bindingName && port.bindingName.length > 0 ? port.bindingName : "—";
   const bindingRawWidth = textUnits(bindingText) * FLOW_MONO_CHAR_PX;
   const bindingMax = Math.max(24, innerWidth * 0.45);
@@ -564,7 +615,7 @@ function portRowHeight(port: ContractInputPort, contentWidth: number): number {
   return Math.max(IO_PORT_MIN, contentHeight + IO_PORT_PAD_Y + IO_PORT_BORDER_Y);
 }
 
-function inputSectionHeight(ports: readonly ContractInputPort[], contentWidth: number): number {
+function inputSectionHeight(ports: readonly ContractPortView[], contentWidth: number): number {
   if (ports.length === 0) return IO_HEADING_HEIGHT + IO_GROUP_GAP + IO_NONE_HEIGHT;
   const heights = ports.map((port) => portRowHeight(port, contentWidth));
   const total = heights.reduce((sum, value) => sum + value, 0);
@@ -587,15 +638,22 @@ function outputPortHeight(typeText: string, badgeLabel: string | null, contentWi
 }
 
 function outputsSectionHeight(
-  success: ContractOutputPort | null,
-  error: ContractErrorPort | null,
+  outputs: readonly ContractPortView[],
+  errors: readonly ContractPortView[],
   contentWidth: number,
 ): number {
-  const returnHeight = success
-    ? outputPortHeight(success.typeText, success.transportCode, contentWidth)
-    : 24;
-  if (!error) return returnHeight;
-  return returnHeight + IO_OUTPUTS_GAP + outputPortHeight(error.typeText, null, contentWidth);
+  const returnHeights = outputs.length > 0
+    ? outputs.map((port) => outputPortHeight(port.typeText, port.transportCode, contentWidth))
+    : [24];
+  let height = returnHeights.reduce((sum, value) => sum + value, 0)
+    + IO_OUTPUTS_GAP * Math.max(0, returnHeights.length - 1);
+  if (errors.length > 0) {
+    const errorHeights = errors.map((port) => outputPortHeight(port.typeText, null, contentWidth));
+    height += IO_OUTPUTS_GAP
+      + errorHeights.reduce((sum, value) => sum + value, 0)
+      + IO_OUTPUTS_GAP * Math.max(0, errorHeights.length - 1);
+  }
+  return height;
 }
 
 function rawBlockHeight(raw: string, contentWidth: number): number {
@@ -639,11 +697,10 @@ function endpointNodeSize(
       children.push(rawBlockHeight(block.raw, contentWidth));
       continue;
     }
-    // 路由契约主卡只展示拆解后的入参/返回/错误摘要：不印 handlerName，也不为框架注入
-    // （State / Extension 等）占高；injectedPorts 数据仍保留供右栏/证据。
+    // 路由契约主卡只展示后端结构化端口（后端已排除框架注入），不印 handlerName。
     const blockChildren: number[] = [
-      inputSectionHeight(block.inputPorts, contentWidth),
-      outputsSectionHeight(block.success, block.error, contentWidth),
+      inputSectionHeight(block.inputs, contentWidth),
+      outputsSectionHeight(block.outputs, block.errors, contentWidth),
     ];
     const blockHeight = HANDLER_BLOCK_BORDER + HANDLER_BLOCK_PAD_TOP
       + blockChildren.reduce((sum, value) => sum + value, 0)
@@ -1063,42 +1120,14 @@ function edgeNodePool(
 }
 
 function handlerInputPortsForEdge(
-  endpoint: Pick<ContractEndpointCard, "handler_signatures" | "referenced_types" | "flow"> | null | undefined,
-  pool: readonly ContractFlowNode[],
-): ContractInputPort[] {
-  const signatures: string[] = [];
-  for (const signature of endpoint?.handler_signatures ?? []) {
-    if (typeof signature === "string" && signature.trim().length > 0) signatures.push(signature.trim());
-  }
-  if (signatures.length === 0) {
-    for (const candidate of pool) {
-      if (candidate.role !== "handler") continue;
-      if (typeof candidate.signature === "string" && candidate.signature.trim().length > 0) {
-        signatures.push(candidate.signature.trim());
-      }
+  endpoint: Pick<ContractEndpointCard, "handler_ports"> | null | undefined,
+): ContractPort[] {
+  const ports: ContractPort[] = [];
+  for (const handler of endpoint?.handler_ports ?? []) {
+    if (!handler || !Array.isArray(handler.inputs)) continue;
+    for (const port of handler.inputs) {
+      if (port && typeof port === "object") ports.push(port);
     }
-  }
-  const targets: ContractDtoLinkTarget[] = [];
-  const seen = new Set<string>();
-  const addTarget = (id: unknown, label: unknown): void => {
-    if (typeof label !== "string") return;
-    const cleanLabel = label.trim();
-    if (!cleanLabel) return;
-    const cleanId = typeof id === "string" ? id : "";
-    const key = `${cleanId}\u0000${cleanLabel}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    targets.push({ id: cleanId, label: cleanLabel });
-  };
-  for (const ref of endpoint?.referenced_types ?? []) addTarget(ref.id, ref.label);
-  for (const candidate of pool) {
-    if (candidate.role === "dto") addTarget(candidate.id, candidate.label);
-  }
-  const ports: ContractInputPort[] = [];
-  for (const signature of signatures) {
-    const parsed = parseContractHandlerSignature(signature);
-    if (!parsed.structured) continue;
-    ports.push(...contractHandlerPorts(parsed, targets).inputPorts);
   }
   return ports;
 }
@@ -1120,15 +1149,16 @@ function hasFieldNameForEdge(
 
 /**
  * L3 画布边展示模型（纯函数，不改变真实边的 source/target/relation）：
- * - `contract_role` 边：request 关联真实入参绑定名 `入参 · payload/path`，response/error/reference
- *   带 DTO label `返回 · Post` / `错误 · AppError` / `引用 · LegacyPayload`；无法关联时回退基础角色；
+ * - `contract_role` 边：request 只用 `endpoint.handler_ports.inputs` 中 `dto_id === 边 DTO node.id`
+ *   精确相等的端口 binding 名 `入参 · payload/path`（不解析签名、不按类型/标签文本猜）；
+ *   response/error/reference 带 DTO label `返回 · Post` / `错误 · AppError` / `引用 · LegacyPayload`；
  * - `has_field` 边：解析父 DTO/枚举摘要，在 detail 类型里按完整标识符命中子 label → `字段 · metadata`；
  *   摘要缺失/截断或无法匹配时保留中性 `字段`，不猜；
  * - 其它边沿用已知调用/效果标签（保留 ×N / modality）。
  */
 export function contractDefinitionEdgePresentation(
   edge: ContractFlowEdge,
-  endpoint?: Pick<ContractEndpointCard, "handler_signatures" | "referenced_types" | "flow"> | null,
+  endpoint?: Pick<ContractEndpointCard, "handler_ports" | "flow"> | null,
   nodes?: readonly ContractFlowNode[],
 ): ContractDefinitionEdgePresentation {
   const pool = edgeNodePool(endpoint, nodes);
@@ -1148,16 +1178,15 @@ export function contractDefinitionEdgePresentation(
     let bindingName: string | null = null;
     let primary: string;
     if (role === "request") {
-      const candidates = new Set<string>();
-      if (dtoLabel) candidates.add(dtoLabel);
-      if (dtoNode && typeof dtoNode.label === "string" && dtoNode.label.trim()) candidates.add(dtoNode.label.trim());
-      const ports = handlerInputPortsForEdge(endpoint, pool);
-      const matched = ports.find((port) => {
-        if (port.bindingName === null) return false;
-        if (port.linkedDtoLabels.some((label) => candidates.has(label))) return true;
-        return Array.from(candidates).some((label) => contractTypeMentionsLabel(port.typeText, label));
-      });
-      bindingName = matched?.bindingName ?? null;
+      const dtoId = dtoNode && typeof dtoNode.id === "string" && dtoNode.id.length > 0 ? dtoNode.id : null;
+      if (dtoId !== null) {
+        const matched = handlerInputPortsForEdge(endpoint).find((port) => (
+          port.dto_id === dtoId
+          && typeof port.binding === "string"
+          && port.binding.length > 0
+        ));
+        bindingName = matched?.binding ?? null;
+      }
       if (bindingName) primary = `入参 · ${bindingName}`;
       else if (dtoLabel) primary = `入参 · ${dtoLabel}`;
       else primary = "入参";

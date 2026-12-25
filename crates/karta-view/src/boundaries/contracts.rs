@@ -38,8 +38,9 @@ use karta_model::hierarchy::{group_of, label_of_group};
 mod evidence;
 pub use evidence::{
     ContractDomainDrift, ContractEffectProfile, ContractFlowEdge, ContractFlowNode,
-    ContractFlowOccurrence, ContractFlowRole, ContractLocalFlow, ContractOverlap,
-    ContractResourceEffect, ContractSignals, ContractTypeRef, ContractTypeRole,
+    ContractFlowOccurrence, ContractFlowRole, ContractHandlerPorts, ContractLocalFlow,
+    ContractOverlap, ContractPort, ContractPortSource, ContractResourceEffect, ContractSignals,
+    ContractTypeRef, ContractTypeRole,
 };
 use evidence::{EndpointEvidence, build_endpoint_evidence, candidate_route_file};
 
@@ -249,6 +250,9 @@ pub struct ContractEndpointCard {
     pub domain_id: Option<String>,
     #[serde(default)]
     pub handler_signatures: Vec<String>,
+    /// 后端一次解析得到的结构化端口；主卡、DTO 链接与边标签共用此事实源。
+    #[serde(default)]
+    pub handler_ports: Vec<ContractHandlerPorts>,
     #[serde(default)]
     pub referenced_types: Vec<ContractTypeRef>,
     /// 测试调用独立计数，不污染生产 caller_count，也不受 hide_tests 影响。
@@ -488,6 +492,7 @@ pub fn contracts_view_with_context(
             handler_count: candidate.handlers.len(),
             domain_id: evidence.domain_id,
             handler_signatures: evidence.handler_signatures,
+            handler_ports: evidence.handler_ports,
             referenced_types: evidence.referenced_types,
             test_caller_count: evidence.test_caller_count,
             effects: evidence.effects,
