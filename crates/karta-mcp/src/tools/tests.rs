@@ -1874,6 +1874,17 @@ fn architecture_returns_topology_and_contributing_links() {
         file: Some("crates/a/src/lib.rs".into()),
         line: 2,
     });
+    // 反向调用没有 import：旧 CLI import-only 口径会漏报，架构视图会标红。
+    graph.add_edge(Edge {
+        scope: Default::default(),
+        provenance: Default::default(),
+        src: "crates/b/src/lib.rs::bar".into(),
+        dst: "crates/a/src/lib.rs::foo".into(),
+        relation: Relation::Calls,
+        confidence: Confidence::Extracted,
+        file: Some("crates/b/src/lib.rs".into()),
+        line: 2,
+    });
     let svc = GraphService::from_graph(graph, "/repo");
 
     let overview = call(&svc, "architecture", &json!({"cycle_report": true})).unwrap();
@@ -1884,6 +1895,17 @@ fn architecture_returns_topology_and_contributing_links() {
     assert!(parsed["mfas_edges"].is_array());
     assert_eq!(parsed["edges"][0]["src"], "group:crates/a");
     assert_eq!(parsed["edges"][0]["dst"], "group:crates/b");
+
+    let cycles = call(&svc, "architecture", &json!({"operation": "cycles"})).unwrap();
+    let cycles = json_of(&cycles);
+    assert_eq!(
+        cycles["cycles"], parsed["file_cycles"],
+        "architecture(cycles) 与 topology 的文件环必须同源"
+    );
+    assert_eq!(
+        cycles["cycles"][0]["files"],
+        json!(["crates/a/src/lib.rs", "crates/b/src/lib.rs"])
+    );
 
     let links = call(
         &svc,

@@ -560,6 +560,8 @@ fn rust_module_declarations_do_not_create_false_file_cycles() {
         ..ArchOptions::default()
     };
     let view = architecture_view(&graph, &options);
+    assert!(dependency_cycles(&graph, &FilterOptions::default(), None).is_empty());
+    assert!(view.file_cycles.is_empty());
     assert!(
         !edge(
             &view,
@@ -593,6 +595,26 @@ fn rust_module_declarations_do_not_create_false_file_cycles() {
         5,
     );
     let cyclic = architecture_view(&graph, &options);
+    let canonical = dependency_cycles(&graph, &FilterOptions::default(), None);
+    assert_eq!(canonical.len(), 1);
+    assert_eq!(
+        canonical[0].files,
+        vec![
+            "crates/module_demo/src/child.rs",
+            "crates/module_demo/src/lib.rs",
+        ]
+    );
+    assert_eq!(
+        cyclic.file_cycles, canonical,
+        "CLI/MCP 与架构视图必须共用同一 SCC"
+    );
+    assert!(
+        cyclic
+            .nodes
+            .iter()
+            .filter(|node| node.kind == ArchNodeKind::File)
+            .all(|node| node.has_cycle)
+    );
     assert!(
         edge(
             &cyclic,
@@ -608,6 +630,166 @@ fn rust_module_declarations_do_not_create_false_file_cycles() {
             "file:crates/module_demo/src/lib.rs",
         )
         .is_feedback_cycle
+    );
+}
+
+#[test]
+fn shared_table_edges_remain_visible_but_do_not_form_code_cycles() {
+    let mut graph = Graph::new();
+    let commit_file = "crates/fin-warehouse/src/commit.rs";
+    let analytics_file = "crates/fin-warehouse/src/analytics.rs";
+    let query_file = "crates/fin-warehouse/src/query.rs";
+    for file in [commit_file, analytics_file, query_file] {
+        add_file(&mut graph, file, 60);
+    }
+    let writer = add_symbol(
+        &mut graph,
+        commit_file,
+        "write_valuation",
+        NodeKind::Function,
+        10,
+    );
+    let analytics_reader = add_symbol(
+        &mut graph,
+        analytics_file,
+        "percentile",
+        NodeKind::Function,
+        20,
+    );
+    let query_reader = add_symbol(
+        &mut graph,
+        query_file,
+        "valuation_series",
+        NodeKind::Function,
+        30,
+    );
+    // 与真实复现一致：analytics 导入 commit 的日期格式化 helper，同时 commit 写 valuation、
+    // analytics/query 读 valuation。跨通道 SCC 存在，但不是编译期代码模块环。
+    add_edge(
+        &mut graph,
+        &analytics_reader,
+        &writer,
+        Relation::Imports,
+        analytics_file,
+        3,
+    );
+    add_edge(
+        &mut graph,
+        &query_reader,
+        &writer,
+        Relation::Imports,
+        query_file,
+        3,
+    );
+
+    graph.add_node(Node {
+        doc: None,
+        deprecated: false,
+        id: "table:valuation".into(),
+        label: "valuation".into(),
+        kind: NodeKind::DbTable,
+        file: analytics_file.into(),
+        line: 50,
+        end_line: 50,
+        signature: Some(karta_index::IMPLICIT_TABLE_SIGNATURE.into()),
+        language: None,
+    });
+    add_edge(
+        &mut graph,
+        &writer,
+        "table:valuation",
+        Relation::WritesTable,
+        commit_file,
+        25,
+    );
+    add_edge(
+        &mut graph,
+        &analytics_reader,
+        "table:valuation",
+        Relation::ReadsTable,
+        analytics_file,
+        50,
+    );
+    add_edge(
+        &mut graph,
+        &query_reader,
+        "table:valuation",
+        Relation::ReadsTable,
+        query_file,
+        70,
+    );
+
+    // 原始数据模型事实一条不能少，原有架构投影也保持不变。
+    assert_eq!(
+        graph
+            .edges()
+            .iter()
+            .filter(|edge| matches!(edge.relation, Relation::ReadsTable | Relation::WritesTable))
+            .count(),
+        3
+    );
+    let options = ArchOptions {
+        expanded_containers: vec!["crates/fin-warehouse".into()],
+        ..ArchOptions::default()
+    };
+    let view = architecture_view(&graph, &options);
+    let canonical = dependency_cycles(&graph, &FilterOptions::default(), None);
+    assert!(
+        canonical.is_empty(),
+        "代码通道只有 analytics→commit 单向 import；SQL 反向边不能构成代码模块环"
+    );
+    assert_eq!(
+        view.file_cycles, canonical,
+        "CLI/MCP 与架构视图共用同一代码 SCC"
+    );
+    assert!(view.scc_attributions.is_empty());
+    assert!(view.mfas_edges.is_empty());
+    assert!(view.nodes.iter().all(|node| !node.has_cycle));
+    let commit_node = format!("file:{commit_file}");
+    let analytics_node = format!("file:{analytics_file}");
+    let query_node = format!("file:{query_file}");
+    // 边一条不删：SQL 耦合仍在图上可见，只是不冒充代码环。
+    let write_edge = edge(&view, &commit_node, &analytics_node);
+    assert_eq!(write_edge.channel_counts.shared_table, 1);
+    assert_eq!(write_edge.relation_counts.get("writes_table"), Some(&1));
+    assert!(!write_edge.is_feedback_cycle);
+    let query_read = edge(&view, &query_node, &analytics_node);
+    assert_eq!(query_read.channel_counts.shared_table, 1);
+    assert!(!query_read.is_feedback_cycle);
+
+    // 有真实 DDL 定义文件的共享表边同样保留，也不会凭空成为代码环。
+    add_file(&mut graph, "db/schema.sql", 20);
+    graph.add_node(Node {
+        doc: None,
+        deprecated: false,
+        id: "table:orders".into(),
+        label: "orders".into(),
+        kind: NodeKind::DbTable,
+        file: "db/schema.sql".into(),
+        line: 1,
+        end_line: 1,
+        signature: Some("CREATE TABLE orders (id INTEGER PRIMARY KEY)".into()),
+        language: Some("sql".into()),
+    });
+    add_edge(
+        &mut graph,
+        &writer,
+        "table:orders",
+        Relation::WritesTable,
+        commit_file,
+        28,
+    );
+    let explicit = architecture_view(&graph, &options);
+    assert!(
+        explicit
+            .edges
+            .iter()
+            .any(|edge| edge.channel_counts.shared_table > 0),
+        "显式建表文件的共享表依赖不能被一并丢弃"
+    );
+    assert_eq!(
+        dependency_cycles(&graph, &FilterOptions::default(), None),
+        canonical
     );
 }
 
@@ -1900,6 +2082,97 @@ fn dsm_keeps_cycle_when_module_parent_really_uses_child() {
     );
     assert_eq!(view.cycle_blocks.len(), 1, "真实调用必须保住这个环");
     assert!(view.items.iter().all(|item| item.is_cycle));
+}
+
+/// 依赖矩阵与分层架构/CLI 共用代码环判定：SQL 反向耦合保留为可见格，但不报红、不进环块/MFAS。
+#[test]
+fn dsm_shared_table_coupling_stays_visible_without_code_cycle_marks() {
+    let mut graph = Graph::new();
+    let analytics_file = "crates/fin-warehouse/src/analytics.rs";
+    let commit_file = "crates/fin-warehouse/src/commit.rs";
+    for path in [analytics_file, commit_file] {
+        add_file(&mut graph, path, 10);
+    }
+    let analytics = add_symbol(
+        &mut graph,
+        analytics_file,
+        "percentile",
+        NodeKind::Function,
+        44,
+    );
+    let writer = add_symbol(
+        &mut graph,
+        commit_file,
+        "upsert_valuations",
+        NodeKind::Function,
+        258,
+    );
+    graph.add_node(Node {
+        doc: None,
+        deprecated: false,
+        id: "table:valuation".into(),
+        label: "valuation".into(),
+        kind: NodeKind::DbTable,
+        file: analytics_file.into(),
+        line: 50,
+        end_line: 50,
+        signature: None,
+        language: Some("sql".into()),
+    });
+    add_edge(
+        &mut graph,
+        &analytics,
+        &writer,
+        Relation::Imports,
+        analytics_file,
+        9,
+    );
+    add_edge(
+        &mut graph,
+        &writer,
+        "table:valuation",
+        Relation::WritesTable,
+        commit_file,
+        258,
+    );
+
+    let view = dsm_view(
+        &graph,
+        &DsmOptions {
+            granularity: DsmGranularity::File,
+            ..DsmOptions::default()
+        },
+    );
+    assert_eq!(view.items.len(), 2);
+    let total: usize = view.cells.iter().map(|cell| cell.count).sum();
+    assert_eq!(total, 2, "代码 import 与 SQL 写表两条边都保留在矩阵");
+    assert!(view.cycle_blocks.is_empty(), "{:?}", view.cycle_blocks);
+    assert!(view.mfas_edges.is_empty(), "{:?}", view.mfas_edges);
+    assert!(view.items.iter().all(|item| !item.is_cycle));
+    assert!(view.cells.iter().all(|cell| !cell.is_cycle));
+    assert!(
+        view.cells.iter().all(|cell| !cell.in_upper_triangle),
+        "代码 DAG 顺序下唯一反向边是 SQL 耦合，不能标成代码层违例"
+    );
+    let row = |id: &str| {
+        view.items
+            .iter()
+            .position(|item| item.id == id)
+            .expect("矩阵项")
+    };
+    let (analytics_item, commit_item) = (
+        row(&format!("file:{analytics_file}")),
+        row(&format!("file:{commit_file}")),
+    );
+    let sql_reverse = view
+        .cells
+        .iter()
+        .find(|cell| cell.row == commit_item && cell.column == analytics_item)
+        .expect("SQL commit→analytics 格仍在矩阵中");
+    assert_eq!(sql_reverse.count, 1);
+    assert_eq!(sql_reverse.uses_direction, DsmDirection::Mutual);
+    assert!(!sql_reverse.is_cycle && !sql_reverse.in_upper_triangle);
+    assert!(!sql_reverse.mfas_recommended);
 }
 
 /// 纯模块声明边留在矩阵里，但不能被当成"上三角违例"报红。

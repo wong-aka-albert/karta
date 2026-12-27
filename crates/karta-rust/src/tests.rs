@@ -478,6 +478,72 @@ fn pub_use_reexports_become_file_imports() {
         .map(|edge| edge.line)
         .min();
     assert_eq!(line, Some(1), "导入边要记在 `pub use` 那一行");
+
+    let reexports: Vec<_> = fragment
+        .unresolved
+        .iter()
+        .filter(|reference| {
+            reference.relation == Relation::References
+                && reference.name == "Store"
+                && reference.qualifier == "crate::store"
+        })
+        .collect();
+    assert_eq!(
+        reexports.len(),
+        1,
+        "具名重导出指向真实被转发的符号，而不是笼统的文件对"
+    );
+    assert_eq!(reexports[0].line, 1);
+    assert_eq!(reexports[0].src, "file:src/lib.rs");
+}
+
+#[test]
+fn bare_sibling_reexports_resolve_locally_and_emit_reexport_dependencies() {
+    let fragment = fragment(
+        "src/lib.rs",
+        "mod date;\npub use date::{\n    Adjust,\n    DateRange,\n};\n",
+    );
+    let reexports: Vec<_> = fragment
+        .unresolved
+        .iter()
+        .filter(|reference| reference.relation == Relation::References)
+        .collect();
+    assert_eq!(reexports.len(), 2, "两个具名重导出各指向一个真实符号依赖");
+    for reference in reexports {
+        assert_eq!(reference.qualifier, "crate::date");
+        let expected_line = if reference.name == "Adjust" { 3 } else { 4 };
+        assert_eq!(
+            reference.line, expected_line,
+            "多行重导出每个符号记录自己的 AST 行号"
+        );
+        assert!(matches!(reference.name.as_str(), "Adjust" | "DateRange"));
+    }
+    assert!(
+        fragment
+            .edges
+            .iter()
+            .all(|edge| !(edge.relation == Relation::References && edge.dst.starts_with("file:"))),
+        "具名重导出不落不可定位的文件级 References"
+    );
+}
+
+#[test]
+fn plain_use_and_module_mounts_do_not_emit_reexport_dependencies() {
+    let plain = fragment(
+        "src/child.rs",
+        "use crate::store::Store;\nmod deeper;\npub mod visible;\n",
+    );
+    assert!(
+        plain
+            .edges
+            .iter()
+            .all(|edge| edge.relation != Relation::References)
+            && plain
+                .unresolved
+                .iter()
+                .all(|reference| reference.relation != Relation::References),
+        "纯 use/mod 挂载没有转发声明，不得冒充重导出依赖"
+    );
 }
 
 #[test]
@@ -980,6 +1046,12 @@ fn glob_reexports_keep_import_facts_for_cycles() {
             "根模块的 glob 重导出要指向 `a` 的挂载文件:缺少 {expected}:{imports:?}"
         );
     }
+    assert!(
+        root.edges.iter().any(|edge| {
+            edge.relation == Relation::References && edge.dst.starts_with("file:src/a")
+        }),
+        "通配重导出无单一符号，应保留可定位到模块名的文件级 References 依赖"
+    );
     // 循环 glob:`a` 转发 `b`、`b` 转发 `a`。解析器只记事实,不动点由链接阶段跑。
     let a = fragment("src/a/mod.rs", "pub use crate::b::*;\n");
     let b = fragment("src/b/mod.rs", "pub use crate::a::*;\n");

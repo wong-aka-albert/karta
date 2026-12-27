@@ -268,6 +268,18 @@ impl Linker {
         rest.len() >= module.len() && rest[..module.len()] == module[..]
     }
 
+    /// 限定路径是否能在**调用方可达的模块**中找到候选。
+    ///
+    /// 两条独立规则：
+    /// - 绝对 crate 名路径（`halo_plugin::policy::…`）由 [`Self::crate_qualified`] 锚定 workspace crate；
+    /// - Rust 相对路径（`crate::query::…` / `self::…` / `super::…`）按调用方与候选所在源码根、
+    ///   文件模块路径逐段比对，不依赖调用方是否先写了 `use`。内联 `crate::query::Bar` 字段类型
+    ///   与 `crate::query::parse_date()` 调用都必须走这条事实。
+    fn qualified_reachable(&self, caller: &str, candidate: &Candidate, qualifier: &str) -> bool {
+        self.crate_qualified(&candidate.file, qualifier)
+            || rust_relative_qualified(caller, candidate, qualifier)
+    }
+
     /// 解析一条引用:唯一命中返回目标 ID,否则返回 `None` 并计入统计。
     pub fn resolve(
         &self,
@@ -378,7 +390,11 @@ impl Linker {
                         .filter(|candidate| {
                             (imported.covers(&candidate.file)
                                 && file_module_matches(&candidate.file, &reference.qualifier))
-                                || self.crate_qualified(&candidate.file, &reference.qualifier)
+                                || self.qualified_reachable(
+                                    &reference.file,
+                                    candidate,
+                                    &reference.qualifier,
+                                )
                         })
                         .collect();
                     if narrowed.len() == 1 {
@@ -931,7 +947,7 @@ fn narrow_by_qualifier<'a>(
                     caller_language,
                     candidate.language.as_deref(),
                 )
-                || linker.crate_qualified(&candidate.file, qualifier)
+                || linker.qualified_reachable(caller, candidate, qualifier)
         })
         .collect();
     if reachable.is_empty() {
@@ -1022,6 +1038,88 @@ fn module_segments(rel: &str) -> Option<Vec<&str>> {
         parts.pop();
     }
     Some(parts)
+}
+
+/// Rust 文件所属的源码根：`crates/a/src/query.rs` → `crates/a/src`，`src/a.rs` → `src`。
+fn rust_source_root(file: &str) -> Option<&str> {
+    if let Some(position) = file.rfind("/src/") {
+        return Some(&file[..position + "/src".len()]);
+    }
+    file.starts_with("src/").then_some("src")
+}
+
+/// 限定路径以 Rust 相对关键字开头时，按源码根与模块段判断候选是否可达。
+///
+/// `qualifier` 是目标所在父路径（字段 `crate::query::Bar` 的限定为 `crate::query`；
+/// 关联调用 `crate::query::Bar::new` 的限定为 `crate::query::Bar`）。候选文件的模块路径
+/// 必须完全等于目标路径；关联项允许最后多一段且该段等于候选的 owner 类型。
+fn rust_relative_qualified(caller: &str, candidate: &Candidate, qualifier: &str) -> bool {
+    let Some(caller_root) = rust_source_root(caller) else {
+        return false;
+    };
+    let Some(candidate_root) = rust_source_root(&candidate.file) else {
+        return false;
+    };
+    if caller_root != candidate_root {
+        return false;
+    }
+    let Some(caller_rel) = caller
+        .strip_prefix(caller_root)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let Some(candidate_rel) = candidate
+        .file
+        .strip_prefix(candidate_root)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let (Some(caller_module), Some(candidate_module)) =
+        (module_segments(caller_rel), module_segments(candidate_rel))
+    else {
+        return false;
+    };
+    let mut segments = qualifier
+        .split("::")
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty());
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    let mut target: Vec<&str> = match first {
+        "crate" => Vec::new(),
+        "self" => caller_module,
+        "super" => {
+            let mut base = caller_module;
+            if base.pop().is_none() {
+                return false;
+            }
+            while segments.clone().next() == Some("super") {
+                segments.next();
+                if base.pop().is_none() {
+                    return false;
+                }
+            }
+            base
+        }
+        _ => return false,
+    };
+    target.extend(segments);
+    if target.len() < candidate_module.len()
+        || target[..candidate_module.len()] != candidate_module[..]
+    {
+        return false;
+    }
+    match target.len() - candidate_module.len() {
+        0 => true,
+        1 => {
+            let owner = target[candidate_module.len()];
+            scope_tail(&candidate.id, &candidate.file) == Some(owner)
+        }
+        _ => false,
+    }
 }
 
 /// 文件自己的模块名是不是这个限定段:`src/paths.rs` → `paths`,
@@ -1991,6 +2089,66 @@ mod tests {
         let reference = call("src/a.rs::caller", "helper", "crate::c::Agent", "src/a.rs");
         let stats = link_into(&mut graph, &[reference]);
         assert_eq!(stats.resolved, 1);
+    }
+
+    #[test]
+    fn rust_relative_crate_qualifiers_resolve_by_module_path_without_use_edges() {
+        let model = "crates/app/src/model.rs";
+        let query = "crates/app/src/query.rs";
+        let other = "crates/other/src/query.rs";
+        let mut graph = Graph::from_parts(
+            vec![
+                Node::file(model),
+                Node::file(query),
+                Node::file(other),
+                symbol(
+                    "crates/app/src/model.rs::SymbolBars",
+                    NodeKind::Struct,
+                    model,
+                    10,
+                ),
+                symbol("crates/app/src/query.rs::Bar", NodeKind::Struct, query, 4),
+                symbol(
+                    "crates/app/src/query.rs::parse_date",
+                    NodeKind::Function,
+                    query,
+                    8,
+                ),
+                symbol("crates/other/src/query.rs::Bar", NodeKind::Struct, other, 4),
+            ],
+            Vec::new(),
+        );
+        let field = UnresolvedRef {
+            relation: Relation::HasField,
+            ..call(
+                "crates/app/src/model.rs::SymbolBars",
+                "Bar",
+                "crate::query",
+                model,
+            )
+        };
+        let date_call = call(
+            "crates/app/src/model.rs::SymbolBars",
+            "parse_date",
+            "crate::query",
+            model,
+        );
+        let stats = link_into(&mut graph, &[field, date_call]);
+        assert_eq!(stats.resolved, 2, "{stats:?}");
+        let targets: BTreeSet<&str> = graph
+            .out_edges("crates/app/src/model.rs::SymbolBars")
+            .map(|edge| edge.dst.as_str())
+            .collect();
+        assert!(targets.contains("crates/app/src/query.rs::Bar"));
+        assert!(targets.contains("crates/app/src/query.rs::parse_date"));
+        assert!(
+            !targets.contains("crates/other/src/query.rs::Bar"),
+            "crate:: 相对路径不得越过调用方源码根"
+        );
+        assert!(
+            graph.out_edges(&format!("file:{model}")).next().is_none(),
+            "解析不依赖伪造 use 边"
+        );
     }
 
     #[test]

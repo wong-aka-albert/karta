@@ -262,6 +262,12 @@ export interface SccAttribution {
   cause: CycleCause;
 }
 
+/** 规范文件级依赖环（与 CLI/MCP cycles 共用后端判定）。 */
+export interface FileCycle {
+  node_ids: string[];
+  files: string[];
+}
+
 /** Lakos 耦合指标（`ArchMetrics`）。 */
 export interface ArchMetrics {
   ccd: number;
@@ -280,6 +286,8 @@ export interface ArchitectureView {
   metrics: ArchMetrics;
   /** 容器 SCC 的双层归因（`ContainerTangle` vs `TrueFileCycle`）。 */
   scc_attributions: SccAttribution[];
+  /** 规范文件级依赖环；文件节点的 has_cycle 由它决定。 */
+  file_cycles?: FileCycle[];
   /** 极小反馈弧集拆环建议。 */
   mfas_edges: MfasBreakEdge[];
 }

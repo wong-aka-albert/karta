@@ -327,6 +327,12 @@ fn locate(graph: &Graph, edge: &Edge, lines: &[String], line_window: u32) -> boo
         NodeKind::DbTable => window().any(|text| table_matches(dst, text)),
         // 事件通道:发布边 dst 是通道,订阅边 src 才是通道,两边要核对的都是 topic。
         NodeKind::EventChannel => window().any(|text| event_matches(dst, text, lines)),
+        // 通配重导出没有单一目标符号可指；证据是声明行里出现了被转发的模块名
+        // （`pub use date::*` 对 `date.rs`），不能拿带扩展名的文件展示名做字面匹配。
+        NodeKind::File => {
+            let name = file_module_name(&dst.file);
+            !name.is_empty() && window().any(|text| text.contains(name))
+        }
         _ => {
             if edge.relation == Relation::SubscribesEvent
                 && let Some(channel) = graph.node(&edge.src)
@@ -336,6 +342,21 @@ fn locate(graph: &Graph, edge: &Edge, lines: &[String], line_window: u32) -> boo
             }
             window().any(|text| text.contains(dst.label.as_str()))
         }
+    }
+}
+
+/// 文件目标的模块名：`src/date.rs` → `date`，`src/date/mod.rs` → `date`。
+fn file_module_name(file: &str) -> &str {
+    let mut parts = file
+        .strip_suffix(".rs")
+        .unwrap_or(file)
+        .rsplit('/')
+        .filter(|part| !part.is_empty());
+    let last = parts.next().unwrap_or("");
+    if last == "mod" {
+        parts.next().unwrap_or("")
+    } else {
+        last
     }
 }
 
@@ -1285,6 +1306,26 @@ mod tests {
         let report = audit(&graph, dir.path(), &AuditOptions::default());
         assert_eq!(report.located, 0, "users_archive 不是 users");
         assert_eq!(report.issues.len(), 1);
+    }
+
+    #[test]
+    fn wildcard_reexport_file_target_matches_the_forwarded_module_name() {
+        let graph = Graph::from_parts(vec![Node::file("src/date.rs")], Vec::new());
+        let edge = Edge {
+            scope: Default::default(),
+            provenance: Default::default(),
+            src: "file:src/lib.rs".into(),
+            dst: "file:src/date.rs".into(),
+            relation: Relation::References,
+            confidence: Confidence::Extracted,
+            file: Some("src/lib.rs".into()),
+            line: 1,
+        };
+        assert!(locate(&graph, &edge, &["pub use date::*;".to_string()], 1));
+        assert!(
+            !locate(&graph, &edge, &["pub use other::*;".to_string()], 1),
+            "文件目标只认实际转发的模块名，不认 `.rs` 展示名或别的模块"
+        );
     }
 
     #[test]

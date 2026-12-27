@@ -979,10 +979,12 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
 
 ### 9.6 `architecture(operation=cycles)`
 
-- 只取文件节点之间的 `imports` 边；
-- 用迭代式 Kosaraju 求强连通分量，避免递归爆栈；
-- 单节点自环也算；
-- 按环大小、文件列表排序；最多 200 组。
+- CLI `cycles`、MCP `architecture(operation=cycles)` 与架构视图 `file_cycles` 共用 `karta-view` 的 `dependency_cycles`，不在入口层各自实现 SCC；
+- 与架构视图共用 `dependency_scan` 和 `FilterOptions`，但代码环只统计编译期通道 `calls/imports/references/has_field/implements/inherits/uses`（以及开启时的纯类型边）；HTTP/RPC、事件、共享表、清单依赖仍保留为架构边并参与展示与耦合度，但不把文件标成代码模块环；默认隐藏测试；
+- 纯 `mod x;` 声明不构成依赖方向；文件内部依赖不是文件级环；
+- 保持架构视图原有全部边、表节点 `file` 归属规则与耦合度不变；环判定、SCC 归因与 MFAS 使用同一代码通道子图，因此 SQL 耦合边继续可见，但不会把写表与 import 混成一个代码模块环；
+- 用 SCC 求文件强连通分量，分量内文件字典序；组按文件数降序、文件列表字典序排序；CLI/MCP 默认最多 20 组、上限 200；
+- `karta import-cycles` 是显式的 import-only 诊断，不等价于 `karta cycles`。
 
 ### 9.7 预算与确定性
 
@@ -1058,7 +1060,9 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   双侧各有独立配额，候选按 `EXTRACTED`、全图度数和稳定证据排序，高扇入不再饿死下游；
   前端与三种 DSL 导出都用 `(side,id)` 定位卡片。Type/Trait 镜头包含 `TypeAlias`，非类型焦点显示明确空态；
   DSM 支持 `component_partition`（Lattix）、`aeap_banding`、`alap_banding`
-  三种排序，以及 Direct/Indirect 传递闭包。单元格带方向、MFAS、文件对数、来源精度和
+  三种排序，以及 Direct/Indirect 传递闭包。SCC 环块、行/格标红、上三角代码层违例与 MFAS
+  统一只按编译期代码通道判定，与分层架构及 CLI/MCP `cycles` 同源；SQL/HTTP/事件边仍保留为
+  矩阵格并参与方向与传递闭包，但不冒充代码环。单元格带方向、MFAS、文件对数、来源精度和
   `evidence_ids`，不再内联证据样本；
 - Treemap 支持 `physical_distribution`（物理目录嵌套、领域着色）与
   `logical_domain_hotspot`（业务域/Dock 嵌套）双视角，文件叶子带 LOC、符号数、跨组耦合、

@@ -24,10 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use karta_analysis::{
-    flow::{FlowLaneGranularity, FlowOptions},
-    import_cycles as core_import_cycles,
-};
+use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
 use karta_model::Relation;
 use karta_model::filter::FilterOptions;
 use karta_view::{
@@ -53,11 +50,16 @@ pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
         None | Some("topology") => {}
         Some("map") => return super::query::architecture_map(qctx, args),
         Some("cycles") => {
-            let max = optional_usize(args, "max", 20);
+            let max = optional_usize(args, "max", 20).clamp(1, 200);
             let graph = graph(qctx)?;
+            let cycles: Vec<_> =
+                karta_view::dependency_cycles(&graph, &FilterOptions::default(), None)
+                    .into_iter()
+                    .take(max)
+                    .collect();
             return Ok(json_enveloped(
                 qctx,
-                json!({"operation": "cycles", "cycles": core_import_cycles(&graph, max)}),
+                json!({"operation": "cycles", "cycles": cycles}),
             ));
         }
         Some("domains") => return query_domain_files(qctx, args),
@@ -243,6 +245,7 @@ pub(super) fn architecture(qctx: &QueryContext<'_>, args: &Value) -> Result<Valu
     });
     if cycle_report {
         result["scc_attributions"] = json!(view.scc_attributions);
+        result["file_cycles"] = json!(view.file_cycles);
         result["mfas_edges"] = json!(view.mfas_edges);
     }
     let stale_notes = stale_hints(qctx);

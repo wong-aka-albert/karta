@@ -76,6 +76,9 @@ struct Walker<'a, 'tree> {
     mod_depth: usize,
     /// 当前条目发出的引用属于哪个作用域:`#[cfg(test)]`/`#[test]` 作用域内为 `Test`。
     edge_scope: EdgeScope,
+    /// 本文件顶层声明的外部模块名（`mod date;`）。Rust 2018 uniform paths 里
+    /// `pub use date::{…}` 首段指向这个兄弟模块，而不是外部 crate。
+    sibling_modules: Vec<String>,
 }
 
 impl<'a, 'tree> Walker<'a, 'tree> {
@@ -88,6 +91,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             in_type_scope: false,
             mod_depth: 0,
             edge_scope: EdgeScope::Production,
+            sibling_modules: Vec::new(),
         }
     }
 
@@ -110,6 +114,8 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                         scope.push(name);
                         self.prescan(body, scope);
                         scope.pop();
+                    } else if scope.is_empty() {
+                        self.sibling_modules.push(name);
                     }
                 }
                 "struct_item" | "enum_item" | "trait_item" | "type_item" => {
@@ -343,7 +349,11 @@ impl<'a, 'tree> Walker<'a, 'tree> {
 
     fn visit_use(&mut self, node: TsNode<'tree>) {
         let line = line_of(node);
-        let mut leaves: Vec<Vec<String>> = Vec::new();
+        let reexport = node
+            .named_child(0)
+            .is_some_and(|child| child.kind() == "visibility_modifier");
+        let mut reexported_targets: Vec<String> = Vec::new();
+        let mut leaves: Vec<(Vec<String>, u32)> = Vec::new();
         // `pub use` 的第一个具名子节点是 `visibility_modifier`,`named_child(0)` 会
         // 抓到它而不是路径前缀,整条 re-export 就变成空叶子被丢掉。优先读 argument 字段。
         if let Some(argument) = node
@@ -353,16 +363,52 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             let mut prefix = Vec::new();
             self.flatten_use(argument, &mut prefix, &mut leaves);
         }
-        for leaf in leaves {
+        for (leaf, leaf_line) in leaves {
             let mut segments: Vec<&str> = leaf.iter().map(String::as_str).collect();
             let wildcard = segments.last().is_some_and(|segment| *segment == "*");
             segments.retain(|segment| !segment.is_empty() && *segment != "*");
             if segments.is_empty() {
                 continue;
             }
-            for target in module_files(self.file, &segments, !wildcard, self.mod_depth) {
+            // 顶层 `mod date;` 后写 `pub use date::{…}` 时，首段是当前文件的兄弟模块；
+            // 用 `crate::date::…` 的同一解析路径，避免把它误判成外部 crate `date`。
+            let sibling_scoped;
+            let path_segments: &[&str] = if self.mod_depth == 0
+                && self
+                    .sibling_modules
+                    .iter()
+                    .any(|module| module == segments[0])
+            {
+                sibling_scoped = {
+                    let mut scoped = Vec::with_capacity(segments.len() + 1);
+                    scoped.push("crate");
+                    scoped.extend(segments.iter().copied());
+                    scoped
+                };
+                &sibling_scoped
+            } else {
+                &segments
+            };
+            if reexport && !wildcard && path_segments.len() >= 2 {
+                let name = path_segments[path_segments.len() - 1];
+                let qualifier = path_segments[..path_segments.len() - 1].join("::");
+                self.builder.push_unresolved_scoped(
+                    &format!("file:{}", self.file),
+                    Relation::References,
+                    name,
+                    &qualifier,
+                    leaf_line,
+                    self.edge_scope,
+                );
+            }
+            for target in module_files(self.file, path_segments, !wildcard, self.mod_depth) {
                 self.builder
                     .push_file_import_scoped(&target, line, self.edge_scope);
+                if reexport && wildcard && !reexported_targets.contains(&target) {
+                    self.builder
+                        .push_file_wildcard_reexport_scoped(&target, line, self.edge_scope);
+                    reexported_targets.push(target);
+                }
             }
         }
     }
@@ -372,7 +418,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
         &self,
         node: TsNode<'tree>,
         prefix: &mut Vec<String>,
-        out: &mut Vec<Vec<String>>,
+        out: &mut Vec<(Vec<String>, u32)>,
     ) {
         match node.kind() {
             "scoped_use_list" => {
@@ -395,26 +441,28 @@ impl<'a, 'tree> Walker<'a, 'tree> {
             }
             "use_as_clause" => {
                 let mut path = prefix.clone();
-                match node
+                let Some(path_node) = node
                     .child_by_field_name("path")
                     .or_else(|| node.named_child(0))
-                {
-                    Some(path_node) => path.extend(path_segments(path_node, self.source)),
-                    None => return,
-                }
-                out.push(path);
+                else {
+                    return;
+                };
+                let leaf_line = line_of(path_node);
+                path.extend(path_segments(path_node, self.source));
+                out.push((path, leaf_line));
             }
             "use_wildcard" => {
                 let mut path = prefix.clone();
-                match node
+                let Some(path_node) = node
                     .child_by_field_name("path")
                     .or_else(|| node.named_child(0))
-                {
-                    Some(path_node) => path.extend(path_segments(path_node, self.source)),
-                    None => return,
-                }
+                else {
+                    return;
+                };
+                let leaf_line = line_of(path_node);
+                path.extend(path_segments(path_node, self.source));
                 path.push("*".into());
-                out.push(path);
+                out.push((path, leaf_line));
             }
             _ => {
                 let mut path = prefix.clone();
@@ -423,7 +471,7 @@ impl<'a, 'tree> Walker<'a, 'tree> {
                     return;
                 }
                 path.extend(segments);
-                out.push(path);
+                out.push((path, line_of(node)));
             }
         }
     }

@@ -312,6 +312,28 @@ impl<'a> FragmentBuilder<'a> {
         });
     }
 
+    /// 写入通配重导出依赖：`file:<self.file>` --[references]--> `file:<target>`。
+    ///
+    /// `mod x;` 只是把子模块挂进模块树；`pub use x::*` 则真实依赖并转发子模块全部声明。
+    /// 通配没有单一符号可指向，只能记文件级事实；具名重导出走常规符号级 `references`。
+    pub fn push_file_wildcard_reexport_scoped(
+        &mut self,
+        target: &str,
+        line: u32,
+        scope: EdgeScope,
+    ) {
+        self.edges.push(Edge {
+            src: format!("file:{}", self.file),
+            dst: format!("file:{target}"),
+            relation: Relation::References,
+            confidence: Confidence::Extracted,
+            file: Some(self.file.to_string()),
+            line,
+            scope,
+            provenance: Provenance::HeuristicAst,
+        });
+    }
+
     /// 压入一条待跨文件链接的 [`UnresolvedRef`]。
     pub fn push_unresolved(
         &mut self,

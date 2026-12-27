@@ -20,9 +20,10 @@ pub use architecture::{
     architecture_view_with_spec, contributing_view, contributing_view_with_spec,
 };
 pub use cycles::{
-    COST_SCALE, ComponentCoupling, ContainerGraph, CouplingMetrics, CycleCause, MfasBreakEdge,
-    SccAttribution, WeightedEdge, attribute_sccs, cost_factor_milli, coupling_metrics, has_cycle,
-    instability, minimum_feedback_arc_set, relation_cost_factor_milli, weight_milli,
+    COST_SCALE, ComponentCoupling, ContainerGraph, CouplingMetrics, CycleCause, FileCycle,
+    MfasBreakEdge, SccAttribution, WeightedEdge, attribute_sccs, cost_factor_milli,
+    counts_as_code_dependency, coupling_metrics, dependency_cycles, has_cycle, instability,
+    minimum_feedback_arc_set, relation_cost_factor_milli, weight_milli,
 };
 pub use dsm::{
     DsmCell, DsmCycleBlock, DsmDirection, DsmItem, DsmOptions, DsmSequencing, DsmView, dsm_view,

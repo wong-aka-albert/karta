@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::topology::Topology;
 use crate::arch::cycles::{
-    ContainerGraph, MfasBreakEdge, SccAttribution, WeightedEdge, cost_factor_milli,
+    ContainerGraph, FileCycle, MfasBreakEdge, SccAttribution, WeightedEdge, cost_factor_milli,
+    counts_as_code_dependency, dependency_cycles,
 };
 use crate::domain::shared::file_graph::{
     DependencyLink, EdgeId, FileGraph, compare_evidence, dependency_links, dependency_scan,
@@ -224,6 +225,9 @@ pub struct ArchitectureView {
     pub metrics: ArchMetrics,
     /// 容器 SCC 的双层归因。
     pub scc_attributions: Vec<SccAttribution>,
+    /// 规范文件级依赖环，与 CLI/MCP 的 cycles 共用 [`dependency_cycles`]。
+    #[serde(default)]
+    pub file_cycles: Vec<FileCycle>,
     /// 极小反馈弧集拆环建议。
     pub mfas_edges: Vec<MfasBreakEdge>,
 }
@@ -269,7 +273,9 @@ struct TreeModel {
 struct EdgeAccumulator {
     seen: BTreeSet<EdgeId>,
     file_pairs: BTreeSet<(String, String)>,
+    cycle_file_pairs: BTreeSet<(String, String)>,
     pair_costs: BTreeMap<(String, String), u64>,
+    cycle_pair_costs: BTreeMap<(String, String), u64>,
     src_files: BTreeSet<String>,
     dst_files: BTreeSet<String>,
     relation_counts: OrderedMap<String, usize>,
@@ -278,8 +284,10 @@ struct EdgeAccumulator {
     inferred_ref_count: usize,
     test_ref_count: usize,
     samples: Vec<PathEdge>,
-    /// 是否含非纯模块声明的真实依赖；只有这类聚合边参与拓扑与 MFAS。
+    /// 是否含非纯模块声明的真实依赖；参与全通道拓扑、耦合度与展示。
     topology_edge: bool,
+    /// 是否含编译期代码依赖；只有这类聚合边参与代码环、SCC 归因与 MFAS。
+    cycle_edge: bool,
 }
 
 impl EdgeAccumulator {
@@ -287,20 +295,28 @@ impl EdgeAccumulator {
         if !self.seen.insert(link.edge_id) {
             return;
         }
-        if !is_pure_module_declaration(link) {
-            self.topology_edge = true;
-        }
         let pair = (link.src_file.clone(), link.dst_file.clone());
         self.file_pairs.insert(pair.clone());
         let scope = graph
             .edges()
             .get(link.edge_id as usize)
             .map_or(EdgeScope::Production, |edge| edge.scope);
-        let cost = cost_factor_milli(scope, link.evidence.relation);
-        self.pair_costs
-            .entry(pair)
-            .and_modify(|current| *current = (*current).max(cost))
-            .or_insert(cost);
+        if !is_pure_module_declaration(link) {
+            self.topology_edge = true;
+            let cost = cost_factor_milli(scope, link.evidence.relation);
+            self.pair_costs
+                .entry(pair.clone())
+                .and_modify(|current| *current = (*current).max(cost))
+                .or_insert(cost);
+            if counts_as_code_dependency(link.evidence.relation, scope) {
+                self.cycle_edge = true;
+                self.cycle_file_pairs.insert(pair.clone());
+                self.cycle_pair_costs
+                    .entry(pair)
+                    .and_modify(|current| *current = (*current).max(cost))
+                    .or_insert(cost);
+            }
+        }
         self.src_files.insert(link.src_file.clone());
         self.dst_files.insert(link.dst_file.clone());
         *self
@@ -410,6 +426,12 @@ pub fn architecture_view_with_spec(
         .cloned()
         .collect();
     let symbol_counts = symbol_counts(graph, &options.filters);
+    // 文件节点的“循环”只认规范依赖 SCC；展示拓扑只决定容器投影和边样式。
+    let file_cycles = dependency_cycles(graph, &options.filters, scope_ref);
+    let cyclic_files: BTreeSet<&str> = file_cycles
+        .iter()
+        .flat_map(|cycle| cycle.files.iter().map(String::as_str))
+        .collect();
 
     let mut files_by_container: OrderedMap<String, Vec<Node>> = OrderedMap::new();
     let mut direct_files: Vec<Node> = Vec::new();
@@ -471,6 +493,14 @@ pub fn architecture_view_with_spec(
                 .map(|file| (file.id.clone(), OrderedSet::new())),
         )
         .collect();
+    let mut root_code_adjacency = root_adjacency.clone();
+    let is_code_link = |link: &DependencyLink| {
+        !is_pure_module_declaration(link)
+            && graph
+                .edges()
+                .get(link.edge_id as usize)
+                .is_some_and(|edge| counts_as_code_dependency(link.evidence.relation, edge.scope))
+    };
     // 只和自己内部有依赖的容器也算联网：单 crate 仓库（全部代码都在 `src/` 下）
     // 若按「零外部连边」判定就会整仓进 isolated_groups，首屏只剩一块空白。
     let mut internal: OrderedSet<String> = OrderedSet::new();
@@ -486,7 +516,16 @@ pub fn architecture_view_with_spec(
         if src_root == dst_root {
             internal.insert(src_root);
         } else {
-            root_adjacency.entry(src_root).or_default().insert(dst_root);
+            root_adjacency
+                .entry(src_root.clone())
+                .or_default()
+                .insert(dst_root.clone());
+            if is_code_link(link) {
+                root_code_adjacency
+                    .entry(src_root)
+                    .or_default()
+                    .insert(dst_root);
+            }
         }
     }
     // 「孤立」按完整依赖图判定，而不是只看作用域内剩下的边：作用域投影会滤掉跨作用域的
@@ -506,6 +545,7 @@ pub fn architecture_view_with_spec(
         }
     }
     let root_topology = Topology::build(&root_adjacency);
+    let root_code_topology = Topology::build(&root_code_adjacency);
     let mut connected: OrderedSet<String> = root_adjacency
         .iter()
         .filter(|(_, targets)| !targets.is_empty())
@@ -570,6 +610,7 @@ pub fn architecture_view_with_spec(
         .chain(isolated_groups.iter())
         .map(|node| (node.id.clone(), OrderedSet::new()))
         .collect();
+    let mut cycle_adjacency = topology_adjacency.clone();
     let mut projected: OrderedMap<(String, String), EdgeAccumulator> = OrderedMap::new();
     for link in &links {
         let (Some(src), Some(dst)) = (
@@ -601,6 +642,12 @@ pub fn architecture_view_with_spec(
                 .or_default()
                 .insert(dst_endpoint.clone());
         }
+        if is_code_link(link) {
+            cycle_adjacency
+                .entry(src_endpoint.clone())
+                .or_default()
+                .insert(dst_endpoint.clone());
+        }
         projected
             .entry((src_endpoint, dst_endpoint))
             .or_default()
@@ -608,6 +655,7 @@ pub fn architecture_view_with_spec(
     }
 
     let topology = Topology::build(&topology_adjacency);
+    let code_topology = Topology::build(&cycle_adjacency);
     let file_counts: BTreeMap<String, usize> = nodes
         .iter()
         .chain(isolated_groups.iter())
@@ -615,8 +663,9 @@ pub fn architecture_view_with_spec(
         .collect();
     let mut edges = Vec::new();
     let mut weighted_edges = Vec::new();
+    let mut all_weighted_edges = Vec::new();
     for ((src, dst), mut accumulator) in projected {
-        let cycle = topology.is_feedback_cycle(&src, &dst);
+        let cycle = code_topology.is_feedback_cycle(&src, &dst);
         let redundant = topology.is_transitive_redundant(&src, &dst);
         if options.reduce && redundant {
             continue;
@@ -639,11 +688,23 @@ pub fn architecture_view_with_spec(
             .values()
             .fold(0u64, |total, cost| total.saturating_add(*cost));
         if accumulator.topology_edge {
-            weighted_edges.push(WeightedEdge::new(
+            all_weighted_edges.push(WeightedEdge::new(
                 src.clone(),
                 dst.clone(),
                 u32::try_from(unique_file_pairs).unwrap_or(u32::MAX),
                 weight,
+            ));
+        }
+        if accumulator.cycle_edge {
+            let cycle_weight = accumulator
+                .cycle_pair_costs
+                .values()
+                .fold(0u64, |total, cost| total.saturating_add(*cost));
+            weighted_edges.push(WeightedEdge::new(
+                src.clone(),
+                dst.clone(),
+                u32::try_from(accumulator.cycle_file_pairs.len()).unwrap_or(u32::MAX),
+                cycle_weight,
             ));
         }
         edges.push(ArchEdge {
@@ -671,6 +732,7 @@ pub fn architecture_view_with_spec(
     }
 
     let container_graph = ContainerGraph::new(file_counts.keys().cloned(), weighted_edges);
+    let coupling_graph = ContainerGraph::new(file_counts.keys().cloned(), all_weighted_edges);
     let mfas_edges = container_graph.minimum_feedback_arc_set();
     for edge in &mut edges {
         edge.mfas_break_recommended = mfas_edges
@@ -686,7 +748,7 @@ pub fn architecture_view_with_spec(
             node.scc_id = Some(*component);
         }
     }
-    let file_graph = FileGraph::build(graph, &options.filters);
+    let file_graph = FileGraph::build_filtered(graph, &options.filters, is_code_link);
     let container_of: BTreeMap<String, String> = file_graph
         .files()
         .iter()
@@ -702,7 +764,7 @@ pub fn architecture_view_with_spec(
         })
         .collect();
     let scc_attributions = container_graph.attributions(&file_graph, &container_of);
-    let coupling = container_graph.coupling_metrics();
+    let coupling = coupling_graph.coupling_metrics();
     let metrics = ArchMetrics {
         ccd: usize::try_from(coupling.ccd).unwrap_or(usize::MAX),
         acd: coupling.acd,
@@ -721,11 +783,28 @@ pub fn architecture_view_with_spec(
         } else {
             &topology
         };
+        let has_code_edge = cycle_adjacency
+            .get(&node.id)
+            .is_some_and(|targets| !targets.is_empty())
+            || cycle_adjacency
+                .values()
+                .any(|targets| targets.contains(&node.id));
+        let cycle_source = if node.kind == ArchNodeKind::Group && node.expanded && !has_code_edge {
+            &root_code_topology
+        } else {
+            &code_topology
+        };
         if node.scc_id.is_none() {
             node.scc_id = source.component(&node.id);
         }
         node.topo_layer = source.layer(&node.id);
-        node.has_cycle = source.has_cycle(&node.id);
+        node.has_cycle = if node.kind == ArchNodeKind::File {
+            node.file
+                .as_deref()
+                .is_some_and(|file| cyclic_files.contains(file))
+        } else {
+            cycle_source.has_cycle(&node.id)
+        };
     }
 
     let mut indegree: OrderedMap<&str, usize> = OrderedMap::new();
@@ -762,6 +841,7 @@ pub fn architecture_view_with_spec(
         scope,
         metrics,
         scc_attributions,
+        file_cycles,
         mfas_edges,
     }
 }

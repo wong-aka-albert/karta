@@ -213,7 +213,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": "architecture",
-            "description": "整体架构与规则：topology 拓扑/模块证据，map 紧凑仓库地图，cycles 文件环，domains 业务域文件，check 四态校验，proposed 拟议依赖预检。",
+            "description": "整体架构与规则：topology 拓扑/模块证据，map 紧凑仓库地图，cycles 文件级代码模块环（与架构视图同源，仅编译期代码通道），domains 业务域文件，check 四态校验，proposed 拟议依赖预检。",
             "inputSchema": {
                 "type": "object",
                 "properties": {

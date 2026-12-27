@@ -282,8 +282,13 @@ server → {content:[{type:"text",text:"..."}], isError:false}
 
 缺省 `operation="topology"`，返回物理包树或逻辑业务域树上的分层拓扑。节点带 `unit_kind`、拓扑层与 Martin 不稳定性；聚合边带 `unique_file_pairs`、`raw_ref_count`、六通道计数、来源精度与 MFAS 标记。`cycle_report=true` 时附双层 SCC 归因和极小拆环边集。同时传入 `src` 与 `dst` 时返回唯一的 Package → FilePair → CallSite 无损证据树。
 
-`operation="cycles"` 替代旧 `import_cycles` 工具，直接使用 core 文件级 SCC，返回
-`{operation:"cycles",cycles:[{node_ids,files}]}`；`max` 默认 20、上限 200，单节点自环也会返回。
+`operation="cycles"` 替代旧 `import_cycles` 工具，与拓扑视图的 `file_cycles` 共用
+`karta_view::dependency_cycles` 这一唯一文件级代码环事实源，返回
+`{operation:"cycles",cycles:[{node_ids,files}]}`；`max` 默认 20、上限 200。
+它统计编译期代码通道 `calls/imports/references/has_field/implements/inherits/uses`（以及开启时的
+纯类型边），纯 `mod x;` 声明不算依赖方向。HTTP/RPC、事件、共享表与清单依赖仍完整保留在架构图、
+耦合度与数据视图里，但不单独把文件判成代码模块环。Rust `pub use` 是真实重导出依赖，不会被当作
+纯模块挂载过滤；同文件内部依赖不是文件级环。只查 imports 请用显式导入检查或直接分析原始图。
 
 请求（总览模式）：
 
@@ -329,6 +334,7 @@ server → {content:[{type:"text",text:"..."}], isError:false}
   "tree_mode":"physical",
   "metrics":{"ccd":24,"acd":2.4,"nccd":0.24},
   "scc_attributions":[],
+  "file_cycles":[],
   "mfas_edges":[],
   "isolated_groups":[],
   "truncated":false

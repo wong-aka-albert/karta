@@ -24,14 +24,14 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use karta_analysis::{
     AuditOptions, CallSite, CfgExtractorRegistry, DEFAULT_IMPACT_RELATIONS, Impact, QueryOptions,
-    SymbolQuery, audit, callees, callers, impact_many, import_cycles, resolve_target, search,
+    SymbolQuery, audit, callees, callers, impact_many, resolve_target, search,
 };
 use karta_index::{
     ExtractorRegistry, GraphFile, IndexCache, IndexManifest, IndexOptions, IndexResult,
     display_path,
 };
 use karta_mcp::{GraphService, McpServer, Toolset};
-use karta_model::Graph;
+use karta_model::{Graph, filter::FilterOptions};
 use karta_viz_server::Bridge;
 
 mod arch_cmd;
@@ -153,7 +153,7 @@ enum Command {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// 检测文件级循环导入。
+    /// 检测文件级代码模块环(与架构视图同源:仅编译期代码通道,不含 SQL/HTTP/事件耦合)。
     Cycles {
         /// 图文件。
         #[arg(long, default_value = ".karta/graph.json")]
@@ -914,13 +914,17 @@ fn impact_cmd(
 
 fn cycles(graph_path: &std::path::Path, max: usize) -> Result<(), Box<dyn std::error::Error>> {
     let graph = load_graph(graph_path)?;
-    let cycles = import_cycles(&graph, max);
+    let cycles = karta_view::dependency_cycles(&graph, &FilterOptions::default(), None);
     if cycles.is_empty() {
-        println!("没有检测到文件级循环导入");
+        println!("没有检测到文件级代码模块环");
         return Ok(());
     }
-    for cycle in cycles {
-        println!("- {}", cycle.files.join(" , "));
+    for cycle in cycles.into_iter().take(max.clamp(1, 200)) {
+        println!(
+            "- {} ({})",
+            cycle.files.join(" , "),
+            cycle.node_ids.join(" , ")
+        );
     }
     Ok(())
 }

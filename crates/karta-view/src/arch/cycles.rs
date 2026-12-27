@@ -23,8 +23,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::shared::file_graph::{FileEdgeBucket, FileGraph};
-use karta_model::graph::{EdgeScope, Relation};
+use super::architecture::is_pure_module_declaration;
+use crate::domain::shared::file_graph::{FileEdgeBucket, FileGraph, dependency_scan};
+use crate::domain::shared::paths::file_in_scope;
+use karta_model::filter::FilterOptions;
+use karta_model::graph::{EdgeScope, Graph, Relation};
 
 /// 成本系数的定点缩放:系数 `1.0` 记作 `1000`(即 milli 单位)。
 pub const COST_SCALE: u64 = 1000;
@@ -50,6 +53,25 @@ pub fn cost_factor_milli(scope: EdgeScope, relation: Relation) -> u64 {
     } else {
         relation_cost_factor_milli(relation)
     }
+}
+
+/// 是否为编译期代码依赖（参与文件/模块环判定）。
+///
+/// `calls/references/has_field/imports/implements/inherits/uses` 描述源码模块如何编译在一起；
+/// 纯类型边若被过滤开关纳入也属于编译期依赖。HTTP/RPC、事件、共享表与清单依赖是运行期/制品
+/// 耦合：它们仍完整显示在架构图与数据视图里，但不能单独把两个文件判成 Rust 模块环。
+pub fn counts_as_code_dependency(relation: Relation, scope: EdgeScope) -> bool {
+    scope == EdgeScope::TypeOnly
+        || matches!(
+            relation,
+            Relation::Calls
+                | Relation::References
+                | Relation::HasField
+                | Relation::Imports
+                | Relation::Implements
+                | Relation::Inherits
+                | Relation::Uses
+        )
 }
 
 /// 聚合边权重 `w = unique_file_pairs × cost_factor`(milli 定点,饱和乘法)。
@@ -189,6 +211,18 @@ pub struct SccAttribution {
     pub containers: Vec<String>,
     /// 归因结论。
     pub cause: CycleCause,
+}
+
+/// 文件级依赖环的单个强连通分量。
+///
+/// 与 [`SccAttribution`] 的容器投影不同，这里固定以源码文件为节点；CLI、MCP 与
+/// 架构视图共用同一份文件依赖事实，不再各自解释哪些边算“环”。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCycle {
+    /// 环上的文件节点 ID（`file:<path>`），字典序。
+    pub node_ids: Vec<String>,
+    /// 环上的源码路径，字典序。
+    pub files: Vec<String>,
 }
 
 /// 稳定容器聚合图:节点按字典序编号,邻接表按目标字典序,可直接序列化给前端。
@@ -505,6 +539,61 @@ pub fn attribute_sccs(
     container_of: &BTreeMap<String, String>,
 ) -> Vec<SccAttribution> {
     graph.attributions(file_graph, container_of)
+}
+
+/// 唯一的文件级代码模块环事实源：CLI、MCP 与架构视图都消费本函数。
+///
+/// 与架构视图使用完全相同的依赖扫描与过滤器：
+/// - 只统计编译期代码通道 calls/imports/references/has_field/implements/inherits/uses；
+///   HTTP/RPC、事件、共享表等运行期耦合保留为架构边，但不会单独把文件判成代码模块环；
+/// - `hide_tests`、类型边、构建边等由同一个 [`FilterOptions`] 决定；
+/// - 纯 `mod x;` 模块声明不构成依赖方向；
+/// - `scope` 非空时只分析作用域内两端文件；
+/// - 只在文件间成环；同文件内部依赖不是文件环。
+///
+/// 每个 SCC 内文件字典序，组间按「文件数降序、文件列表字典序」稳定排序。
+pub fn dependency_cycles(
+    graph: &Graph,
+    filters: &FilterOptions,
+    scope: Option<&str>,
+) -> Vec<FileCycle> {
+    let scan = dependency_scan(graph, filters);
+    let pairs = scan
+        .links
+        .into_iter()
+        .filter(|link| !is_pure_module_declaration(link))
+        .filter(|link| {
+            graph
+                .edges()
+                .get(link.edge_id as usize)
+                .is_none_or(|edge| counts_as_code_dependency(link.evidence.relation, edge.scope))
+        })
+        .filter(|link| file_in_scope(&link.src_file, scope) && file_in_scope(&link.dst_file, scope))
+        .map(|link| (link.src_file, link.dst_file));
+    let digraph = IndexedDigraph::from_pairs(pairs);
+    let mut cycles: Vec<FileCycle> = digraph
+        .cyclic_sccs()
+        .into_iter()
+        .filter_map(|component| {
+            let files: Vec<String> = component
+                .into_iter()
+                .filter_map(|index| digraph.labels.get(index).cloned())
+                .collect();
+            if files.is_empty() {
+                return None;
+            }
+            let node_ids = files.iter().map(|file| format!("file:{file}")).collect();
+            Some(FileCycle { node_ids, files })
+        })
+        .collect();
+    cycles.sort_by(|left, right| {
+        right
+            .files
+            .len()
+            .cmp(&left.files.len())
+            .then_with(|| left.files.cmp(&right.files))
+    });
+    cycles
 }
 
 /// 纯 Rust Demetrescu–Finocchi 局部比率 **极小反馈弧集**(Minimum Feedback Arc Set)。

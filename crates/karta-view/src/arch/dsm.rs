@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use super::architecture::{ArchNodeKind, is_pure_module_declaration};
-use super::cycles::{ContainerGraph, MfasBreakEdge, WeightedEdge, cost_factor_milli};
+use super::cycles::{
+    ContainerGraph, MfasBreakEdge, WeightedEdge, cost_factor_milli, counts_as_code_dependency,
+};
 use super::topology::Topology;
 use crate::domain::schema::{DSM_MAX_LIMIT, DsmGranularity};
 use crate::domain::shared::file_graph::EdgeId;
@@ -153,16 +155,15 @@ pub struct DsmView {
 struct CellAccumulator {
     seen: BTreeSet<EdgeId>,
     file_pairs: BTreeSet<(String, String)>,
+    code_file_pairs: BTreeSet<(String, String)>,
     pair_costs: BTreeMap<(String, String), u64>,
     max_provenance: Option<Provenance>,
-    has_topology_edge: bool,
+    /// 是否含参与环判定的编译期代码依赖。
+    has_code_edge: bool,
 }
 
 impl CellAccumulator {
     fn add(&mut self, link: &DependencyLink, graph: &Graph, pure_declaration: bool) {
-        if !pure_declaration {
-            self.has_topology_edge = true;
-        }
         if !self.seen.insert(link.edge_id) {
             return;
         }
@@ -170,11 +171,15 @@ impl CellAccumulator {
         self.file_pairs.insert(pair.clone());
         let edge = graph.edges().get(link.edge_id as usize);
         let scope = edge.map_or(EdgeScope::Production, |edge| edge.scope);
-        let cost = cost_factor_milli(scope, link.evidence.relation);
-        self.pair_costs
-            .entry(pair)
-            .and_modify(|current| *current = (*current).max(cost))
-            .or_insert(cost);
+        if !pure_declaration && counts_as_code_dependency(link.evidence.relation, scope) {
+            self.has_code_edge = true;
+            self.code_file_pairs.insert(pair.clone());
+            let cost = cost_factor_milli(scope, link.evidence.relation);
+            self.pair_costs
+                .entry(pair)
+                .and_modify(|current| *current = (*current).max(cost))
+                .or_insert(cost);
+        }
         if let Some(edge) = edge {
             self.max_provenance = Some(match self.max_provenance {
                 Some(current) if current.cap_score() >= edge.provenance.cap_score() => current,
@@ -264,6 +269,8 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
         .iter()
         .map(|item| (item.id.clone(), OrderedSet::new()))
         .collect();
+    // 展示/传递闭包含全部非纯依赖；SCC 环块、红格、MFAS 与分层排序只用编译期代码通道。
+    let mut code_adjacency = adjacency.clone();
     let mut cells: OrderedMap<(String, String), CellAccumulator> = OrderedMap::new();
     for link in links {
         let (Some(src), Some(dst)) = (
@@ -281,6 +288,16 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
                 .entry(src.clone())
                 .or_default()
                 .insert(dst.clone());
+            if graph
+                .edges()
+                .get(link.edge_id as usize)
+                .is_some_and(|edge| counts_as_code_dependency(link.evidence.relation, edge.scope))
+            {
+                code_adjacency
+                    .entry(src.clone())
+                    .or_default()
+                    .insert(dst.clone());
+            }
         }
         cells
             .entry((src.clone(), dst.clone()))
@@ -288,7 +305,7 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
             .add(&link, graph, pure_declaration);
     }
 
-    let topology = Topology::build(&adjacency);
+    let topology = Topology::build(&code_adjacency);
     let component_of = topology.component_of.clone();
     let component_order: Vec<usize> = match options.sequencing {
         DsmSequencing::AeapBanding => topology.order.clone(),
@@ -334,11 +351,12 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
 
     let weighted_edges: Vec<WeightedEdge> = cells
         .iter()
+        .filter(|(_, accumulator)| accumulator.has_code_edge)
         .map(|((src, dst), accumulator)| {
             WeightedEdge::new(
                 src.clone(),
                 dst.clone(),
-                u32::try_from(accumulator.file_pairs.len()).unwrap_or(u32::MAX),
+                u32::try_from(accumulator.code_file_pairs.len()).unwrap_or(u32::MAX),
                 accumulator.weight(),
             )
         })
@@ -363,7 +381,7 @@ pub fn dsm_view(graph: &Graph, options: &DsmOptions) -> DsmView {
                 column,
                 count,
                 is_cycle: topology.is_feedback_cycle(&src, &dst),
-                in_upper_triangle: row < column && accumulator.has_topology_edge,
+                in_upper_triangle: row < column && accumulator.has_code_edge,
                 uses_direction: DsmDirection::RowUsesCol,
                 mfas_recommended,
                 unique_file_pairs: accumulator.file_pairs.len(),

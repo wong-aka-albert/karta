@@ -68,6 +68,17 @@ impl BucketAccumulator {
 impl FileGraph {
     /// 按文件路径字典序建字典，并把通过过滤器的依赖压入双 CSR。
     pub fn build(graph: &Graph, filters: &FilterOptions) -> Self {
+        Self::build_filtered(graph, filters, |_| true)
+    }
+
+    /// 与 [`Self::build`] 相同，但只收 `include` 认可的依赖对。
+    ///
+    /// 架构环分析用它把「代码模块依赖」与 HTTP/事件/共享表等运行期耦合分开，
+    /// 同时保留原始 [`Self::build`] 供展示和耦合度计算使用全部通道。
+    pub(crate) fn build_filtered<F>(graph: &Graph, filters: &FilterOptions, include: F) -> Self
+    where
+        F: Fn(&DependencyLink) -> bool,
+    {
         let mut files: Vec<String> = graph
             .nodes()
             .filter(|node| node.kind == NodeKind::File && filters.allows_node(node))
@@ -82,6 +93,9 @@ impl FileGraph {
             .collect();
         let mut buckets: BTreeMap<(FileId, FileId), BucketAccumulator> = BTreeMap::new();
         for link in dependency_links(graph, filters) {
+            if !include(&link) {
+                continue;
+            }
             let (Some(&src), Some(&dst)) = (
                 file_ids.get(link.src_file.as_str()),
                 file_ids.get(link.dst_file.as_str()),
