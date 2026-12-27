@@ -7,15 +7,7 @@
  */
 
 import { useMemo } from "react";
-import {
-  Background,
-  Handle,
-  Position,
-  ReactFlow,
-  type Edge,
-  type Node,
-  type NodeProps,
-} from "@xyflow/react";
+import type { Edge, Node, NodeProps } from "@xyflow/react";
 import type { ContributingView } from "../../api/types";
 import {
   LOCAL_TOPOLOGY_OPTIONS,
@@ -27,7 +19,13 @@ import {
 import { useElkLayout } from "../../layout/useElkLayout";
 import { IconButton } from "../../components/base/Button";
 import { ElkOrthogonalEdge, type RoutedEdgeData } from "../../components/base/ElkOrthogonalEdge";
-import { FlowCanvasControlIsland } from "../../components/shell/ViewShell";
+import { LOCAL_TOPOLOGY_LEGEND_ITEMS } from "../../components/base/legendItems";
+import {
+  DirectedHandles,
+  GraphStage,
+  type GraphStageInteraction,
+} from "../../components/shell/GraphStage";
+import { layoutSignature } from "../../hooks/useInteractiveGraph";
 import { shortPath } from "../../shared/ui";
 
 interface Props {
@@ -50,7 +48,7 @@ function LocalFileCard({ data }: NodeProps<LocalNode>) {
   const evidence = node.firstEvidence;
   return (
     <div className={`local-file-card${node.reciprocal ? " reciprocal" : ""}`}>
-      <Handle type="target" position={Position.Left} />
+      <DirectedHandles />
       <button
         type="button"
         className="local-file-open"
@@ -63,13 +61,25 @@ function LocalFileCard({ data }: NodeProps<LocalNode>) {
         <span className="local-file-label">{shortPath(node.label, 32)}</span>
         <span className="local-file-meta tabular">{node.callsites} 处引用</span>
       </button>
-      <Handle type="source" position={Position.Right} />
     </div>
   );
 }
 
 const nodeTypes = { localFile: LocalFileCard };
 const edgeTypes = { elk: ElkOrthogonalEdge };
+const noop = () => {};
+
+/** 固定坐标证据子图只读：不改节点、不重置布局；视口交互全部由公共 GraphStage 提供。 */
+const LOCAL_INTERACTION: GraphStageInteraction<LocalNode> = {
+  onNodesChange: noop,
+  resetLayout: noop,
+  canReset: false,
+  selectNode: noop,
+  selectEdge: noop,
+  hoverNode: noop,
+  hoverEdge: noop,
+  clearSelection: noop,
+};
 
 /** 供单测断言的最小纯派生（不依赖 React）。 */
 export function localTopologyOf(view: ContributingView): LocalTopology {
@@ -116,6 +126,11 @@ export function DsmLocalGraph({ title, view, onSource, onClose }: Props) {
     }];
   }), [layout.edges, topology.edges]);
 
+  const fitIdentity = useMemo(
+    () => (nodes.length > 0 ? `dsm-local:${title}:${layoutSignature(nodes)}` : null),
+    [nodes, title],
+  );
+
   return (
     <section className="dsm-local-graph" aria-label={`局部拓扑：${title}`}>
       <header className="dsm-local-head">
@@ -140,23 +155,27 @@ export function DsmLocalGraph({ title, view, onSource, onClose }: Props) {
       ) : nodes.length === 0 ? (
         <div className="empty-state">局部布局没有返回坐标；请关闭后重试。</div>
       ) : (
-        <ReactFlow
+        <GraphStage<LocalNode, LocalEdge>
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
+          interaction={LOCAL_INTERACTION}
+          onNodeClick={noop}
+          onEdgeClick={noop}
+          legendTitle="局部拓扑图例"
+          legendItems={LOCAL_TOPOLOGY_LEGEND_ITEMS}
+          fitIdentity={fitIdentity}
+          fitPadding={0.16}
+          fitMinZoom={0.2}
           fitView
           fitViewOptions={{ padding: 0.16, minZoom: 0.2, maxZoom: 1.2 }}
           minZoom={0.2}
           maxZoom={2}
           nodesDraggable={false}
-          nodesConnectable={false}
-          elementsSelectable
-          proOptions={{ hideAttribution: true }}
-        >
-          <Background gap={18} size={2} color="var(--grid-dot)" />
-          <FlowCanvasControlIsland fitPadding={0.16} />
-        </ReactFlow>
+          hideReset
+          layoutDirection="fixed"
+        />
       )}
     </section>
   );

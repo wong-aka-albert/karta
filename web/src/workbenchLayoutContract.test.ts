@@ -380,7 +380,10 @@ describe("工作台重建后的布局契约", () => {
     const source = stripComments(read("components/shell/GraphStage.tsx"));
     const pane = source.slice(source.indexOf("onPaneClick={() =>"));
     expect(pane.indexOf("interaction.clearSelection()")).toBeLessThan(pane.indexOf("onPaneClick?.()"));
-    expect(source).toContain("onReset={onReset ?? interaction.resetLayout}");
+    expect(source).toContain("onReset: onReset ?? interaction.resetLayout");
+    expect(source).toContain("hideReset ? {} :");
+    expect(source).toContain("panOnDrag={[PRIMARY_MOUSE_BUTTON, MIDDLE_MOUSE_BUTTON]}");
+    expect(source).toContain("zoomOnScroll");
     expect(source.match(/fitPadding={fitPadding}/g)).toHaveLength(2);
     expect(source).toContain("{ minZoom: fitMinZoom }");
     expect(source).toContain("{children}");

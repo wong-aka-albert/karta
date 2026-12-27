@@ -16,7 +16,12 @@ import {
 import { CanvasLegend, type LegendItem } from "../base/CanvasLegend";
 import { FlowCanvasControlIsland } from "./ViewShell";
 import { LayoutFitController } from "../base/dataModelFit";
-import { SPACE_PAN_CLASS, useSpacePan } from "../../hooks/canvasViewport";
+import {
+  MIDDLE_MOUSE_BUTTON,
+  PRIMARY_MOUSE_BUTTON,
+  SPACE_PAN_CLASS,
+  useSpacePan,
+} from "../../hooks/canvasViewport";
 import {
   graphHandlePositions,
   resolveGraphDirection,
@@ -158,6 +163,10 @@ export interface GraphStageProps<N extends Node, E extends Edge> {
   onPaneClick?: () => void;
   /** 覆盖控制岛的默认重置，供视图同步重置自己的视口/选择状态。 */
   onReset?: () => void;
+  /** 固定坐标的只读局部图可隐藏「重置布局」；缩放/适配仍由公共控制岛提供。 */
+  hideReset?: boolean;
+  /** 是否允许拖动节点（默认 true）；只读证据子图传 false，仍保留画布平移/缩放。 */
+  nodesDraggable?: boolean;
   /** 统一适配边距，默认 0.12。 */
   fitPadding?: number;
   /** 初始适配的可读缩放下限；不传则完整适配，手动 Fit 不受此值限制。 */
@@ -208,6 +217,8 @@ export function GraphStage<N extends Node, E extends Edge>({
   onMove,
   onPaneClick,
   onReset,
+  hideReset = false,
+  nodesDraggable = true,
   fitPadding = 0.12,
   fitMinZoom,
   children,
@@ -253,7 +264,11 @@ export function GraphStage<N extends Node, E extends Edge>({
           } : {})}
           minZoom={minZoom}
           maxZoom={maxZoom}
-          nodesDraggable={!spacePan}
+          // 全站统一画布交互：滚轮缩放；主键（空白处/空格态）与中键拖动平移。
+          zoomOnScroll
+          panOnScroll={false}
+          panOnDrag={[PRIMARY_MOUSE_BUTTON, MIDDLE_MOUSE_BUTTON]}
+          nodesDraggable={nodesDraggable && !spacePan}
           nodesConnectable={false}
           elementsSelectable
           onPaneClick={() => {
@@ -282,8 +297,10 @@ export function GraphStage<N extends Node, E extends Edge>({
           <CanvasLegend title={legendTitle} items={legendItems} defaultOpen={legendDefaultOpen} />
           <FlowCanvasControlIsland
             {...(onToggleDirection ? { direction, onToggleDirection } : {})}
-            onReset={onReset ?? interaction.resetLayout}
-            canReset={interaction.canReset}
+            {...(hideReset ? {} : {
+              onReset: onReset ?? interaction.resetLayout,
+              canReset: interaction.canReset,
+            })}
             fitPadding={fitPadding}
           />
           {showMiniMap && (

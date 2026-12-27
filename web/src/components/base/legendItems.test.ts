@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { LegendItem } from "./CanvasLegend";
-import { ARCH_LEGEND_ITEMS, DOMAIN_LEGEND_ITEMS, FLOW_LEGEND_ITEMS } from "./legendItems";
+import {
+  ARCH_LEGEND_ITEMS,
+  DOMAIN_LEGEND_ITEMS,
+  FLOW_LEGEND_ITEMS,
+  LOCAL_TOPOLOGY_LEGEND_ITEMS,
+} from "./legendItems";
 import * as legendItems from "./legendItems";
 
 /** 与 `CanvasLegend` 中 swatch 实际渲染的符号保持一致。 */
@@ -18,6 +23,7 @@ const groups = [
   ["架构", ARCH_LEGEND_ITEMS],
   ["执行流", FLOW_LEGEND_ITEMS],
   ["领域模型", DOMAIN_LEGEND_ITEMS],
+  ["局部拓扑", LOCAL_TOPOLOGY_LEGEND_ITEMS],
 ] as const;
 
 describe("画布图例文案", () => {
@@ -39,7 +45,7 @@ describe("画布图例文案", () => {
     }
   });
 
-  it("只导出在用画布的 10 组图例：旧聚类与反射图例组已随视图一起移除", () => {
+  it("只导出在用画布的 11 组图例：旧聚类与反射图例组已随视图一起移除", () => {
     const exported = Object.keys(legendItems).filter((name) => name.endsWith("_LEGEND_ITEMS")).sort();
     expect(exported).toEqual([
       "ARCH_LEGEND_ITEMS",
@@ -50,6 +56,7 @@ describe("画布图例文案", () => {
       "DSM_LEGEND_ITEMS",
       "EVENTS_LEGEND_ITEMS",
       "FLOW_LEGEND_ITEMS",
+      "LOCAL_TOPOLOGY_LEGEND_ITEMS",
       "PATH_LEGEND_ITEMS",
       "TREEMAP_LEGEND_ITEMS",
     ]);

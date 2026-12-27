@@ -2,10 +2,11 @@
  * 全仓 GraphStage 分层方向静态契约。
  *
  * GraphStageProps 的必填判别联合 `layoutDirection` 负责在编译期拦截漏传；这里再用 AST 锁定：
- * - 生产源码恰好 8 个 `<GraphStage>` 调用点，全部显式声明对象形态 `layoutDirection` 并接共享 `useGraphDirection`；
+ * - 生产源码恰好 9 个 `<GraphStage>` 调用点：8 个分层图显式声明对象形态 `layoutDirection`
+ *   并接共享 `useGraphDirection`；DSM 固定坐标局部拓扑显式声明 `"fixed"`；
  * - `GraphStage` 导出公共 `GraphDirectionContext` / `<DirectedHandles />`，对象形态才把方向透传给控制岛；
- * - 平台外（除底层固定坐标 DsmLocalGraph 与泳道 FlowSwimlane 豁免）不再手写 `<Handle>` 模板、
- *   `Position.Left/Right/Top/Bottom` 直接方位、方向三元或节点 `data.direction`。
+ * - 平台外（除泳道 FlowSwimlane 豁免）不再手写 `<Handle>` 模板、`Position.Left/Right/Top/Bottom`
+ *   直接方位、方向三元或节点 `data.direction`。DSM 局部拓扑也走公共 GraphStage，不再单飞 ReactFlow。
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -19,10 +20,13 @@ const SRC_ROOT = dirname(fileURLToPath(import.meta.url));
 interface ExpectedGraphStageFile {
   graphStages: number;
   initials: string[];
+  /** 固定坐标只读图：显式 `layoutDirection="fixed"`，不接方向 hook。 */
+  fixed?: boolean;
 }
 
 const EXPECTED_GRAPH_STAGE_FILES: Record<string, ExpectedGraphStageFile> = {
   "views/arch/ArchView.tsx": { graphStages: 1, initials: ["DOWN"] },
+  "views/dsm/DsmLocalGraph.tsx": { graphStages: 1, initials: [], fixed: true },
   "views/contracts/ContractsView.tsx": { graphStages: 2, initials: ["RIGHT", "RIGHT"] },
   "views/data-model/DataModelView.tsx": { graphStages: 1, initials: ["RIGHT"] },
   "views/domains/DomainGovernanceView.tsx": { graphStages: 1, initials: ["RIGHT"] },
@@ -31,9 +35,8 @@ const EXPECTED_GRAPH_STAGE_FILES: Record<string, ExpectedGraphStageFile> = {
   "views/explore/PathQueryPane.tsx": { graphStages: 1, initials: ["RIGHT"] },
 };
 
-/** 底层 ReactFlow `<Handle>` 仅允许平台组件与其两个已豁免的直接使用者（固定坐标 DSM / 泳道端口）。 */
+/** 底层 ReactFlow `<Handle>` 仅允许平台组件与仍直接承载泳道端口的 FlowSwimlane。 */
 const HANDLE_EXEMPT_FILES = [
-  "views/dsm/DsmLocalGraph.tsx",
   "views/flow/FlowSwimlane.tsx",
 ];
 const PLATFORM_HANDLE_FILE = "components/shell/GraphStage.tsx";
@@ -104,7 +107,7 @@ function containsHandlePosition(node: ts.Node): boolean {
 }
 
 describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
-  it("生产环境恰好 8 个 <GraphStage>，全部显式 layoutDirection 对象并接共享 useGraphDirection / DirectedHandles", () => {
+  it("生产环境恰好 9 个 <GraphStage>：分层图接共享方向 hook，固定坐标局部拓扑显式 fixed 并使用 DirectedHandles", () => {
     const files = productionTsFiles(SRC_ROOT);
     const foundFiles: string[] = [];
     let totalGraphStages = 0;
@@ -134,27 +137,34 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
         const layoutDirection = jsxAttribute(element, "layoutDirection");
         expect(layoutDirection?.initializer, `${rel} layoutDirection 不能是裸布尔属性`).toBeDefined();
         const initializer = layoutDirection!.initializer!;
-        expect(ts.isJsxExpression(initializer), `${rel} layoutDirection 需为 JSX 表达式`).toBe(true);
-        const expression = (initializer as ts.JsxExpression).expression;
-        expect(expression && ts.isObjectLiteralExpression(expression), `${rel} 分层图必须使用对象形态 layoutDirection`).toBe(true);
-        const object = expression as ts.ObjectLiteralExpression;
-        const propertyNames = object.properties.map((prop) => (
-          ts.isShorthandPropertyAssignment(prop) || ts.isPropertyAssignment(prop)
-            ? prop.name.getText()
-            : prop.getText()
-        ));
-        expect(propertyNames.sort(), `${rel} layoutDirection 只应包含 direction/onToggle`).toEqual(["direction", "onToggle"]);
-        for (const prop of object.properties) {
-          if (ts.isShorthandPropertyAssignment(prop)) {
-            expect(prop.name.text, `${rel} layoutDirection 仅支持 direction/onToggle`).toBe("direction");
-            continue;
-          }
-          expect(ts.isPropertyAssignment(prop), `${rel} layoutDirection 属性不可为访问器/展开`).toBe(true);
-          if (!ts.isPropertyAssignment(prop)) continue;
-          if (prop.name.getText() === "direction") {
-            expect(prop.initializer.getText(), `${rel} layoutDirection.direction 应取本地 hook 的 direction`).toBe("direction");
-          } else if (prop.name.getText() === "onToggle") {
-            expect(prop.initializer.getText(), `${rel} layoutDirection.onToggle 应接共享 hook 的 toggleDirection`).toContain("toggleDirection");
+        if (EXPECTED_GRAPH_STAGE_FILES[rel]?.fixed) {
+          expect(
+            ts.isStringLiteral(initializer) && initializer.text === "fixed",
+            `${rel} 固定坐标图必须显式写 layoutDirection="fixed"`,
+          ).toBe(true);
+        } else {
+          expect(ts.isJsxExpression(initializer), `${rel} layoutDirection 需为 JSX 表达式`).toBe(true);
+          const expression = (initializer as ts.JsxExpression).expression;
+          expect(expression && ts.isObjectLiteralExpression(expression), `${rel} 分层图必须使用对象形态 layoutDirection`).toBe(true);
+          const object = expression as ts.ObjectLiteralExpression;
+          const propertyNames = object.properties.map((prop) => (
+            ts.isShorthandPropertyAssignment(prop) || ts.isPropertyAssignment(prop)
+              ? prop.name.getText()
+              : prop.getText()
+          ));
+          expect(propertyNames.sort(), `${rel} layoutDirection 只应包含 direction/onToggle`).toEqual(["direction", "onToggle"]);
+          for (const prop of object.properties) {
+            if (ts.isShorthandPropertyAssignment(prop)) {
+              expect(prop.name.text, `${rel} layoutDirection 仅支持 direction/onToggle`).toBe("direction");
+              continue;
+            }
+            expect(ts.isPropertyAssignment(prop), `${rel} layoutDirection 属性不可为访问器/展开`).toBe(true);
+            if (!ts.isPropertyAssignment(prop)) continue;
+            if (prop.name.getText() === "direction") {
+              expect(prop.initializer.getText(), `${rel} layoutDirection.direction 应取本地 hook 的 direction`).toBe("direction");
+            } else if (prop.name.getText() === "onToggle") {
+              expect(prop.initializer.getText(), `${rel} layoutDirection.onToggle 应接共享 hook 的 toggleDirection`).toContain("toggleDirection");
+            }
           }
         }
       }
@@ -173,7 +183,7 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
     }
 
     expect(foundFiles.sort()).toEqual(Object.keys(EXPECTED_GRAPH_STAGE_FILES).sort());
-    expect(totalGraphStages).toBe(8);
+    expect(totalGraphStages).toBe(9);
   });
 
   it("layoutDirection 是必填判别联合；GraphStage 导出 GraphDirectionContext / DirectedHandles，对象形态才透传给控制岛", () => {
@@ -250,7 +260,7 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
     expect((toggleMember as ts.MethodSignature).type?.getText()).toBe("void");
   });
 
-  it("底层 FlowCanvasControlIsland 的方向属性只由 GraphStage 传；其它直接使用者仅为已豁免的 Dsm/FlowSwimlane", () => {
+  it("底层 FlowCanvasControlIsland 的方向属性只由 GraphStage 传；其它直接使用者仅为泳道 FlowSwimlane", () => {
     const files = productionTsFiles(SRC_ROOT);
     const directionalIslands: string[] = [];
     const nonDirectionalIslands: string[] = [];
@@ -274,7 +284,6 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
     }
     expect(directionalIslands).toEqual([PLATFORM_HANDLE_FILE]);
     expect(nonDirectionalIslands.sort()).toEqual([
-      "views/dsm/DsmLocalGraph.tsx",
       "views/flow/FlowSwimlane.tsx",
     ]);
   });
@@ -319,7 +328,7 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
     }
 
     expect(handleFiles.sort()).toEqual([PLATFORM_HANDLE_FILE, ...HANDLE_EXEMPT_FILES].sort());
-    expect(directPositionFiles).toEqual(["views/dsm/DsmLocalGraph.tsx"]);
+    expect(directPositionFiles).toEqual([]);
     // graphHandlePositions 仅存在于公共模型定义与 GraphStage 的 <DirectedHandles /> 实现。
     expect(helperCallFiles.sort()).toEqual([PLATFORM_HANDLE_FILE, PLATFORM_DIRECTION_MODEL_FILE].sort());
     // 唯一合法的手写方向三元在平台 helper graphHandlePositions 内部；节点代码不得再有。

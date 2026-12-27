@@ -4,10 +4,11 @@
  * 设计要点:
  * - **逐格绘制交给 canvas**：矩阵里没有 DOM 单元格。滚动/悬停/缩放只改 ref 并请求一帧，
  *   React 不参与逐格更新（旧实现 165×165 就有 1,000+ 个 `<button>`，滚动约 25ms/帧）；
- * - **原生滚动条保留**：`.dsm-space` 用内容总尺寸撑出滚动条，canvas 用 `position: sticky`
- *   钉在可视区左上角，因此滚轮/触控板/滚动条/键盘的方向键行为都与浏览器一致；
+ * - **与其他图视图同一画布交互**：滚轮始终以指针为锚点缩放；鼠标中键拖动平移，
+ *   空格 + 左键同样可平移；`.dsm-space` 仍用内容总尺寸托住原生滚动条，供触控板、
+ *   键盘方向键与无障碍滚动使用。策略来自共享 `canvasViewport`，不在矩阵里单造一套；
  * - **语义缩放（LOD）**：2–7px 只画非空热力点与循环块，8–19px 加网格与行名，
- *   ≥20px 才画数字；Ctrl/⌘ + 滚轮以光标为锚点缩放，工具栏也有 −/+/适应；
+ *   ≥20px 才画数字；工具栏也有 −/+/适应；
  * - **O(1) 命中**：悬停与点击用 `dsmCellAt` 反算，只遍历行索引里的非空单元格；
  * - **证据按需取**：单击非空格用该格的 `evidence_ids` + scope + tree_mode 调
  *   `contributing`，右栏渲染 Package → FilePair → file:line；双击同一格在该格文件对的
@@ -28,6 +29,14 @@ import { dsmParams } from "../../state/params";
 import { useData } from "../../hooks/useData";
 import type { ViewRecipe } from "../../state/recipe";
 import { auditFlag, impactDepth } from "../../shared/overlayStyle";
+import {
+  MIDDLE_MOUSE_BUTTON,
+  SPACE_PAN_CLASS,
+  isCanvasPanGesture,
+  scaledCanvasZoom,
+  useSpacePan,
+  wheelZoomFactor,
+} from "../../hooks/canvasViewport";
 import {
   DSM_CELL,
   DSM_MAX_CELL,
@@ -141,6 +150,9 @@ export function DsmView({
   onOpenInArch,
 }: Props) {
   const [cell, setCell] = useState<number>(DSM_CELL);
+  const spacePan = useSpacePan();
+  /** 中键或「空格 + 左键」拖动中；只用于抓取光标类名，不参与逐帧绘制。 */
+  const [panning, setPanning] = useState(false);
   const [selected, setSelected] = useState<{ row: number; col: number } | null>(null);
   /** 当前聚焦的环（null = 还没跳过）：计数与画布高亮都以它为准。 */
   const [focusCycle, setFocusCycle] = useState<number | null>(null);
@@ -196,6 +208,7 @@ export function DsmView({
   const viewRef = useRef<ViewState>({ scroll: { top: 0, left: 0 }, size: { width: 0, height: 0 }, hover: null });
   const zoomAnchorRef = useRef<{ x: number; y: number; col: number; row: number } | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const panRef = useRef<{ pointerId: number; x: number; y: number; moved: boolean } | null>(null);
 
   // 行头标签：重名文件（lib.rs × N）退化成最短可区分路径尾巴，唯一时保持短名。
   const matrixItems = useMemo(() => {
@@ -277,7 +290,7 @@ export function DsmView({
   }, []);
 
   // 滚动容器的回调 ref：元素只在数据到达后才挂载（`{data && ...}`），所以测量、ResizeObserver
-  // 与 non-passive 的 Ctrl+滚轮都必须绑定到「元素出现」这件事上，不能写在 `[]` effect 里。
+  // 与 non-passive 的滚轮缩放都必须绑定到「元素出现」这件事上，不能写在 `[]` effect 里。
   const observerRef = useRef<ResizeObserver | null>(null);
   const elementCleanupRef = useRef<(() => void) | null>(null);
   const cellRef = useRef(cell);
@@ -305,8 +318,10 @@ export function DsmView({
       observerRef.current = observer;
     }
     const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      // 与 React Flow 图视图一致：滚轮永远缩放矩阵，不再让浏览器拿它做纵向滚动。
       event.preventDefault();
+      const factor = wheelZoomFactor(event.deltaY);
+      if (factor === 1) return;
       const rect = element.getBoundingClientRect();
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
@@ -317,8 +332,7 @@ export function DsmView({
         col: (element.scrollLeft + x - base.rowHeader) / base.cell,
         row: (element.scrollTop + y - base.colHeader) / base.cell,
       };
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-      setCell((current) => Math.max(DSM_MIN_CELL, Math.min(DSM_MAX_CELL, Math.round(current * factor))));
+      setCell((current) => scaledCanvasZoom(current, factor, DSM_MIN_CELL, DSM_MAX_CELL));
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     elementCleanupRef.current = () => element.removeEventListener("wheel", onWheel);
@@ -431,9 +445,72 @@ export function DsmView({
     placeTooltip(tooltip, clientX, clientY);
   }, []);
 
+  const endPan = useCallback((event?: React.PointerEvent<HTMLCanvasElement>) => {
+    const pan = panRef.current;
+    if (!pan) return;
+    if (event && event.pointerId !== pan.pointerId) return;
+    const canvas = canvasRef.current;
+    if (canvas?.hasPointerCapture(pan.pointerId)) canvas.releasePointerCapture(pan.pointerId);
+    panRef.current = null;
+    setPanning(false);
+    if (canvas) canvas.style.cursor = spacePan ? "grab" : "";
+    scheduleRef.current();
+  }, [spacePan]);
+
+  const onPointerDown = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isCanvasPanGesture(event.button, spacePan)) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    event.preventDefault();
+    canvas.setPointerCapture(event.pointerId);
+    panRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
+    pointerRef.current = null;
+    viewRef.current.hover = null;
+    if (tooltipRef.current) tooltipRef.current.style.display = "none";
+    canvas.style.cursor = "grabbing";
+    setPanning(true);
+    scheduleRef.current();
+  }, [spacePan]);
+
+  // 中键在 Windows/Chromium 上默认会触发页面自动滚动；在画布上取消该默认动作。
+  const onMouseDown = useCallback((event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (event.button === MIDDLE_MOUSE_BUTTON) event.preventDefault();
+  }, []);
+
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const pan = panRef.current;
+    if (pan && pan.pointerId === event.pointerId) {
+      const element = scrollerRef.current;
+      if (!element) return;
+      const dx = event.clientX - pan.x;
+      const dy = event.clientY - pan.y;
+      if (dx === 0 && dy === 0) return;
+      // 抓住内容拖动：指针向右/下移动时，可视窗口向左/上露出后续内容。
+      element.scrollLeft -= dx;
+      element.scrollTop -= dy;
+      pan.x = event.clientX;
+      pan.y = event.clientY;
+      pan.moved = true;
+      viewRef.current.scroll = { top: element.scrollTop, left: element.scrollLeft };
+      scheduleRef.current();
+      return;
+    }
+    if (spacePan) {
+      canvas.style.cursor = "grab";
+      if (viewRef.current.hover) {
+        viewRef.current.hover = null;
+        scheduleRef.current();
+      }
+      if (tooltipRef.current) tooltipRef.current.style.display = "none";
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     pointerRef.current = point;
@@ -452,9 +529,11 @@ export function DsmView({
     if (hit?.row === previous?.row && hit?.col === previous?.col) return;
     viewRef.current.hover = hit;
     schedule();
-  }, [data, geometry, paintRowTooltip, paintTooltip, recipe.dsmScope, schedule]);
+  }, [data, geometry, paintRowTooltip, paintTooltip, recipe.dsmScope, schedule, spacePan]);
 
   const onPointerLeave = useCallback(() => {
+    // 中键拖动可能移出 canvas；pointer capture 仍在，不能在半路清状态。
+    if (panRef.current) return;
     pointerRef.current = null;
     viewRef.current.hover = null;
     if (tooltipRef.current) tooltipRef.current.style.display = "none";
@@ -524,6 +603,14 @@ export function DsmView({
   }, [data, requestEvidence]);
 
   const onPointerUp = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    // 拖动结束只收手势，绝不把这次抬起误判成单击选格/行头下钻。
+    if (panRef.current) {
+      if (panRef.current.pointerId === event.pointerId) {
+        event.preventDefault();
+        endPan(event);
+      }
+      return;
+    }
     if (event.button !== 0) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -538,9 +625,14 @@ export function DsmView({
     const rowHead = dsmRowHeaderAt(point, viewRef.current.scroll, geometry);
     const rowItem = rowHead === null ? undefined : data?.items[rowHead];
     setDrillRow(canDrillItem(rowItem, recipe.dsmScope) ? rowHead : null);
-  }, [data, geometry, recipe.dsmScope, selectCell]);
+  }, [data, endPan, geometry, recipe.dsmScope, selectCell]);
+
+  const onPointerCancel = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panRef.current?.pointerId === event.pointerId) endPan(event);
+  }, [endPan]);
 
   const onDoubleClick = useCallback((event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (spacePan || panRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -568,7 +660,7 @@ export function DsmView({
     if (!canDrillItem(item, recipe.dsmScope) || !item) return;
     setDrillRow(null);
     onRecipe(drillRecipe(recipe, item));
-  }, [data, edgeOf, geometry, onRecipe, recipe, requestEvidence]);
+  }, [data, edgeOf, geometry, onRecipe, recipe, requestEvidence, spacePan]);
 
   const fit = useCallback(() => {
     const element = scrollerRef.current;
@@ -586,6 +678,14 @@ export function DsmView({
     if (tooltipRef.current) tooltipRef.current.style.display = "none";
     scheduleRef.current();
   }, [cell]);
+
+  // 空格按下/松开立即切换抓取光标；拖动中的 grabbing 由 pointer capture 生命周期管理。
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || panRef.current) return;
+    if (spacePan) canvas.style.cursor = "grab";
+    else if (canvas.style.cursor === "grab") canvas.style.cursor = "";
+  }, [spacePan]);
 
   // 鼠标离开画布时把光标还原，避免 pointer 残留在空白处。
   useEffect(() => () => {
@@ -754,7 +854,7 @@ export function DsmView({
         <div className="dsm-canvas-wrap">
           <CanvasLegend title="矩阵图例" items={DSM_LEGEND_ITEMS} />
           <div
-            className="dsm-scroll"
+            className={`dsm-scroll${spacePan ? ` ${SPACE_PAN_CLASS}` : ""}${panning ? " is-panning" : ""}`}
             ref={attachScroller}
             onScroll={onScroll}
             tabIndex={0}
@@ -765,9 +865,14 @@ export function DsmView({
               <canvas
                 ref={canvasRef}
                 className="dsm-canvas"
+                title="滚轮缩放 · 中键拖动平移 · 空格 + 左键拖动平移 · 单击看证据 · 双击看局部拓扑"
+                onMouseDown={onMouseDown}
+                onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerLeave={onPointerLeave}
                 onPointerUp={onPointerUp}
+                onPointerCancel={onPointerCancel}
+                onLostPointerCapture={onPointerCancel}
                 onDoubleClick={onDoubleClick}
               />
             </div>

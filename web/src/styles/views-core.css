@@ -96,7 +96,10 @@
 /* min-width:0 必须写：矩阵内容比面板宽，flex 子项默认不肯收缩，会把外层撑宽、把图例角标挤出视口。 */
 .dsm-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; position: relative; background: var(--bg-canvas); }
 .dsm-space { position: relative; }
-.dsm-canvas { position: sticky; top: 0; left: 0; display: block; cursor: crosshair; touch-action: pan-x pan-y; }
+.dsm-canvas { position: sticky; top: 0; left: 0; display: block; cursor: crosshair; touch-action: pan-x pan-y; user-select: none; }
+/* 与 React Flow/GraphStage 同口径：滚轮缩放；中键或空格+左键拖动时给抓取手型。 */
+.dsm-scroll.space-pan .dsm-canvas { cursor: grab; }
+.dsm-scroll.is-panning .dsm-canvas { cursor: grabbing; }
 .dsm-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .dsm-zoom { display: flex; align-items: center; gap: 4px; }
 .dsm-zoom button {
@@ -309,7 +312,7 @@
   vertical-align: bottom;
 }
 .dsm-local-meta { display: flex; align-items: center; gap: 8px; }
-.dsm-local-graph .react-flow { flex: 1; }
+.dsm-local-graph > .graph-stage { flex: 1 1 0; min-height: 0; height: auto; }
 .local-file-card {
   width: 196px; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 7px;
   background: var(--bg-card); box-shadow: var(--card-shadow); font-size: 12px;

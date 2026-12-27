@@ -65,6 +65,8 @@ vi.mock("./ViewShell", async (importOriginal) => {
 });
 vi.mock("../base/dataModelFit", () => ({ LayoutFitController: () => null }));
 vi.mock("../../hooks/canvasViewport", () => ({
+  PRIMARY_MOUSE_BUTTON: 0,
+  MIDDLE_MOUSE_BUTTON: 1,
   SPACE_PAN_CLASS: "space-pan",
   useSpacePan: () => harness.spacePan,
 }));
@@ -95,6 +97,8 @@ function renderStage(
     onNodeDoubleClick?: (node: TestNode) => void;
     onPaneClick?: () => void;
     layoutDirection?: GraphLayoutDirection;
+    hideReset?: boolean;
+    nodesDraggable?: boolean;
     children?: ReactNode;
   } = {},
 ): string {
@@ -112,6 +116,8 @@ function renderStage(
       fitIdentity={null}
       layoutDirection={props.layoutDirection ?? { direction: "RIGHT", onToggle: () => {} }}
       {...(props.onPaneClick ? { onPaneClick: props.onPaneClick } : {})}
+      {...(props.hideReset === undefined ? {} : { hideReset: props.hideReset })}
+      {...(props.nodesDraggable === undefined ? {} : { nodesDraggable: props.nodesDraggable })}
     >
       {props.children}
     </GraphStage>,
@@ -209,6 +215,25 @@ describe("GraphStage 单击/双击/空白透传契约", () => {
     expect(order).toEqual(["clear", "pane"]);
     expect(harness.rfProps!.nodes).toEqual([node]);
     expect(harness.rfProps!.elementsSelectable).toBe(true);
+  });
+
+  it("全站图画布统一为滚轮缩放、主键/中键拖动；只读局部图仍可平移缩放但不可拖节点", () => {
+    renderStage(interaction());
+    expect(harness.rfProps).toMatchObject({
+      zoomOnScroll: true,
+      panOnScroll: false,
+      panOnDrag: [0, 1],
+      nodesDraggable: true,
+    });
+
+    renderStage(interaction(), { nodesDraggable: false, hideReset: true });
+    expect(harness.rfProps).toMatchObject({ panOnDrag: [0, 1], zoomOnScroll: true, nodesDraggable: false });
+    expect(harness.controlProps).not.toHaveProperty("onReset");
+    expect(harness.controlProps).not.toHaveProperty("canReset");
+
+    harness.spacePan = true;
+    renderStage(interaction());
+    expect(harness.rfProps!.nodesDraggable).toBe(false);
   });
 });
 

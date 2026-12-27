@@ -98,6 +98,13 @@ export const PATH_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "text", symbol: "①", label: "边标签编号 = 路径步序；卡片标示起点 IN / 终点 OUT" },
 ];
 
+/** DSM 局部拓扑：固定坐标文件对子图，走公共 GraphStage。 */
+export const LOCAL_TOPOLOGY_LEGEND_ITEMS: readonly LegendItem[] = [
+  { swatch: "solid", color: "var(--edge-default)", label: "实线 = 文件级依赖，线宽随引用数增加" },
+  { swatch: "dashed", color: "var(--sem-risk)", label: "红色虚线 = 双向文件对（局部循环）" },
+  { swatch: "text", symbol: "↗", label: "单击文件卡跳到第一条源码证据" },
+];
+
 /** Treemap：矩形权重、红框与双击钻取。 */
 export const TREEMAP_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "solid", label: "面积 = 当前投影度量；矩形越大权重越高" },
@@ -122,5 +129,5 @@ export const DSM_LEGEND_ITEMS: readonly LegendItem[] = [
   { swatch: "text", symbol: "▣", color: "var(--sem-risk)", label: "对角红框 = 循环依赖（互相依赖；Rust 纯 mod 声明不算）" },
   { swatch: "text", symbol: "✂", color: "var(--mfas-break)", label: "橙色角标 = MFAS 建议拆环" },
   { swatch: "text", symbol: "⇅", label: "排序 = Lattix 分区 / AEAP 底座沉底 / ALAP 底座靠前" },
-  { swatch: "text", symbol: "↘", label: "单击格 = 证据树；双击格 = 局部拓扑；双击行头 = 下钻" },
+  { swatch: "text", symbol: "↘", label: "滚轮缩放；中键或空格+左键拖动平移；单击格看证据，双击格看局部拓扑，双击行头下钻" },
 ];
