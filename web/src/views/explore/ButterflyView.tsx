@@ -113,6 +113,7 @@ export function ButterflyView(props: Props) {
         impact={props.impact}
         onNode={props.onNode}
         onEdge={props.onEdge}
+        onRecipe={props.onRecipe}
       />
     );
   }
@@ -285,7 +286,7 @@ function NeighborhoodPane({ client, recipe, audit, impact, onRecipe, onNode, onE
   const summaryPill = data ? (
     <MetricsPopover
       title="蝴蝶流上下文"
-      summary={`← ${inboundCount} 上游 · ${outboundCount} 下游`}
+      summary={`${inboundCount} 上游 · ${outboundCount} 下游`}
       metrics={[
         { label: "焦点", value: recipe.focus, hint: "当前枢纽符号" },
         { label: "上游调用方", value: inboundCount, hint: `${recipe.hopsIn} 跳以内` },

@@ -12,7 +12,7 @@ import { ORTHOGONAL_ROUTING_OPTIONS } from "../../layout/routes";
 import { layoutSignature, useInteractiveGraph } from "../../hooks/useInteractiveGraph";
 import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { PATH_LEGEND_ITEMS } from "../../components/base/legendItems";
-import { MetricsPopover, ViewShell } from "../../components/shell/ViewShell";
+import { MetricsPopover, ViewContextPath, ViewShell, type ContextPathItem } from "../../components/shell/ViewShell";
 import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 
 export interface PathQueryPaneProps {
@@ -22,6 +22,26 @@ export interface PathQueryPaneProps {
   impact: ImpactOverlay | null;
   onNode(node: InspectorNode): void;
   onEdge(title: string, links: PathEdge[]): void;
+  onRecipe(recipe: ViewRecipe): void;
+}
+
+/** 路径追踪的画布头路径：根常驻 `路径追踪`，完整查询时末级展示 `from → to`，点根清空两端。 */
+export function pathHeaderContext(
+  recipe: ViewRecipe,
+  onRecipe: (recipe: ViewRecipe) => void,
+): ContextPathItem[] {
+  if (recipe.from && recipe.to) {
+    const label = `${recipe.from} → ${recipe.to}`;
+    return [
+      {
+        label: "路径追踪",
+        title: "返回路径追踪根态（清空起点与终点）",
+        onClick: () => onRecipe({ ...recipe, from: null, to: null }),
+      },
+      { label, title: label, current: true },
+    ];
+  }
+  return [{ label: "路径追踪", title: "当前视图根：路径追踪", current: true }];
 }
 
 type PathNode = Node<{
@@ -62,7 +82,7 @@ type PathFlowEdge = Edge<RoutedEdgeData>;
 const ALL_PATH_RELATIONS: Relation[] = ["calls", "references", "imports", "implements", "inherits"];
 
 /** 符号关系视图的路径查询面板（两点最短可达链，域内私有实现）。 */
-export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }: PathQueryPaneProps) {
+export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge, onRecipe }: PathQueryPaneProps) {
   const { direction, toggleDirection } = useGraphDirection("RIGHT");
   const [selectedPath, setSelectedPath] = useState(0);
   const params = useMemo(() => recipe.from && recipe.to ? {
@@ -180,13 +200,7 @@ export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }:
     ...(node.signature ? { signature: node.signature } : {}),
   });
 
-  const contextPath = recipe.from && recipe.to ? (
-    <span className="path-context" title={`${recipe.from} → ${recipe.to}`}>
-      <code>{recipe.from}</code>
-      <span className="view-context-sep" aria-hidden="true">→</span>
-      <code>{recipe.to}</code>
-    </span>
-  ) : undefined;
+  const contextPath = <ViewContextPath items={pathHeaderContext(recipe, onRecipe)} />;
   const activeHops = Math.max(0, activePath.length - 1);
   const depthLabel = recipe.pathDepth === 0 ? "不限跳数" : `最多 ${recipe.pathDepth} 跳`;
   const summaryPill = data ? (
@@ -220,7 +234,7 @@ export function PathQueryPane({ client, recipe, audit, impact, onNode, onEdge }:
     <ViewShell
       className="path-view"
       ariaLabel="符号关系 · 路径查询"
-      {...(contextPath ? { contextPath } : {})}
+      contextPath={contextPath}
       {...(summaryPill ? { summaryPill } : {})}
       {...(banner ? { banner } : {})}
     >

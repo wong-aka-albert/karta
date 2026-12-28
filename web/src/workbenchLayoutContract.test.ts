@@ -553,6 +553,31 @@ describe("工作台重建后的布局契约", () => {
     expect(flowSource).not.toMatch(/\bmerged(?:Handler|HandlerId)\b/);
   });
 
+  it("画布头左槽统一 ViewContextPath：禁止筛选芯片、手写路径和箭头面包屑", () => {
+    const headerSources = [...VIEW_FILES, "explore/PathQueryPane.tsx"] as const;
+    for (const file of headerSources) {
+      const source = stripComments(read(`views/${file}`));
+      expect(source, `${file} 的画布头左槽必须使用公共 ViewContextPath`).toContain("<ViewContextPath");
+      expect(source, `${file} 不得用 ViewContextChip 替代上下文路径`).not.toContain("ViewContextChip");
+      expect(source, `${file} 不得残留手写 .path-context`).not.toContain("path-context");
+      expect(source, `${file} 的面包屑文案不得使用 ←`).not.toMatch(/label:\s*["'`]←/);
+    }
+
+    const events = stripComments(read("views/events/EventsView.tsx"));
+    expect(events).not.toMatch(/[✓⚠○]/);
+    expect(events.match(/<ViewShell\b/g)?.length ?? 0).toBeGreaterThan(0);
+    expect(events.match(/contextPath=\{contextPath\}/g)?.length ?? 0)
+      .toBe(events.match(/<ViewShell\b/g)?.length ?? 0);
+
+    const butterfly = stripComments(read("views/explore/ButterflyView.tsx"));
+    expect(butterfly).not.toMatch(/summary=\{`[^`]*←/);
+
+    const dataModel = stripComments(read("views/data-model/DataModelView.tsx"));
+    expect(dataModel.match(/<ViewShell\b/g)?.length ?? 0).toBeGreaterThan(0);
+    expect(dataModel.match(/contextPath=\{contextPath\}/g)?.length ?? 0)
+      .toBe(dataModel.match(/<ViewShell\b/g)?.length ?? 0);
+  });
+
   it("画布头右槽只允许公共 MetricsPopover：禁止任何视图往 summaryPill 塞 segmented-control 或多按钮工具条", () => {
     for (const file of VIEW_FILES) {
       const source = stripComments(read(`views/${file}`));

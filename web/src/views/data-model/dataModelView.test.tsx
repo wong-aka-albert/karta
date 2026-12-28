@@ -125,6 +125,20 @@ describe("DataModelView v2 L1 数据全景", () => {
     expect(html).not.toContain("react-flow");
     expect(html).not.toContain("data-model-controls");
     expect(html).not.toContain("data-table-dossier");
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("数据全景");
+    expect(html).not.toContain("全局");
+  });
+
+  it("报错态也保持数据全景路径，不回退成全局", () => {
+    harness.data = null;
+    harness.loading = false;
+    harness.error = "boom";
+    const html = renderModel(recipe());
+    expect(html).toContain("数据模型查询失败：boom");
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("数据全景");
+    expect(html).not.toContain("全局");
   });
 
   it("默认 L1 唯一形态纯表关系骨架图：只放表与显式 FK/JOIN，画布头仅公共 MetricsPopover，无任何模式切换器", () => {

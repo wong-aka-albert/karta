@@ -8,7 +8,7 @@ import { defaultRecipe, type ViewRecipe } from "../../state/recipe";
 import { toggleGraphDirection, type GraphDirection, type GraphLayoutDirection } from "../../shared/graphDirection";
 import { GraphDirectionContext } from "../../components/shell/GraphStage";
 import { richEventsFixture } from "./eventsFixture";
-import { EventsView } from "./EventsView";
+import { EventsView, eventsHeaderContext } from "./EventsView";
 
 const CREATED = "event:kafka:order.created";
 const SHIPPED = "event:kafka:order.shipped";
@@ -145,6 +145,31 @@ describe("EventsView 平级异步事件主画布", () => {
     expect(html).toContain("正在投影异步事件流");
     expect(html).not.toContain("react-flow");
     expect(html).not.toContain("mock-graph-stage");
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("事件全景");
+    expect(html).not.toContain("全局");
+    expect(html).not.toContain("view-context-chip");
+  });
+
+  it("画布头上下文路径覆盖全景、搜索与通道聚焦，并只用根项回退", () => {
+    const recipes: ViewRecipe[] = [];
+    const root = eventsHeaderContext(recipeWith(), null, (next) => recipes.push(next));
+    expect(root.map((item) => item.label)).toEqual(["事件全景"]);
+    expect(root[0]?.current).toBe(true);
+    expect(root[0]?.onClick).toBeUndefined();
+
+    const searched = eventsHeaderContext(recipeWith({ eventsSearch: " order.created " }), null, (next) => recipes.push(next));
+    expect(searched.map((item) => item.label)).toEqual(["事件全景", "搜索：order.created"]);
+    expect(searched[1]?.current).toBe(true);
+    searched[0]?.onClick?.();
+    expect(recipes.at(-1)).toMatchObject({ eventsSearch: "", eventChannel: null });
+
+    const focused = eventsHeaderContext(recipeWith({ eventChannel: REFUNDED }), "payment.refunded", (next) => recipes.push(next));
+    expect(focused.map((item) => item.label)).toEqual(["事件全景", "payment.refunded"]);
+    expect(focused[1]?.current).toBe(true);
+    expect(focused.some((item) => String(item.label).includes("←"))).toBe(false);
+    focused[0]?.onClick?.();
+    expect(recipes.at(-1)).toMatchObject({ eventChannel: null });
   });
 
   it("未聚焦时画布三段图节点与 eventsSearch 目录切片一致，且不改变 core 查询参数", () => {
@@ -155,7 +180,12 @@ describe("EventsView 平级异步事件主画布", () => {
     expect(ids).toContain("event:channel-bus");
     expect(ids).not.toContain(SHIPPED);
     expect(ids).not.toContain(REFUNDED);
-    expect(first).toContain("✓ 1 · ⚠ 0 · ○ 0 通道");
+    expect(first).toContain("已连通 1 · 无人消费 0 · 孤立消费 0 通道");
+    expect(first).toContain("搜索：order.created");
+    expect(first).not.toContain("view-context-chip");
+    expect(first).not.toContain("✓");
+    expect(first).not.toContain("⚠");
+    expect(first).not.toContain("○");
 
     renderView(recipeWith({ eventsSearch: "payment.refunded", eventChannel: SHIPPED }));
     // eventsSearch 与 eventChannel 都是纯前端切片，core 请求参数序列化保持不变
@@ -175,8 +205,11 @@ describe("EventsView 平级异步事件主画布", () => {
     expect(harness.stageProps!.edges).toHaveLength(1);
 
     expect(html).toContain("payment.refunded");
-    expect(html).toContain('aria-label="清除通道聚焦"');
-    expect(html).toContain("✓ 0 · ⚠ 0 · ○ 1 通道");
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("清除通道聚焦，回到事件全景");
+    expect(html).toContain("已连通 0 · 无人消费 0 · 孤立消费 1 通道");
+    expect(html).not.toContain("view-context-chip");
+    expect(html).not.toContain("←");
   });
 
   it("空仓库与过滤后为空区分口径，不渲染空图", () => {

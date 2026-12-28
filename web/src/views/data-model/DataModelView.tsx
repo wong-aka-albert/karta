@@ -809,7 +809,8 @@ export function DataModelView({
     ) : undefined
   ) : undefined;
 
-  const contextPath = projectedForHeader ? (
+  // 画布头路径不依赖投影是否已返回：加载、报错和空态也保持“数据全景”，避免先闪全局。
+  const contextPath = (
     <ViewContextPath
       items={inTable && focus
         ? [
@@ -822,7 +823,7 @@ export function DataModelView({
         ]
         : [{ label: "数据全景", title: "L1 数据全景", current: true }]}
     />
-  ) : undefined;
+  );
 
   const hints = filteredView && !coreEmpty ? filteredView.hints : [];
   const banner = hints.length > 0 ? (
@@ -833,21 +834,21 @@ export function DataModelView({
 
   if (query.error) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型" {...(contextPath ? { contextPath } : {})}>
+      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
         <div className="view-message error">数据模型查询失败：{query.error}</div>
       </ViewShell>
     );
   }
   if (!raw || query.loading) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型" {...(contextPath ? { contextPath } : {})}>
+      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
         <div className="view-message"><span className="spinner" />正在投影数据模型…</div>
       </ViewShell>
     );
   }
   if (coreEmpty) {
     return (
-      <ViewShell className="data-model-view" ariaLabel="数据模型">
+      <ViewShell className="data-model-view" ariaLabel="数据模型" contextPath={contextPath}>
         <div className="data-model-canvas"><DataEmptyPanel state={coreEmpty} recipe={recipe} onRecipe={onRecipe} /></div>
       </ViewShell>
     );
@@ -861,7 +862,7 @@ export function DataModelView({
     <ViewShell
       className="data-model-view"
       ariaLabel="数据模型"
-      {...(contextPath ? { contextPath } : {})}
+      contextPath={contextPath}
       {...(summaryPopover ? { summaryPill: summaryPopover } : {})}
       {...(banner ? { banner } : {})}
     >

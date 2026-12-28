@@ -88,8 +88,6 @@
   width: 18px; height: 18px; padding: 0; line-height: 1; font-size: 13px; cursor: pointer;
 }
 .view-context-clear:hover { color: var(--sem-risk); background: var(--bg-hover); }
-.path-context { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-family: var(--mono); font-size: 12px; }
-.path-context code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34vw; color: var(--text-primary); }
 
 /* ── MetricsPopover ────────────────────────────────────────────────── */
 .metrics-popover { position: relative; display: inline-flex; align-items: center; min-width: 0; }

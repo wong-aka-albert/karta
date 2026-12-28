@@ -130,6 +130,11 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge, onViewData 
       <ViewShell
         className="business-flow-view flow-entry-empty"
         ariaLabel="业务流程与状态"
+        contextPath={(
+          <ViewContextPath
+            items={[{ label: "入口候选", current: true, title: "当前视图根：业务流程入口候选" }]}
+          />
+        )}
         summaryPill={view ? (
           <MetricsPopover
             title="业务流程入口候选"
@@ -150,7 +155,7 @@ export function FlowView({ client, recipe, onRecipe, onNode, onEdge, onViewData 
   const focusContext = (label: string) => (
     <ViewContextPath
       items={[
-        { label: "← 入口候选", title: "返回入口候选列表", onClick: backToEntries },
+        { label: "入口候选", title: "返回入口候选列表", onClick: backToEntries },
         { label, current: true, title: recipe.focus ?? label },
       ]}
     />

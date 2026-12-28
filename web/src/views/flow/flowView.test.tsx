@@ -40,6 +40,27 @@ describe("业务流程视图（四形态工作台）", () => {
     expect(html).not.toContain("entry-group");
     expect(html).not.toContain("react-flow");
     expect(html).not.toContain("outcome-matrix");
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("入口候选");
+    expect(html).not.toContain("全局");
+  });
+
+  it("聚焦入口时画布头使用无箭头的两级 ViewContextPath", () => {
+    const html = renderToStaticMarkup(
+      <FlowView
+        client={clientReturning(sampleBusinessFlowView())}
+        recipe={{ ...defaultRecipe(), view: "flow", focus: "src/lib.rs::boot" }}
+        onRecipe={noop}
+        onNode={noop}
+        onEdge={noop}
+      />,
+    );
+    expect(html).toContain('aria-label="上下文路径"');
+    expect(html).toContain("view-context-link");
+    expect(html).toContain("入口候选");
+    expect(html).toContain("src/lib.rs::boot");
+    expect(html).not.toContain("←");
+    expect(html).not.toContain("全局");
   });
 
   it("摘要降级与截断各出一条横幅，完整 ICFG 不出横幅", () => {

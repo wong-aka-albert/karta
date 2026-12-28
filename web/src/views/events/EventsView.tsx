@@ -31,8 +31,9 @@ import { useGraphDirection } from "../../hooks/useGraphDirection";
 import { EVENTS_LEGEND_ITEMS } from "../../components/base/legendItems";
 import {
   MetricsPopover,
-  ViewContextChip,
+  ViewContextPath,
   ViewShell,
+  type ContextPathItem,
 } from "../../components/shell/ViewShell";
 import { DirectedHandles, GraphStage } from "../../components/shell/GraphStage";
 import { EventToFlowAction } from "../../components/base/viewActions";
@@ -144,6 +145,42 @@ export interface EventsViewProps {
   onBusinessEmpty?(empty: boolean): void;
   /** 将当前同代 core 投影上报给装配层，供自治左栏目录与右栏通道档案复用。 */
   onEventsData?(view: EventsProjection | null): void;
+}
+
+/**
+ * 画布头左槽的纯上下文路径：根始终是 `事件全景`，聚焦通道或搜索只作为可清除的下一级，
+ * 不再用裸筛选芯片替代面包屑，也不回退到全局历史。
+ */
+export function eventsHeaderContext(
+  recipe: ViewRecipe,
+  focusedTopic: string | null | undefined,
+  onRecipe: (recipe: ViewRecipe) => void,
+): ContextPathItem[] {
+  const focused = recipe.eventChannel;
+  const search = recipe.eventsSearch.trim();
+  if (focused) {
+    const label = focusedTopic ?? focused;
+    return [
+      {
+        label: "事件全景",
+        title: "清除通道聚焦，回到事件全景",
+        onClick: () => onRecipe({ ...recipe, eventChannel: null }),
+      },
+      { label, title: label, current: true },
+    ];
+  }
+  if (search) {
+    const label = `搜索：${search}`;
+    return [
+      {
+        label: "事件全景",
+        title: "清除事件搜索，回到事件全景",
+        onClick: () => onRecipe({ ...recipe, eventsSearch: "" }),
+      },
+      { label, title: label, current: true },
+    ];
+  }
+  return [{ label: "事件全景", title: "当前视图根：事件全景", current: true }];
 }
 
 export function EventsView({
@@ -310,32 +347,20 @@ export function EventsView({
   };
 
   const focusedChannel = focusChannelId && data ? findEventChannel(data, focusChannelId) : null;
-  const contextPath = focusChannelId ? (
-    <ViewContextChip
-      label="通道"
-      value={focusedChannel?.topic ?? focusChannelId}
-      clearLabel="清除通道聚焦"
-      onClear={() => onRecipe({ ...recipe, eventChannel: null })}
-    />
-  ) : search.trim() ? (
-    <ViewContextChip
-      label="搜索"
-      value={search}
-      clearLabel="清除事件搜索"
-      onClear={() => onRecipe({ ...recipe, eventsSearch: "" })}
-    />
-  ) : undefined;
+  const contextPath = (
+    <ViewContextPath items={eventsHeaderContext(recipe, focusedChannel?.topic, onRecipe)} />
+  );
 
   const summary = projected?.summary;
   const summaryPill = projected && summary ? (
     <MetricsPopover
       title="事件流健康摘要"
-      summary={`✓ ${summary.connected_count} · ⚠ ${summary.unconsumed_count} · ○ ${summary.orphan_consumer_count} 通道`}
+      summary={`已连通 ${summary.connected_count} · 无人消费 ${summary.unconsumed_count} · 孤立消费 ${summary.orphan_consumer_count} 通道`}
       metrics={[
         { label: "当前投影通道", value: projected.channels.length, hint: focusChannelId ? "单通道聚焦切片" : search.trim() ? "搜索过滤切片" : "当前全部通道" },
-        { label: "✓ 已连通通道", value: summary.connected_count, tone: "good", hint: "既有发布也有消费" },
-        { label: "⚠ 无人消费通道", value: summary.unconsumed_count, tone: summary.unconsumed_count > 0 ? "warn" : "default", hint: "只有发布方" },
-        { label: "○ 孤立消费通道", value: summary.orphan_consumer_count, tone: summary.orphan_consumer_count > 0 ? "warn" : "default", hint: "未识别到发布方" },
+        { label: "已连通通道", value: summary.connected_count, tone: "good", hint: "既有发布也有消费" },
+        { label: "无人消费通道", value: summary.unconsumed_count, tone: summary.unconsumed_count > 0 ? "warn" : "default", hint: "只有发布方" },
+        { label: "孤立消费通道", value: summary.orphan_consumer_count, tone: summary.orphan_consumer_count > 0 ? "warn" : "default", hint: "未识别到发布方" },
         { label: "发布方参与数", value: summary.publisher_count, hint: "当前切片内真实发布函数/方法" },
         { label: "消费方参与数", value: summary.consumer_count, hint: "当前切片内真实订阅函数/方法" },
         { label: "当前画布节点 / 边", value: `${baseNodes.length} / ${links.length}`, hint: "三段流实际入图规模" },
@@ -378,14 +403,14 @@ export function EventsView({
 
   if (query.error) {
     return (
-      <ViewShell className="events-view" ariaLabel="异步事件流" {...(contextPath ? { contextPath } : {})}>
+      <ViewShell className="events-view" ariaLabel="异步事件流" contextPath={contextPath}>
         <div className="view-message error">事件流查询失败：{query.error}</div>
       </ViewShell>
     );
   }
   if (!data || query.loading || !projected) {
     return (
-      <ViewShell className="events-view" ariaLabel="异步事件流" {...(contextPath ? { contextPath } : {})}>
+      <ViewShell className="events-view" ariaLabel="异步事件流" contextPath={contextPath}>
         <div className="view-message"><span className="spinner" />正在投影异步事件流…</div>
       </ViewShell>
     );
@@ -395,7 +420,7 @@ export function EventsView({
     <ViewShell
       className="events-view"
       ariaLabel="异步事件流"
-      {...(contextPath ? { contextPath } : {})}
+      contextPath={contextPath}
       {...(summaryPill ? { summaryPill } : {})}
       {...(primaryAction ? { primaryAction } : {})}
       {...(banner ? { banner } : {})}
