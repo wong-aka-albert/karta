@@ -7,6 +7,7 @@
 
 pub(crate) mod anchors;
 mod engine;
+pub(crate) mod facade;
 pub(crate) mod guardrail;
 mod incremental;
 pub(crate) mod leiden_cpm;

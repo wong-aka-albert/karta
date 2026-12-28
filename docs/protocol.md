@@ -1088,7 +1088,7 @@ Bridge 只绑定 `127.0.0.1`，默认只读。`karta viz --allow-write` 只开�
 | 方法与路径 | 响应 / 说明 |
 |---|---|
 | `GET /api/view/domains` | `DomainGovernanceView`：业务域、四角色文件、Dock、审计队列、五信号、反射叠加与对齐指标 |
-| `GET /api/view/alignment` | `DomainAlignmentView`：物理组 ↔ 逻辑域 Ribbon 与当前作用域内的 V-measure/DoS/DoF；可选 `?scope=web/src` 按目录逐级下钻（左列变为下一级 `directory` / `file` 节点，响应回显规范化 `scope`）；Ribbon 携带按真实直属父目录纯度计算的 `misplaced_file_count` |
+| `GET /api/view/alignment` | `DomainAlignmentView`：物理组 ↔ 逻辑域 Ribbon 与当前作用域内的 V-measure/DoS/DoF；可选 `?scope=web/src` 按目录逐级下钻（左列变为下一级 `directory` / `file` 节点，响应回显规范化 `scope`）；Ribbon 携带真错放 `misplaced_file_count`、同包纯门面 `facade_file_count`、共享内核热点 `shared_hotspot_file_count`，视图顶层另给后两类总数 |
 | `GET /api/view/treemap?mode=physical|logical` | 双视角 Treemap；文件叶子携带领域、置信度、熵、共变热点和角色 |
 | `GET /api/arch/draft` | 纯内存生成 `{content,modules,format:"toml"}`；仅接受 `hide_tests`（默认 `true`）/`max_modules`（默认 40）/`max_rules`（默认 400），默认值同源自 `ArchInitOptions::default()`，不写盘 |
 | `GET /api/arch/spec` | `{toml,spec,sha256,writable}`；只接受 ArchSpec v2 |
@@ -1099,7 +1099,10 @@ Bridge 只绑定 `127.0.0.1`，默认只读。`karta viz --allow-write` 只开�
 邻域模式的 `GET /api/view/butterfly` 与 WASM `butterfly(target, options_json)` 共用 `ButterflyView`：`edges` 在原始 `src/dst/relation/confidence/file:line` 外附带 `src_side/dst_side`，前端与导出都以 `(side,id)` 定位三栏卡片，不再按裸 ID 猜端点。`limit` 与 `max_visited` 仍是两侧合计预算，双侧启用时入向取 `ceil(total/2)`、出向取 `floor(total/2)`，单侧 0 跳时另一侧获得全部预算；候选按 `EXTRACTED`、全图度数、稳定证据顺序入选。工作台配方允许 `(hops_in,hops_out)=(0,1)` 或 `(1,0)`，非法 `(0,0)` 归一化为 `(0,1)`；Type / Trait 镜头包含 `type_alias`。
 路径视图的 `GET /api/view/path` 与 WASM `path` 默认 `depth=0`（不限跳数），仅受 `limit` 与 `max_visited` 安全预算约束；旧 URL 的 1..=3 仍表示显式上限，旧 UI 默认 / 最大值 4 及非法更大值迁移为 0，避免历史配方继续隐形限深。MCP `trace_path` 工具的既有 1..=4 跳参数契约不变。触及访问预算且未找到路径时，UI 必须报告“预算内尚未找到”，不能伪报确定不可达。
 路径端点的 `GET /api/symbol-tree[?path=<dir-or-file>]` 与 WASM `symbol_tree(path)` 共用 core `symbol_tree`：缺省 `path` 返回仓库根的直接子目录 / 根文件，目录路径只返回直接子项，文件路径返回该文件内全部真实符号。响应 `{path,entries}` 中 `entries` 是 `entry_kind=directory|file|symbol` 的 tagged enum；目录带递归 `file_count/symbol_count`，文件带 `symbol_count`，符号保留原始 `id/label/kind/file/line/end_line/signature`。目录与文件按路径稳定排序，符号按行、名称、ID 稳定排序；不应用架构图连通性或展开过滤，孤立目录同样可选，前端逐层按需加载而非一次接收整仓符号。
-`alignment` 的作用域口径在 Bridge 走 `?scope=<path>`，在 WASM 走 options JSON 顶层可选 `scope` 字段（如 `{"filters":{…},"scope":"web/src"}`）；缺省/空串为全局 `group_of` 顶层分组，指定作用域后只看该路径前缀内文件，并按作用域内列联表重算指标。错放按文件真实直属父目录（`parent_dir`）纯度逐文件判定：同一物理目录混入非主域的少数派文件才计入 Ribbon 的 `misplaced_file_count`，并令 `is_misplaced = misplaced_file_count > 0`；`sample_files` 优先给出错放文件，干净的多级子目录不会被上层容器连坐。
+`alignment` 的作用域口径在 Bridge 走 `?scope=<path>`，在 WASM 走 options JSON 顶层可选 `scope` 字段（如 `{"filters":{…},"scope":"web/src"}`）；缺省/空串为全局 `group_of` 顶层分组，指定作用域后只看该路径前缀内文件，并按作用域内列联表重算指标。前端 `DomainFile.is_pure_facade` 标记标准入口名、几乎无独立定义且只重导出同包实现的文件，绑定所属物理包，不计入错放。对齐投影的 `AlignmentRibbon` 字段口径：
+- `shared_hotspot_file_count`：非门面、`domain_id=shared_kernel`，且来自其他物理包的外部入边覆盖 ≥3 个不同业务域（源文件当前投影域，排除 Dock）；中性展示，不计入错放率；
+- `misplaced_file_count`：非门面、逻辑归属业务域 L 且 L 不等于物理包主域（同名域优先，否则多数域）；与同包文件的入/出耦合占全部业务域（同包+跨包）耦合不足 50%，且跨包业务域入/出耦合 ≥70% 集中在 L；共享底座之间的耦合不计入分母；
+- `is_misplaced = misplaced_file_count > 0`；`facade_file_count` 单独计数；`sample_files` 按真错放、共享热点、同包门面、正常顺序最多 5 个；视图顶层 `facade_file_count`、`shared_hotspot_file_count` 为两类总数。旧响应缺省这些可选计数时前端一律按 0 处理，`is_misplaced` 与旧 `misplaced_file_count` 仍兼容。
 `karta.arch.toml` 的 `[domains.<id>]` 支持可选 `parent = "<域ID>"`（version 仍为 2，表名/ID 不变），父域声明可为纯分组容器；治理投影的 `DomainGovernanceDomain` 透出可选 `parent`（无父域时省略）。`alignment` 全局视角按 `parent` 链把右列折叠到顶层根域，指定 `scope` 下钻时右列保留叶子域；错放判定使用同一投影域口径，因此全局折叠隐藏内部子域混放，下钻后在叶子层暴露。Bridge 的 `GET /api/view/domains` 与 `GET /api/view/alignment` 共用领域引擎增量缓存：同一图代、配置与参数下仅切换 `scope` 只重算 Alluvial 分组，不再重复领域发现全量计算；作用域切换期间前端在画布上显示加载遮罩与目标作用域。`alignment` 的交互口径为单击节点/流带选中并检视，双击左侧可下钻目录或点击画布头「下钻 … ↘」进入下一级，错放明细展示在右侧检视器的同名第二主标签中。
 预览结果中的 `patch.mode` 为 `incremental`：本批改派文件会先从所有域的旧 `pinned_files` 摘除，再与各自目标域的历史 pin 合并、去重并稳定排序；交换两个文件的归属也不会残留双向旧 pin。直接构造补丁时可省略 `mode`，缺省 `replace` 保持“出现的数组整表覆盖”语义，供 MDL 全量分配草案使用。
 

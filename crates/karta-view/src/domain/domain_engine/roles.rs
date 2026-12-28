@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use karta_model::graph::{Edge, EdgeScope, Graph, NodeKind, Relation};
 
+use super::facade::FacadeIndex;
 use super::types::{AffinityData, CandidateAssignment, DomainBoundaryRole, DomainEvidence};
 use crate::domain::shared::arch_spec::{
     ApiSurfaceCheck, ArchSpec, DomainTree, is_private_path, is_public_facade,
@@ -20,6 +21,7 @@ pub(crate) struct RoleFacts {
     pub(crate) encapsulation_leak: bool,
     pub(crate) leak_evidence: Vec<DomainEvidence>,
     pub(crate) mixed_direct_db_access: bool,
+    pub(crate) is_pure_facade: bool,
     pub(crate) line: Option<u32>,
 }
 
@@ -81,6 +83,7 @@ pub(crate) fn classify_roles(
     }
 
     let domain_tree = spec.map(|spec| DomainTree::build(&spec.domains));
+    let facades = FacadeIndex::build(graph, data);
     let mut result = Vec::with_capacity(data.len());
     for file in 0..data.len() {
         let domain = assignments[file].domain;
@@ -175,6 +178,7 @@ pub(crate) fn classify_roles(
             encapsulation_leak: !leak_evidence.is_empty(),
             leak_evidence,
             mixed_direct_db_access: mixed,
+            is_pure_facade: facades.is_pure(file),
             line: entry_line,
         });
     }

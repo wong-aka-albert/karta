@@ -2,12 +2,14 @@
 //!
 //! 正向条件必须同时满足高扇入、跨候选域高熵和 HITS 供给侧形态；业务资产、
 //! 纯类型契约及单域演化同步另走保护路径，且共变主导保护先于所有剥离分支生效。
+//! 没有自有声明的纯入口门面照常接受护栏判定，判定后再与其可解析的转发实现对齐。
 //! 所有阈值只作用于未被 P0 锁定的生产文件。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use karta_model::graph::{EdgeScope, Graph, NodeKind, Relation};
 
+use super::facade::FacadeIndex;
 use super::types::{AffinityData, CandidateAssignment, DomainDockId, DomainProvenanceTier};
 
 /// 对候选归属执行阶段 B 底座剥离。
@@ -25,6 +27,7 @@ pub(crate) fn apply_guardrails(
     let (authorities, hubs) = hits(data, 15);
     // 一次 O(|V|+|E|) 预建节点/入边/符号种类索引，替代逐文件三次全图扫描（P2-2）。
     let index = GraphFileIndex::build(graph, data);
+    let facades = FacadeIndex::build(graph, data);
     for file in 0..data.len() {
         if !data.production[file] || assignments[file].locked || assignments[file].dock.is_some() {
             continue;
@@ -81,6 +84,75 @@ pub(crate) fn apply_guardrails(
         };
         set_dock(&mut assignments[file], dock);
     }
+    realign_pure_facades(data, assignments, &facades);
+}
+
+/// 文件的实际归属：业务域，或已入坞的底座。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignedOwner {
+    Domain(usize),
+    Dock(DomainDockId),
+}
+
+/// 同包纯入口门面跟随它导出的实现文件：
+///
+/// - 全部转发目标在同一业务域 ⇒ 回到该域（如 `market/src/lib.rs` 只重导出市场模块）；
+/// - 全部转发目标在同一 Dock ⇒ 同坞（如 `fin-types/src/lib.rs` 只重导出共享值对象）。
+///
+/// 目标跨多个归属、没有代码级转发目标、或门面本身被显式锁定/锚定时保持原判，
+/// 不凭猜测把混合门面塞回某个域。门面资格由 [`FacadeIndex`] 统一判定（标准入口名、
+/// 几乎无独立定义、只重导出同包文件）；`ManifestDep` 不是模块转发，不计入目标。
+fn realign_pure_facades(
+    data: &AffinityData,
+    assignments: &mut [CandidateAssignment],
+    facades: &FacadeIndex,
+) {
+    for file in 0..data.len() {
+        if !data.production[file] || assignments[file].locked || assignments[file].anchor_direct {
+            continue;
+        }
+        if assignments[file].tier == DomainProvenanceTier::ExplicitRule || !facades.is_pure(file) {
+            continue;
+        }
+        let Some(owner) = uniform_owner(facades.targets(file), assignments) else {
+            continue;
+        };
+        match owner {
+            AssignedOwner::Domain(domain) => {
+                let assignment = &mut assignments[file];
+                assignment.dock = None;
+                assignment.domain = Some(domain);
+                if !assignment
+                    .scores
+                    .iter()
+                    .any(|(candidate, _)| *candidate == domain)
+                {
+                    assignment.scores = vec![(domain, 1.0)];
+                }
+            }
+            AssignedOwner::Dock(dock) => set_dock(&mut assignments[file], dock),
+        }
+    }
+}
+
+fn uniform_owner(
+    targets: &BTreeSet<usize>,
+    assignments: &[CandidateAssignment],
+) -> Option<AssignedOwner> {
+    let mut owner = None;
+    for target in targets {
+        let assignment = assignments.get(*target)?;
+        let current = match (assignment.domain, assignment.dock) {
+            (Some(domain), _) => AssignedOwner::Domain(domain),
+            (None, Some(dock)) => AssignedOwner::Dock(dock),
+            (None, None) => return None,
+        };
+        match owner {
+            Some(existing) if existing != current => return None,
+            _ => owner = Some(current),
+        }
+    }
+    owner
 }
 
 /// 确定性供给侧判定（P2-3）。
@@ -462,6 +534,134 @@ mod tests {
             .iter()
             .position(|file| file == path)
             .unwrap_or(usize::MAX)
+    }
+
+    /// 复刻真实 Rust crate 根：`domain0/lib.rs` 只有 File 节点，被 domain1/2/3 的
+    /// crate 通过 manifest_dep 引用；`forwarded=true` 时它用 references 转发到
+    /// `domain0/model.rs`，否则没有可解析的转发目标。
+    fn facade_fixture(forwarded: bool) -> (Graph, AffinityData, Vec<CandidateAssignment>) {
+        const FACADE: &str = "domain0/lib.rs";
+        const IMPL: &str = "domain0/model.rs";
+        let mut graph = Graph::new();
+        let mut files = vec![FACADE.to_string(), IMPL.to_string()];
+        for domain in 1..4 {
+            for index in 0..5 {
+                files.push(format!("domain{domain}/caller{index}.rs"));
+            }
+        }
+        for file in &files {
+            graph.add_node(Node::file_with_meta(file, 10, Some("rust")));
+        }
+        graph.add_node(Node {
+            doc: None,
+            deprecated: false,
+            id: format!("{IMPL}::MarketModel"),
+            label: "MarketModel".into(),
+            kind: NodeKind::Struct,
+            file: IMPL.into(),
+            line: 1,
+            end_line: 4,
+            signature: None,
+            language: Some("rust".into()),
+        });
+        if forwarded {
+            graph.add_edge(Edge {
+                src: format!("file:{FACADE}"),
+                dst: format!("{IMPL}::MarketModel"),
+                relation: Relation::References,
+                confidence: Confidence::Extracted,
+                file: Some(FACADE.into()),
+                line: 3,
+                scope: EdgeScope::Production,
+                provenance: Provenance::StaticNormalized,
+            });
+        }
+        for file in files.iter().skip(2) {
+            graph.add_edge(Edge {
+                src: format!("file:{file}"),
+                dst: format!("file:{FACADE}"),
+                relation: Relation::ManifestDep,
+                confidence: Confidence::Extracted,
+                file: Some(file.clone()),
+                line: 1,
+                scope: EdgeScope::Production,
+                provenance: Provenance::ExactCompiler,
+            });
+        }
+        let data = build_structural_affinity(&graph, 1.0);
+        let assignments = assignments_by_prefix(&data);
+        (graph, data, assignments)
+    }
+
+    #[test]
+    fn pure_crate_facade_follows_reexported_domain_instead_of_becoming_shared_kernel() {
+        let (graph, data, mut assignments) = facade_fixture(true);
+        let facade = position(&data, "domain0/lib.rs");
+        let implementation = position(&data, "domain0/model.rs");
+        let facades = FacadeIndex::build(&graph, &data);
+        let (authority, hub) = hits(&data, 15);
+
+        // 它照常接受护栏判定，并确实命中底座正向条件：高扇入、跨三个域的高熵、Author 主导。
+        assert!(facades.is_pure(facade));
+        assert!(!facades.targets(facade).is_empty());
+        assert!(data.incoming_production[facade].len() >= 15);
+        assert!(authority[facade] >= hub[facade]);
+        assert_eq!(assignments[facade].domain, Some(0));
+        assert_eq!(assignments[implementation].domain, Some(0));
+
+        apply_guardrails(&graph, &data, &mut assignments, 4, &BTreeSet::new());
+        assert_eq!(
+            assignments[facade].domain,
+            Some(0),
+            "lib.rs 只转发市场实现文件，必须留在市场域而不是 SharedKernel"
+        );
+        assert_eq!(assignments[facade].dock, None);
+
+        // 如果被转发的实现文件整体属于同一个 Dock（如 fin-types 的共享值对象），
+        // 纯门面跟随即同坞，不能出现 src 全进 Dock、lib.rs 单独留在业务域的裂缝。
+        let mut docked = assignments.clone();
+        docked[implementation].domain = None;
+        docked[implementation].dock = Some(DomainDockId::SharedKernel);
+        docked[facade].domain = Some(0);
+        realign_pure_facades(&data, &mut docked, &facades);
+        assert_eq!(docked[facade].domain, None);
+        assert_eq!(docked[facade].dock, Some(DomainDockId::SharedKernel));
+    }
+
+    #[test]
+    fn unresolvable_pure_facade_still_obeys_guardrail() {
+        let (graph, data, mut assignments) = facade_fixture(false);
+        let facade = position(&data, "domain0/lib.rs");
+        let facades = FacadeIndex::build(&graph, &data);
+        assert!(facades.targets(facade).is_empty());
+        assert!(!facades.is_pure(facade));
+
+        apply_guardrails(&graph, &data, &mut assignments, 4, &BTreeSet::new());
+        assert_eq!(assignments[facade].domain, None);
+        assert!(
+            assignments[facade].dock.is_some(),
+            "没有可解析转发目标的纯文件不能仅凭“无自有符号”获得反向豁免"
+        );
+    }
+
+    #[test]
+    fn mixed_or_manifest_only_facade_is_not_guessed_back_into_a_domain() {
+        let (graph, data, mut assignments) = facade_fixture(true);
+        let facade = position(&data, "domain0/lib.rs");
+        let mut facades = FacadeIndex::build(&graph, &data);
+        let first = position(&data, "domain0/model.rs");
+        let mixed = position(&data, "domain1/caller0.rs");
+
+        // manifest_dep 是 crate 依赖声明，不构成模块转发目标。
+        assert_eq!(facades.targets(facade), &BTreeSet::from([first]));
+
+        // 转发目标分属两个域：不做启发式归并，保留守卫原本的 Dock 判定。
+        facades.targets_mut(facade).insert(mixed);
+        assignments[facade].domain = None;
+        assignments[facade].dock = Some(DomainDockId::SharedKernel);
+        realign_pure_facades(&data, &mut assignments, &facades);
+        assert_eq!(assignments[facade].domain, None);
+        assert_eq!(assignments[facade].dock, Some(DomainDockId::SharedKernel));
     }
 
     #[test]

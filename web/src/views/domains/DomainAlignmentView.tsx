@@ -17,7 +17,8 @@
  *   全局左列是物理 Package/TopDir，点击可下钻目录后左列变为当前 scope 下一级
  *   Directory/File；右列逻辑域 + 底座、流带 `is_misplaced` 与指标都由 core 按当前 scope 判定;
  * - 排序与端口几何在 `layout/alluvialLayout.ts`（5 轮重心法），本文件不重算交叉;
- * - 流带颜色只区分「错放 / 正常」：颜色数量越多，读者越难把带宽和域对上。
+ * - 流带只用三种语义色：真错放红、共享内核热点中性灰、其余正常蓝。同包纯门面
+ *   绑定所属物理包；共享热点单独计为“共享 N 文件”，两者都不进入错放率分子。
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -123,6 +124,16 @@ export function alignmentScopeTrail(scope: string | null | undefined): Alignment
   return trail;
 }
 
+export type AlignmentRibbonTone = "misplaced" | "shared_hotspot" | "normal";
+
+/** 流带语义色只由后端分类计数决定：真错放红 > 共享热点中性灰 > 正常蓝；门面不单独变色。 */
+export function alignmentRibbonTone(
+  ribbon: Pick<AlluvialRibbonBox, "is_misplaced" | "shared_hotspot_file_count">,
+): AlignmentRibbonTone {
+  if (ribbon.is_misplaced) return "misplaced";
+  return ribbon.shared_hotspot_file_count > 0 ? "shared_hotspot" : "normal";
+}
+
 function Ribbon({
   ribbon,
   leftLabel,
@@ -138,21 +149,33 @@ function Ribbon({
   dimmed: boolean;
   onPick(): void;
 }) {
-  const stroke = ribbon.is_misplaced ? "var(--sem-risk)" : "var(--accent)";
+  const sharedHotspots = ribbon.shared_hotspot_file_count;
+  const tone = alignmentRibbonTone(ribbon);
+  const neutralShared = tone === "shared_hotspot";
+  const stroke = tone === "misplaced"
+    ? "var(--sem-risk)"
+    : neutralShared
+      ? "var(--sem-external)"
+      : "var(--accent)";
+  const details = [
+    `${leftLabel} → ${rightLabel}`,
+    `${ribbon.file_count} 文件 · ${ribbon.loc} LOC`,
+    ...(ribbon.is_misplaced ? [`错放 ${ribbon.misplaced_file_count}/${ribbon.file_count} 文件（包内内聚弱，外部依赖集中在当前域）`] : []),
+    ...(sharedHotspots > 0 ? [`共享内核热点 ${sharedHotspots}/${ribbon.file_count} 文件（不计入错放率）`] : []),
+    ...(ribbon.facade_file_count > 0 ? [`同包纯门面 ${ribbon.facade_file_count}/${ribbon.file_count} 文件（绑定所属物理包）`] : []),
+  ].join("\n");
   return (
     <path
       d={ribbon.path}
-      className={`alluvial-ribbon${ribbon.is_misplaced ? " misplaced" : ""}${highlighted ? " highlighted" : ""}${dimmed ? " dimmed" : ""}`}
+      className={`alluvial-ribbon${tone === "misplaced" ? " misplaced" : ""}${tone === "shared_hotspot" ? " shared-hotspot" : ""}${highlighted ? " highlighted" : ""}${dimmed ? " dimmed" : ""}`}
       fill={stroke}
-      fillOpacity={ribbon.is_misplaced ? 0.28 : 0.16}
+      fillOpacity={tone === "misplaced" ? 0.28 : neutralShared ? 0.2 : 0.16}
       stroke={stroke}
       strokeOpacity={highlighted ? 0.95 : 0.45}
       strokeWidth={highlighted ? 1.4 : 0.6}
       onClick={onPick}
     >
-      <title>
-        {`${leftLabel} → ${rightLabel}\n${ribbon.file_count} 文件 · ${ribbon.loc} LOC${ribbon.is_misplaced ? `\n错放 ${ribbon.misplaced_file_count}/${ribbon.file_count} 文件（物理 ≠ 逻辑）` : ""}`}
-      </title>
+      <title>{details}</title>
     </path>
   );
 }
@@ -336,6 +359,8 @@ function AlluvialCanvas({
                   loc: ribbon.loc,
                   is_misplaced: ribbon.is_misplaced,
                   misplaced_file_count: ribbon.misplaced_file_count,
+                  facade_file_count: ribbon.facade_file_count,
+                  shared_hotspot_file_count: ribbon.shared_hotspot_file_count,
                   sample_files: ribbon.sample_files,
                 },
                 nodeById(view.left_nodes, ribbon.leftId),
@@ -419,6 +444,8 @@ export function AlignmentMisplacedPanel({
       rightLabel: labelOf(view.right_nodes, ribbon.right_id),
     }));
   const totalMisplaced = misplaced.reduce((sum, item) => sum + item.misplacedCount, 0);
+  const totalShared = view.shared_hotspot_file_count
+    ?? view.ribbons.reduce((sum, ribbon) => sum + (ribbon.shared_hotspot_file_count ?? 0), 0);
   return (
     <section className="alluvial-misplaced" aria-label="错放明细">
       <header>
@@ -428,7 +455,11 @@ export function AlignmentMisplacedPanel({
         </span>
       </header>
       {misplaced.length === 0 ? (
-        <p className="muted">没有错放文件：物理目录与逻辑域完全一致。</p>
+        <p className="muted">
+          {totalShared > 0
+            ? `没有真错放文件；共享 ${totalShared} 文件为共享内核热点，仅作中性展示，不计入错放率。`
+            : "没有错放文件：物理目录与逻辑域完全一致。"}
+        </p>
       ) : (
         <ul>
           {misplaced.map(({ ribbon, misplacedCount, leftLabel, rightLabel }) => {
@@ -579,6 +610,12 @@ export function DomainAlignmentView({
     : [];
   const empty = view !== null && view.left_nodes.length === 0 && view.right_nodes.length === 0;
   const misplacedPercent = layout ? (layout.misplacedRatio * 100).toFixed(0) : "0";
+  const sharedHotspotFiles = view
+    ? (view.shared_hotspot_file_count ?? view.ribbons.reduce((sum, ribbon) => sum + (ribbon.shared_hotspot_file_count ?? 0), 0))
+    : 0;
+  const facadeFiles = view
+    ? (view.facade_file_count ?? view.ribbons.reduce((sum, ribbon) => sum + (ribbon.facade_file_count ?? 0), 0))
+    : 0;
   const trail = alignmentScopeTrail(scope);
   const contextItems: ContextPathItem[] = trail.map((step, index) => ({
     label: step.label,
@@ -589,12 +626,14 @@ export function DomainAlignmentView({
   const summaryPill = view ? (
     <MetricsPopover
       title="物理-逻辑对齐质量"
-      summary={`物理 ${view.left_nodes.length} → 逻辑 ${view.right_nodes.length} · 错放 ${misplacedPercent}%`}
+      summary={`物理 ${view.left_nodes.length} → 逻辑 ${view.right_nodes.length} · 共享 ${sharedHotspotFiles} 文件 · 错放 ${misplacedPercent}%`}
       metrics={[
         { label: "物理目录节点", value: view.left_nodes.length, hint: "左列物理 Package / TopDir（下钻后为 Directory / File）" },
         { label: "逻辑域节点", value: view.right_nodes.length, hint: "当前作用域内关联的逻辑域 + 共享底座" },
         { label: "流带数", value: view.ribbons.length, hint: "物理 → 逻辑文件流" },
-        { label: "错放占比", value: `${misplacedPercent}%`, hint: "当前 scope 内错放权重占比：文件数口径按错放文件数精确计，LOC 口径按流带内错放文件比例折算", tone: layout && layout.misplacedRatio > 0 ? "warn" : "good" },
+        { label: "共享内核热点", value: `${sharedHotspotFiles} 文件`, hint: "非门面、外部入边来自至少三个不同业务域并归属 shared_kernel；中性展示，不计入错放率", tone: "muted" },
+        { label: "同包纯门面", value: `${facadeFiles} 文件`, hint: "标准入口、几乎无独立定义且只重导出同包实现；绑定所属物理包，不计入错放率", tone: "muted" },
+        { label: "真错放占比", value: `${misplacedPercent}%`, hint: "仅非门面、同包内聚不足一半且跨包业务依赖 ≥70% 集中在异域的文件才计入；共享热点与纯门面不进入分子", tone: layout && layout.misplacedRatio > 0 ? "warn" : "good" },
         ...metrics.map((row) => ({ label: row.label, value: row.value, hint: row.hint })),
       ]}
     />

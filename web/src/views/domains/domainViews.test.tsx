@@ -24,6 +24,7 @@ import { defaultRecipe } from "../../state/recipe";
 import {
   AlignmentMisplacedPanel,
   DomainAlignmentView,
+  alignmentRibbonTone,
   alignmentDrillScope,
   alignmentLoadingTitle,
   alignmentScopeTrail,
@@ -288,6 +289,13 @@ describe("形态 3：物理-逻辑对齐渲染", () => {
     expect(html).not.toContain("ALLUVIAL");
   });
 
+  it("流带语义色三分：真错放红优先，共享热点中性灰，门面与普通流带正常蓝", () => {
+    expect(alignmentRibbonTone({ is_misplaced: true, shared_hotspot_file_count: 0 })).toBe("misplaced");
+    expect(alignmentRibbonTone({ is_misplaced: true, shared_hotspot_file_count: 2 })).toBe("misplaced");
+    expect(alignmentRibbonTone({ is_misplaced: false, shared_hotspot_file_count: 2 })).toBe("shared_hotspot");
+    expect(alignmentRibbonTone({ is_misplaced: false, shared_hotspot_file_count: 0 })).toBe("normal");
+  });
+
   it("只有物理目录可下钻：全局 package/top_dir 与作用域 directory；文件/根伪分组/逻辑域不可下钻", () => {
     expect(alignmentDrillScope({ id: "top_dir:web", kind: "top_dir" })).toBe("web");
     expect(alignmentDrillScope({ id: "package:crates/karta-view", kind: "package" })).toBe("crates/karta-view");
@@ -356,6 +364,40 @@ describe("形态 3：物理-逻辑对齐渲染", () => {
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("web/vite.config.ts");
     expect(html).not.toContain("web/src/App.tsx");
+  });
+
+  it("只有共享热点时错放面板单独标共享 N 文件，不把中性热点当错放", () => {
+    const view: DomainAlignmentProjection = {
+      scope: null,
+      left_nodes: [{ id: "package:crates/fin-types", label: "fin-types", kind: "package", file_count: 3, loc: 30 }],
+      right_nodes: [{ id: "dock:shared_kernel", label: "SharedKernel", kind: "shared_kernel", file_count: 3, loc: 30 }],
+      ribbons: [{
+        left_id: "package:crates/fin-types",
+        right_id: "dock:shared_kernel",
+        file_count: 3,
+        loc: 30,
+        is_misplaced: false,
+        misplaced_file_count: 0,
+        shared_hotspot_file_count: 2,
+        facade_file_count: 1,
+        sample_files: ["date.rs", "symbol.rs", "lib.rs"],
+      }],
+      shared_hotspot_file_count: 2,
+      facade_file_count: 1,
+      v_measure: 1,
+      homogeneity: 1,
+      completeness: 1,
+      mean_dos: 0,
+      mean_dof: 1,
+      directory_purity: 1,
+    };
+    const html = renderToStaticMarkup(
+      <AlignmentMisplacedPanel view={view} selectedRibbon={null} onPick={noop} />,
+    );
+    expect(html).toContain("0 文件 · 0 条流带");
+    expect(html).toContain("没有真错放文件；共享 2 文件为共享内核热点");
+    expect(html).toContain("仅作中性展示，不计入错放率");
+    expect(html).not.toContain("物理目录与逻辑域完全一致");
   });
 });
 

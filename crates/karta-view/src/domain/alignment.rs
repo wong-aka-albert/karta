@@ -4,9 +4,16 @@
 //! 目录作用域下的文件，并把左列细分为作用域下一级的直接子目录/文件。右列始终是
 //! 当前作用域内实际关联的逻辑域，指标在当前作用域列联表上重算。
 //!
-//! 错放判定按**文件真实直属父目录**的纯度：同一物理目录内混有多种逻辑域时，只把
-//! 少数派文件计为错放；干净的多级子目录不会因上层包是单容器而被连坐。Ribbon 的文件、
-//! LOC 与错放计数从同一批文件累加，保证两侧总高和样本文件完全守恒。
+//! 红线只表示**真错放**，并与另外两类语义严格分开：
+//! - **同包纯门面**：标准入口名、几乎没有独立定义、只重导出同包实现；绑定所属物理包，
+//!   由领域引擎的 [`super::domain_engine::facade::FacadeIndex`] 标记，不计入错放；
+//! - **共享内核热点**：非门面、归属 `shared_kernel`，且外部入边来自至少三个不同业务域；
+//!   连向 `shared_kernel` 中性展示，不计入错放，单独计数；
+//! - **真错放**：非门面、归属某个业务域 L，L 不是所属物理包的主域；与同包文件的内聚
+//!   权重不足一半，跨包业务域耦合高度集中（≥70%）在 L 上，即代码实际依赖只指向 L。
+//!
+//! 共享底座/契约/基础设施的跨包依赖是中性公共底座，不参与“外部业务依赖”的分母。
+//! Ribbon 的文件、LOC 与三类计数从同一批文件累加，两侧总高与样本文件保持守恒。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,12 +73,18 @@ pub struct AlignmentRibbon {
     pub file_count: usize,
     /// LOC 汇总。
     pub loc: u64,
-    /// 是否含至少一个错放文件。
+    /// 是否含至少一个真错放文件（门面与共享热点均不算错放）。
     pub is_misplaced: bool,
-    /// 当前流带中按真实直属父目录判定为错放的文件数（`k/n` 的精确 `k`）。
+    /// 当前流带中真错放文件数（`k/n` 的精确 `k`）。
     #[serde(default)]
     pub misplaced_file_count: usize,
-    /// 最多五个样本文件；优先收录错放文件，不足再由正常文件补齐。
+    /// 当前流带中同包纯入口门面文件数（绑定所属物理包，不计入错放率）。
+    #[serde(default)]
+    pub facade_file_count: usize,
+    /// 当前流带中共享内核热点文件数（中性展示，不计入错放率）。
+    #[serde(default)]
+    pub shared_hotspot_file_count: usize,
+    /// 最多五个样本文件；顺序为真错放、共享热点、同包门面、其余文件。
     pub sample_files: Vec<String>,
 }
 
@@ -86,6 +99,12 @@ pub struct DomainAlignmentView {
     pub right_nodes: Vec<DomainAlignmentNode>,
     /// 流带。
     pub ribbons: Vec<AlignmentRibbon>,
+    /// 同包纯入口门面文件总数（不计入错放率）。
+    #[serde(default)]
+    pub facade_file_count: usize,
+    /// 共享内核热点文件总数（不计入错放率，单独展示为“共享 N 文件”）。
+    #[serde(default)]
+    pub shared_hotspot_file_count: usize,
     /// V-measure。
     pub v_measure: f64,
     /// 同质性。
@@ -154,9 +173,9 @@ fn projected_domain(
 /// `scope` 为 `None`、空串或只含 `/`/`.` 时退回全局 `group_of` 口径，右列按治理域的
 /// `parent` 链折叠到顶层根域（无 `parent` 的扁平夹具回退叶子域）；非空时按路径前缀
 /// 边界过滤文件（`web` 不会匹配 `website`），左列按下一级直接子目录或直接文件分组，
-/// 右列保留叶子域。错放判定始终按当前作用域内每个文件的真实直属父目录（`parent_dir`）
-/// 在当前右列投影域粒度上计算：只有同目录混入非主投影域文件才计入
-/// `misplaced_file_count`，干净的多级子目录不会因上层包被聚合而被误报。
+/// 右列保留叶子域。三类归属判定始终用文件级事实：纯门面看事实标记；共享热点看跨包
+/// 外部入边的业务域多样性；真错放看物理包主域、与同包文件的内聚权重和跨包业务域
+/// 依赖集中度。下钻只切当前视图，不改变文件所属物理包。
 pub fn domain_alignment_view_scoped(
     governance: &DomainGovernanceView,
     scope: Option<&str>,
@@ -179,9 +198,19 @@ pub fn domain_alignment_view_scoped(
         file: &'a super::domain_engine::DomainFile,
         group: PhysicalGroup,
         projected_domain: String,
-        parent_dir: String,
+        package: String,
     }
 
+    let fold_to_root = selected_scope.is_none();
+    let projected_by_file = files
+        .iter()
+        .map(|file| {
+            (
+                file.file.as_str(),
+                projected_domain(&file.domain_id, fold_to_root, &domain_parents),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
     let selected = files
         .iter()
         .copied()
@@ -190,33 +219,110 @@ pub fn domain_alignment_view_scoped(
             Some(SelectedFile {
                 file,
                 group,
-                projected_domain: projected_domain(
-                    &file.domain_id,
-                    selected_scope.is_none(),
-                    &domain_parents,
-                ),
-                parent_dir: parent_dir(&file.file),
+                projected_domain: projected_by_file.get(file.file.as_str())?.clone(),
+                package: group_of(&file.file),
             })
         })
         .collect::<Vec<_>>();
 
-    let mut parent_counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
-    for item in &selected {
-        *parent_counts
-            .entry(item.parent_dir.clone())
-            .or_default()
-            .entry(item.projected_domain.clone())
-            .or_insert(0) += 1;
+    // 物理包主域：整个包内、非门面的业务域归属计数；不随下钻作用域变化。
+    let mut package_counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
+    for file in &files {
+        let domain = projected_by_file
+            .get(file.file.as_str())
+            .expect("每个治理文件都有投影域");
+        if !is_dock_domain_id(domain) && !file.is_pure_facade {
+            *package_counts
+                .entry(group_of(&file.file))
+                .or_default()
+                .entry(domain.clone())
+                .or_insert(0) += 1;
+        }
     }
-    let parent_dominant = parent_counts
+    let package_dominant = package_counts
         .iter()
-        .map(|(dir, counts)| {
+        .map(|(package, counts)| {
             (
-                dir.clone(),
-                dominant_domain_for_dir(dir, counts).unwrap_or_default(),
+                package.clone(),
+                dominant_domain_for_dir(package, counts).unwrap_or_default(),
             )
         })
         .collect::<BTreeMap<_, _>>();
+
+    // 文件级耦合事实：同包内聚权重 + 跨包业务域耦合权重；共享底座不计入外部业务依赖。
+    let mut internal_weight = BTreeMap::<&str, usize>::new();
+    let mut external_weight = BTreeMap::<&str, BTreeMap<String, usize>>::new();
+    let mut inbound_business = BTreeMap::<&str, BTreeSet<String>>::new();
+    for edge in &governance.file_edges {
+        if edge.src == edge.dst || edge.ref_count == 0 {
+            continue;
+        }
+        let (Some(src_domain), Some(dst_domain)) = (
+            projected_by_file.get(edge.src.as_str()),
+            projected_by_file.get(edge.dst.as_str()),
+        ) else {
+            continue;
+        };
+        if group_of(&edge.src) == group_of(&edge.dst) {
+            *internal_weight.entry(edge.src.as_str()).or_insert(0) += edge.ref_count;
+            *internal_weight.entry(edge.dst.as_str()).or_insert(0) += edge.ref_count;
+            continue;
+        }
+        if !is_dock_domain_id(src_domain) {
+            inbound_business
+                .entry(edge.dst.as_str())
+                .or_default()
+                .insert(src_domain.clone());
+            *external_weight
+                .entry(edge.dst.as_str())
+                .or_default()
+                .entry(src_domain.clone())
+                .or_insert(0) += edge.ref_count;
+        }
+        if !is_dock_domain_id(dst_domain) {
+            *external_weight
+                .entry(edge.src.as_str())
+                .or_default()
+                .entry(dst_domain.clone())
+                .or_insert(0) += edge.ref_count;
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FileAlignment {
+        Normal,
+        Facade,
+        SharedHotspot,
+        Misplaced,
+    }
+    let classify = |item: &SelectedFile<'_>| -> FileAlignment {
+        if item.file.is_pure_facade {
+            return FileAlignment::Facade;
+        }
+        if item.projected_domain == "shared_kernel"
+            && inbound_business
+                .get(item.file.file.as_str())
+                .is_some_and(|domains| domains.len() >= 3)
+        {
+            return FileAlignment::SharedHotspot;
+        }
+        let package_owner = package_dominant
+            .get(&item.package)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let internal = internal_weight
+            .get(item.file.file.as_str())
+            .copied()
+            .unwrap_or(0);
+        let external = external_weight.get(item.file.file.as_str());
+        if !is_dock_domain_id(&item.projected_domain)
+            && package_owner != item.projected_domain
+            && is_misplaced_dependency(&item.projected_domain, internal, external)
+        {
+            return FileAlignment::Misplaced;
+        }
+        FileAlignment::Normal
+    };
 
     #[derive(Default)]
     struct Aggregate {
@@ -228,7 +334,11 @@ pub fn domain_alignment_view_scoped(
         file_count: usize,
         loc: u64,
         misplaced_file_count: usize,
+        facade_file_count: usize,
+        shared_hotspot_file_count: usize,
         misplaced_samples: BTreeSet<String>,
+        hotspot_samples: BTreeSet<String>,
+        facade_samples: BTreeSet<String>,
         other_samples: BTreeSet<String>,
     }
     struct LeftAggregate {
@@ -241,12 +351,14 @@ pub fn domain_alignment_view_scoped(
     let mut right = BTreeMap::<String, Aggregate>::new();
     let mut ribbons = BTreeMap::<(String, String), RibbonAggregate>::new();
     let mut contingency = BTreeMap::<(String, String), usize>::new();
+    let mut facade_total = 0usize;
+    let mut hotspot_total = 0usize;
     for item in &selected {
         let SelectedFile {
             file,
             group,
             projected_domain,
-            parent_dir,
+            ..
         } = item;
         let group_id = group.id.clone();
         let left_entry = left
@@ -263,23 +375,30 @@ pub fn domain_alignment_view_scoped(
         right_entry.file_count += 1;
         right_entry.loc += file.loc;
 
-        let parent_mixed = parent_counts
-            .get(parent_dir)
-            .is_some_and(|counts| counts.len() > 1);
-        let misplaced = parent_mixed
-            && parent_dominant
-                .get(parent_dir)
-                .is_some_and(|dominant| dominant != projected_domain);
+        let alignment = classify(item);
         let ribbon = ribbons
             .entry((group_id.clone(), projected_domain.clone()))
             .or_default();
         ribbon.file_count += 1;
         ribbon.loc += file.loc;
-        if misplaced {
-            ribbon.misplaced_file_count += 1;
-            ribbon.misplaced_samples.insert(file.file.clone());
-        } else {
-            ribbon.other_samples.insert(file.file.clone());
+        match alignment {
+            FileAlignment::Facade => {
+                ribbon.facade_file_count += 1;
+                ribbon.facade_samples.insert(file.file.clone());
+                facade_total += 1;
+            }
+            FileAlignment::SharedHotspot => {
+                ribbon.shared_hotspot_file_count += 1;
+                ribbon.hotspot_samples.insert(file.file.clone());
+                hotspot_total += 1;
+            }
+            FileAlignment::Misplaced => {
+                ribbon.misplaced_file_count += 1;
+                ribbon.misplaced_samples.insert(file.file.clone());
+            }
+            FileAlignment::Normal => {
+                ribbon.other_samples.insert(file.file.clone());
+            }
         }
         *contingency
             .entry((projected_domain.clone(), group_id))
@@ -328,17 +447,19 @@ pub fn domain_alignment_view_scoped(
     let ribbons = ribbons
         .into_iter()
         .map(|((left_id, domain), aggregate)| {
-            let mut sample_files = aggregate
-                .misplaced_samples
-                .iter()
-                .take(5)
-                .cloned()
-                .collect::<Vec<_>>();
-            for sample in &aggregate.other_samples {
-                if sample_files.len() >= 5 {
-                    break;
+            let mut sample_files = Vec::new();
+            for samples in [
+                &aggregate.misplaced_samples,
+                &aggregate.hotspot_samples,
+                &aggregate.facade_samples,
+                &aggregate.other_samples,
+            ] {
+                for sample in samples {
+                    if sample_files.len() >= 5 {
+                        break;
+                    }
+                    sample_files.push(sample.clone());
                 }
-                sample_files.push(sample.clone());
             }
             AlignmentRibbon {
                 left_id,
@@ -347,6 +468,8 @@ pub fn domain_alignment_view_scoped(
                 loc: aggregate.loc,
                 is_misplaced: aggregate.misplaced_file_count > 0,
                 misplaced_file_count: aggregate.misplaced_file_count,
+                facade_file_count: aggregate.facade_file_count,
+                shared_hotspot_file_count: aggregate.shared_hotspot_file_count,
                 sample_files,
             }
         })
@@ -356,6 +479,8 @@ pub fn domain_alignment_view_scoped(
         left_nodes,
         right_nodes,
         ribbons,
+        facade_file_count: facade_total,
+        shared_hotspot_file_count: hotspot_total,
         v_measure: metrics.v_measure,
         homogeneity: metrics.homogeneity,
         completeness: metrics.completeness,
@@ -439,30 +564,54 @@ fn normalize_scope(raw: &str) -> Option<String> {
     }
 }
 
-/// 文件真实直属父目录；根目录文件归一为空串。
-fn parent_dir(file: &str) -> String {
-    let Some(path) = normalize_scope(file) else {
-        return String::new();
+/// 真错放的依赖证据：与同包文件的内聚不足一半，跨包业务域耦合 ≥70% 集中在逻辑归属域。
+///
+/// - `internal`：与同一物理包内其他文件的入/出耦合权重；
+/// - `external`：与其他物理包的业务域文件的入/出耦合权重，按对方业务域分桶；
+///   Dock 已在调用方排除，不把使用共享底座误算成“依赖另一个业务域”。
+fn is_misplaced_dependency(
+    assigned_domain: &str,
+    internal: usize,
+    external: Option<&BTreeMap<String, usize>>,
+) -> bool {
+    let Some(external) = external else {
+        return false;
     };
-    path.rsplit_once('/')
-        .map(|(dir, _)| dir.to_string())
-        .unwrap_or_default()
+    let external_total: usize = external.values().copied().sum();
+    let total = internal.saturating_add(external_total);
+    if total == 0 || internal.saturating_mul(2) >= total {
+        return false;
+    }
+    let Some((dominant_domain, dominant_weight)) = external
+        .iter()
+        .max_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
+    else {
+        return false;
+    };
+    dominant_domain == assigned_domain
+        && dominant_weight.saturating_mul(100) >= external_total.saturating_mul(70)
 }
 
-/// 同一物理父目录内的主域：文件数降序；并列时优先与目录同名的域（如 `web/` 归 `web`），
-/// 其余按域 ID 字典序升序破平。这样 `web/` 根下混入的 `tooling` 配置会被精确标为少数派。
-fn dominant_domain_for_dir(dir: &str, counts: &BTreeMap<String, usize>) -> Option<String> {
+fn is_dock_domain_id(domain: &str) -> bool {
+    matches!(
+        domain,
+        "shared_kernel" | "shared_contract" | "infra" | "unassigned"
+    )
+}
+
+/// 同一物理包内的主域：优先与包名同名的业务域（`crates/market` → `market`、`web/` → `web`）。
+/// 这样包根混入的少量工具配置不会因文件数多就反客为主；没有同名域时按文件数降序，
+/// 并列按域 ID 字典序升序破平。
+fn dominant_domain_for_dir(package: &str, counts: &BTreeMap<String, usize>) -> Option<String> {
+    let basename = package.rsplit('/').next().unwrap_or_default();
+    if !basename.is_empty() && counts.get(basename).is_some_and(|count| *count > 0) {
+        return Some(basename.to_string());
+    }
     let max_count = *counts.values().max()?;
-    let basename = dir.rsplit('/').next().unwrap_or_default();
-    let basename_matches = |domain: &str| !basename.is_empty() && domain == basename;
     counts
         .iter()
         .filter(|(_, count)| **count == max_count)
-        .min_by(|(left, _), (right, _)| {
-            basename_matches(right)
-                .cmp(&basename_matches(left))
-                .then_with(|| left.cmp(right))
-        })
+        .min_by(|(left, _), (right, _)| left.cmp(right))
         .map(|(domain, _)| domain.clone())
 }
 
@@ -475,10 +624,7 @@ fn physical_id(group: &str) -> String {
 }
 
 fn logical_id(domain: &str) -> String {
-    if matches!(
-        domain,
-        "shared_kernel" | "shared_contract" | "infra" | "unassigned"
-    ) {
+    if is_dock_domain_id(domain) {
         format!("dock:{domain}")
     } else {
         format!("domain:{domain}")
@@ -523,17 +669,29 @@ mod tests {
             encapsulation_leak: false,
             leak_evidence: Vec::new(),
             mixed_direct_db_access: false,
+            is_pure_facade: false,
             line: None,
         }
     }
 
     fn governance(entries: &[(&str, &str)]) -> DomainGovernanceView {
+        governance_with(entries, &[], &[])
+    }
+
+    /// `edges` 为 `(src, dst, ref_count)` 文件耦合；`facades` 标记同包纯入口门面。
+    fn governance_with(
+        entries: &[(&str, &str)],
+        edges: &[(&str, &str, usize)],
+        facades: &[&str],
+    ) -> DomainGovernanceView {
         let mut by_domain = BTreeMap::<String, Vec<DomainFile>>::new();
         for (path, domain) in entries {
+            let mut fact = file(path, domain);
+            fact.is_pure_facade = facades.contains(path);
             by_domain
                 .entry((*domain).to_string())
                 .or_default()
-                .push(file(path, domain));
+                .push(fact);
         }
         let domains = by_domain
             .into_iter()
@@ -557,7 +715,21 @@ mod tests {
             domains,
             dock: Vec::new(),
             edges: Vec::new(),
-            file_edges: Vec::new(),
+            file_edges: edges
+                .iter()
+                .map(
+                    |(src, dst, ref_count)| crate::domain::domain_engine::DomainFileEdge {
+                        src: (*src).to_string(),
+                        dst: (*dst).to_string(),
+                        ref_count: *ref_count,
+                        sample_callsites: Vec::new(),
+                        relations: BTreeMap::new(),
+                        boundary_violation: false,
+                        inferred_ref_count: 0,
+                        test_ref_count: 0,
+                    },
+                )
+                .collect(),
             file_symbols: Vec::new(),
             symbol_edges: Vec::new(),
             audit_queue: Vec::new(),
@@ -582,18 +754,27 @@ mod tests {
     }
 
     fn mixed_root_fixture() -> DomainGovernanceView {
-        governance(&[
-            ("web/package.json", "web"),
-            ("web/tsconfig.json", "web"),
-            ("web/vite.config.ts", "tooling"),
-            ("web/vite.mcp.config.ts", "tooling"),
-            ("web/scripts/build.mjs", "tooling"),
-            ("web/src/api/a.ts", "web_api"),
-            ("web/src/api/b.ts", "web_api"),
-            ("web/src/views/flow/a.tsx", "web_flow"),
-            ("web/src/views/arch/a.tsx", "web_arch"),
-            ("crates/core/src/lib.rs", "core"),
-        ])
+        governance_with(
+            &[
+                ("web/package.json", "web"),
+                ("web/tsconfig.json", "web"),
+                ("web/vite.config.ts", "tooling"),
+                ("web/vite.mcp.config.ts", "tooling"),
+                ("web/scripts/build.mjs", "tooling"),
+                ("web/src/api/a.ts", "web_api"),
+                ("web/src/api/b.ts", "web_api"),
+                ("web/src/views/flow/a.tsx", "web_flow"),
+                ("web/src/views/arch/a.tsx", "web_arch"),
+                ("crates/core/src/lib.rs", "core"),
+                // 构建工具实现位于另一物理包；两个 vite 配置只依赖它，build.mjs 是包内脚本。
+                ("toolbox/src/plugins.ts", "tooling"),
+            ],
+            &[
+                ("web/vite.config.ts", "toolbox/src/plugins.ts", 4),
+                ("web/vite.mcp.config.ts", "toolbox/src/plugins.ts", 4),
+            ],
+            &[],
+        )
     }
 
     fn assert_close(actual: f64, expected: f64) {
@@ -648,14 +829,20 @@ mod tests {
 
     #[test]
     fn global_scope_folds_parent_children_to_root_while_drill_keeps_leaf_domains() {
-        let mut governance = governance(&[
-            ("web/src/App.tsx", "web"),
-            ("web/src/api/a.ts", "web_api"),
-            ("web/src/api/b.ts", "web_api"),
-            ("web/package.json", "web"),
-            ("web/vite.config.ts", "tooling"),
-            ("web/tsconfig.json", "web"),
-        ]);
+        let mut governance = governance_with(
+            &[
+                ("web/src/App.tsx", "web"),
+                ("web/src/api/a.ts", "web_api"),
+                ("web/src/api/b.ts", "web_api"),
+                ("web/package.json", "web"),
+                ("web/vite.config.ts", "tooling"),
+                ("web/tsconfig.json", "web"),
+                // 另一物理包里的 tooling 实现：vite.config.ts 的依赖集中指向它。
+                ("toolbox/src/plugins.ts", "tooling"),
+            ],
+            &[("web/vite.config.ts", "toolbox/src/plugins.ts", 4)],
+            &[],
+        );
         for domain in &mut governance.domains {
             if domain.id.starts_with("web_") {
                 domain.parent = Some("web".into());
@@ -668,7 +855,7 @@ mod tests {
                 .iter()
                 .map(|node| (node.id.as_str(), node.label.as_str(), node.file_count))
                 .collect::<Vec<_>>(),
-            vec![("domain:web", "web", 5), ("domain:tooling", "tooling", 1)]
+            vec![("domain:web", "web", 5), ("domain:tooling", "tooling", 2)]
         );
         let misplaced = global
             .ribbons
@@ -696,13 +883,19 @@ mod tests {
 
     #[test]
     fn global_fold_hides_internal_sibling_mix_until_scope_exposes_leaf_domains() {
-        let mut governance = governance(&[
-            ("web/src/App.tsx", "web"),
-            ("web/src/api/a.ts", "web_api"),
-            ("web/src/api/b.ts", "web_api"),
-            ("web/src/api/intruder.ts", "web_arch"),
-            ("web/src/arch/ok.ts", "web_arch"),
-        ]);
+        let mut governance = governance_with(
+            &[
+                ("web/src/App.tsx", "web"),
+                ("web/src/api/a.ts", "web_api"),
+                ("web/src/api/b.ts", "web_api"),
+                ("web/src/api/intruder.ts", "web_arch"),
+                ("web/src/arch/ok.ts", "web_arch"),
+                // 另一物理包里的 web_arch 实现，是 intruder 唯一且高度集中的外部依赖。
+                ("archkit/src/impl.ts", "web_arch"),
+            ],
+            &[("web/src/api/intruder.ts", "archkit/src/impl.ts", 5)],
+            &[],
+        );
         for domain in &mut governance.domains {
             if domain.id.starts_with("web_") {
                 domain.parent = Some("web".into());
@@ -711,15 +904,18 @@ mod tests {
         let global = domain_alignment_view(&governance);
         assert_eq!(global.right_nodes.len(), 1);
         assert_eq!(global.right_nodes[0].id, "domain:web");
-        assert_eq!(global.right_nodes[0].file_count, 5);
-        assert_eq!(global.ribbons.len(), 1);
-        assert_eq!(global.ribbons[0].left_id, "top_dir:web");
-        assert_eq!(global.ribbons[0].right_id, "domain:web");
+        assert_eq!(global.right_nodes[0].file_count, 6);
+        let global_web = global
+            .ribbons
+            .iter()
+            .find(|ribbon| ribbon.left_id == "top_dir:web")
+            .expect("全局 web 流带");
+        assert_eq!(global_web.right_id, "domain:web");
         assert!(
-            !global.ribbons[0].is_misplaced,
+            !global_web.is_misplaced,
             "全局折叠后内部子域混放不应误报 web → web 红带"
         );
-        assert_eq!(global.ribbons[0].misplaced_file_count, 0);
+        assert_eq!(global_web.misplaced_file_count, 0);
 
         let scoped = domain_alignment_view_scoped(&governance, Some("web/src"));
         let misplaced = scoped
@@ -879,7 +1075,7 @@ mod tests {
         };
         assert!(!ribbon("dir:web/src/api", "domain:web_api").is_misplaced);
         assert!(!ribbon("dir:web/src/views", "domain:web_flow").is_misplaced);
-        // views 下的 arch/flow 各自在纯净直属父目录中：多子域容器不再误报红带。
+        // views 下的 arch/flow 只是包内子域，没有“同包内聚弱且外部依赖集中到异域”的证据，不标红。
         assert!(!ribbon("dir:web/src/views", "domain:web_arch").is_misplaced);
         assert!(!ribbon("file:web/src/main.tsx", "domain:web").is_misplaced);
         assert!(view.ribbons.iter().all(|ribbon| !ribbon.is_misplaced));
@@ -899,12 +1095,18 @@ mod tests {
     }
 
     #[test]
-    fn scoped_mixed_siblings_still_flag_minority_files_as_misplaced() {
-        let governance = governance(&[
-            ("web/src/mixed/a.ts", "alpha"),
-            ("web/src/mixed/b.ts", "alpha"),
-            ("web/src/mixed/c.ts", "beta"),
-        ]);
+    fn scoped_dependency_concentrated_intruder_is_true_misplaced() {
+        let governance = governance_with(
+            &[
+                ("web/src/mixed/a.ts", "alpha"),
+                ("web/src/mixed/b.ts", "alpha"),
+                ("web/src/mixed/c.ts", "beta"),
+                // c.ts 既不依赖同包 alpha，也只耦合另一物理包里的 beta 实现。
+                ("services/beta/src/impl.ts", "beta"),
+            ],
+            &[("web/src/mixed/c.ts", "services/beta/src/impl.ts", 4)],
+            &[],
+        );
         let view = domain_alignment_view_scoped(&governance, Some("web/src"));
         let misplaced = view
             .ribbons
@@ -913,7 +1115,7 @@ mod tests {
             .expect("beta ribbon");
         assert!(
             misplaced.is_misplaced,
-            "同一真实父目录混入非主域文件时仍须判为错放"
+            "非门面、包内内聚弱且外部依赖高度集中在归属域的异类文件必须标红"
         );
         assert_eq!(misplaced.misplaced_file_count, 1);
         assert_eq!(misplaced.file_count, 1);
@@ -927,6 +1129,256 @@ mod tests {
                 .is_misplaced
         );
         assert_close(view.directory_purity, 2.0 / 3.0);
+    }
+
+    #[test]
+    fn pure_facade_binds_package_and_is_excluded_from_misplaced_counts() {
+        let governance = governance_with(
+            &[
+                ("crates/market/src/lib.rs", "market"),
+                ("crates/market/src/model.rs", "market"),
+                ("crates/market/src/pool.rs", "market"),
+                ("crates/market/src/error.rs", "market"),
+            ],
+            &[
+                ("crates/market/src/pool.rs", "crates/market/src/model.rs", 3),
+                ("crates/market/src/pool.rs", "crates/market/src/error.rs", 2),
+            ],
+            &["crates/market/src/lib.rs"],
+        );
+        let view = domain_alignment_view(&governance);
+        let ribbon = view
+            .ribbons
+            .iter()
+            .find(|ribbon| ribbon.left_id == "package:crates/market")
+            .expect("market ribbon");
+        assert_eq!(ribbon.right_id, "domain:market");
+        assert_eq!(ribbon.file_count, 4);
+        assert_eq!(ribbon.facade_file_count, 1);
+        assert_eq!(ribbon.misplaced_file_count, 0);
+        assert!(!ribbon.is_misplaced);
+        assert_eq!(view.facade_file_count, 1);
+        assert_eq!(view.shared_hotspot_file_count, 0);
+        assert_eq!(
+            view.ribbons
+                .iter()
+                .filter(|ribbon| ribbon.is_misplaced)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn shared_kernel_hotspots_require_three_business_domains_and_stay_neutral() {
+        let governance = governance_with(
+            &[
+                ("crates/fin-types/src/lib.rs", "shared_kernel"),
+                ("crates/fin-types/src/date.rs", "shared_kernel"),
+                ("crates/fin-types/src/symbol.rs", "shared_kernel"),
+                ("crates/fin-warehouse/src/model.rs", "warehouse"),
+                ("crates/market/src/model.rs", "market"),
+                ("crates/app/src/state.rs", "app"),
+                ("crates/ingest/src/request.rs", "ingest"),
+            ],
+            &[
+                (
+                    "crates/fin-warehouse/src/model.rs",
+                    "crates/fin-types/src/date.rs",
+                    3,
+                ),
+                (
+                    "crates/market/src/model.rs",
+                    "crates/fin-types/src/date.rs",
+                    2,
+                ),
+                ("crates/app/src/state.rs", "crates/fin-types/src/date.rs", 1),
+                (
+                    "crates/fin-warehouse/src/model.rs",
+                    "crates/fin-types/src/symbol.rs",
+                    2,
+                ),
+                (
+                    "crates/market/src/model.rs",
+                    "crates/fin-types/src/symbol.rs",
+                    1,
+                ),
+                (
+                    "crates/ingest/src/request.rs",
+                    "crates/fin-types/src/symbol.rs",
+                    1,
+                ),
+                // 门面也会收到跨域引用，但门面类别优先，不计作热点。
+                (
+                    "crates/market/src/model.rs",
+                    "crates/fin-types/src/lib.rs",
+                    2,
+                ),
+            ],
+            &["crates/fin-types/src/lib.rs"],
+        );
+        let view = domain_alignment_view(&governance);
+        let ribbon = view
+            .ribbons
+            .iter()
+            .find(|ribbon| {
+                ribbon.left_id == "package:crates/fin-types"
+                    && ribbon.right_id == "dock:shared_kernel"
+            })
+            .expect("fin-types → shared_kernel");
+        assert!(!ribbon.is_misplaced);
+        assert_eq!(ribbon.misplaced_file_count, 0);
+        assert_eq!(ribbon.shared_hotspot_file_count, 2);
+        assert_eq!(ribbon.facade_file_count, 1);
+        assert_eq!(view.shared_hotspot_file_count, 2);
+        assert_eq!(view.facade_file_count, 1);
+        // 样本顺序：共享热点在前，门面随后。
+        assert_eq!(
+            ribbon.sample_files,
+            vec![
+                "crates/fin-types/src/date.rs",
+                "crates/fin-types/src/symbol.rs",
+                "crates/fin-types/src/lib.rs"
+            ]
+        );
+
+        // 只有两个业务域引用时是普通共享底座文件，不冒充“跨 ≥3 域热点”。
+        let narrow = governance_with(
+            &[
+                ("crates/fin-types/src/date.rs", "shared_kernel"),
+                ("crates/fin-warehouse/src/model.rs", "warehouse"),
+                ("crates/market/src/model.rs", "market"),
+            ],
+            &[
+                (
+                    "crates/fin-warehouse/src/model.rs",
+                    "crates/fin-types/src/date.rs",
+                    3,
+                ),
+                (
+                    "crates/market/src/model.rs",
+                    "crates/fin-types/src/date.rs",
+                    1,
+                ),
+            ],
+            &[],
+        );
+        let narrow = domain_alignment_view(&narrow);
+        assert_eq!(narrow.shared_hotspot_file_count, 0);
+        assert!(narrow.ribbons.iter().all(|ribbon| !ribbon.is_misplaced));
+    }
+
+    #[test]
+    fn true_misplacement_needs_weak_internal_cohesion_and_concentrated_external_owner() {
+        let governance = governance_with(
+            &[
+                ("crates/market/src/model.rs", "market"),
+                ("crates/market/src/error.rs", "market"),
+                ("crates/market/src/pool.rs", "market"),
+                ("crates/market/src/backtest_adapter.rs", "backtest"),
+                ("crates/backtest/src/model.rs", "backtest"),
+                ("crates/backtest/src/service.rs", "backtest"),
+                ("crates/fin-types/src/date.rs", "shared_kernel"),
+            ],
+            &[
+                // 异类文件只有 1 份同包耦合，却有 7 份跨包 backtest 耦合。
+                (
+                    "crates/market/src/backtest_adapter.rs",
+                    "crates/market/src/model.rs",
+                    1,
+                ),
+                (
+                    "crates/market/src/backtest_adapter.rs",
+                    "crates/backtest/src/model.rs",
+                    5,
+                ),
+                (
+                    "crates/market/src/backtest_adapter.rs",
+                    "crates/backtest/src/service.rs",
+                    2,
+                ),
+                (
+                    "crates/market/src/backtest_adapter.rs",
+                    "crates/fin-types/src/date.rs",
+                    4,
+                ),
+                // error/pool 只用共享底座或同包依赖：不能因为依赖 Dock 被当成外部业务域。
+                (
+                    "crates/market/src/error.rs",
+                    "crates/fin-types/src/date.rs",
+                    3,
+                ),
+                ("crates/market/src/pool.rs", "crates/market/src/error.rs", 3),
+                (
+                    "crates/market/src/pool.rs",
+                    "crates/fin-types/src/date.rs",
+                    2,
+                ),
+            ],
+            &[],
+        );
+        let view = domain_alignment_view(&governance);
+        let misplaced = view
+            .ribbons
+            .iter()
+            .filter(|ribbon| ribbon.is_misplaced)
+            .collect::<Vec<_>>();
+        assert_eq!(misplaced.len(), 1);
+        assert_eq!(misplaced[0].left_id, "package:crates/market");
+        assert_eq!(misplaced[0].right_id, "domain:backtest");
+        assert_eq!(misplaced[0].misplaced_file_count, 1);
+        assert_eq!(misplaced[0].file_count, 1);
+        assert_eq!(
+            misplaced[0].sample_files,
+            vec!["crates/market/src/backtest_adapter.rs"]
+        );
+        let market = view
+            .ribbons
+            .iter()
+            .find(|ribbon| {
+                ribbon.left_id == "package:crates/market" && ribbon.right_id == "domain:market"
+            })
+            .expect("market normal ribbon");
+        assert!(!market.is_misplaced);
+        assert_eq!(market.misplaced_file_count, 0);
+        assert_eq!(
+            market.file_count, 3,
+            "error.rs / pool.rs 不得被粗糙穿透误伤"
+        );
+    }
+
+    #[test]
+    fn dependency_thresholds_are_integer_and_symmetric() {
+        let weights = |entries: &[(&str, usize)]| {
+            entries
+                .iter()
+                .map(|(domain, weight)| ((*domain).to_string(), *weight))
+                .collect::<BTreeMap<String, usize>>()
+        };
+        assert!(is_misplaced_dependency(
+            "backtest",
+            1,
+            Some(&weights(&[("backtest", 7), ("warehouse", 2)]))
+        ));
+        assert!(!is_misplaced_dependency(
+            "backtest",
+            3,
+            Some(&weights(&[("backtest", 3)]))
+        ));
+        assert!(!is_misplaced_dependency(
+            "backtest",
+            0,
+            Some(&weights(&[("backtest", 69), ("warehouse", 31)]))
+        ));
+        assert!(is_misplaced_dependency(
+            "backtest",
+            0,
+            Some(&weights(&[("backtest", 70), ("warehouse", 30)]))
+        ));
+        assert!(
+            !is_misplaced_dependency("market", 0, Some(&weights(&[("backtest", 10)]))),
+            "外部依赖集中的域必须正是逻辑归属域"
+        );
+        assert!(!is_misplaced_dependency("backtest", 0, None));
     }
 
     #[test]

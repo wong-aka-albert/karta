@@ -176,6 +176,10 @@ pub struct DomainFile {
     pub leak_evidence: Vec<DomainEvidence>,
     /// 是否入口文件直接访问数据库。
     pub mixed_direct_db_access: bool,
+    /// 是否标准同包纯入口门面（只声明/重导出同包实现，没有独立定义）。
+    /// 这类文件绑定所属物理包，不参与错放率。
+    #[serde(default)]
+    pub is_pure_facade: bool,
     /// 推荐读入口行号。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,

@@ -318,6 +318,30 @@ describe("检视器与聚焦映射", () => {
     expect(node.details?.[0]?.items[1]?.note).toBe("正常样本 · 1/2");
   });
 
+  it("共享内核热点与同包门面样本按位置分别标注，不冒充错放", () => {
+    const left: DomainAlignmentNode = { id: "package:crates/fin-types", label: "fin-types", kind: "package", file_count: 7, loc: 70 };
+    const right: DomainAlignmentNode = { id: "dock:shared_kernel", label: "SharedKernel", kind: "shared_kernel", file_count: 7, loc: 70 };
+    const node = inspectorFromAlignmentRibbon({
+      left_id: left.id,
+      right_id: right.id,
+      file_count: 7,
+      loc: 70,
+      is_misplaced: false,
+      misplaced_file_count: 0,
+      shared_hotspot_file_count: 2,
+      facade_file_count: 1,
+      sample_files: ["date.rs", "symbol.rs", "lib.rs", "other.rs"],
+    }, left, right);
+    expect(node.details?.[0]?.title).toBe("共享内核热点");
+    expect(node.details?.[0]?.hint).toContain("不计入错放率");
+    expect(node.details?.[0]?.items.map((item) => item.note)).toEqual([
+      "共享热点样本 · 2/7",
+      "共享热点样本 · 2/7",
+      "同包门面样本 · 1/7",
+      "正常样本",
+    ]);
+  });
+
   it("展示层过滤零文件且有子域的纯分组容器，保留有文件的父域与普通叶域", () => {
     const base = {
       kind: "closed" as const,

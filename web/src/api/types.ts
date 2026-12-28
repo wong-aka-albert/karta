@@ -861,6 +861,8 @@ export interface DomainFile {
   encapsulation_leak: boolean;
   leak_evidence: DomainEvidence[];
   mixed_direct_db_access: boolean;
+  /** 标准同包纯入口门面：只声明/重导出同包实现，绑定所属物理包，不计入错放率。 */
+  is_pure_facade?: boolean;
   line?: number;
 }
 
@@ -963,10 +965,15 @@ export interface AlignmentRibbon {
   right_id: string;
   file_count: number;
   loc: number;
+  /** 仅表示真错放：非门面、同包内聚弱且外部业务耦合集中在当前逻辑域。 */
   is_misplaced: boolean;
-  /** 按真实直属父目录纯度判定的错放文件数（k/n 的 k）；旧后端缺省时回退为 is_misplaced ? file_count : 0。 */
+  /** 真错放文件数（k/n 的 k）；旧后端缺省时回退为 is_misplaced ? file_count : 0。 */
   misplaced_file_count?: number;
-  /** 后端优先给出错放文件，再由正常文件补齐到最多 5 个。 */
+  /** 同包纯入口门面文件数：绑定所属物理包，不计入错放率。 */
+  facade_file_count?: number;
+  /** 非门面、外部入边覆盖 ≥3 个业务域的 shared_kernel 热点文件数；中性展示，不计入错放率。 */
+  shared_hotspot_file_count?: number;
+  /** 后端按真错放、共享热点、同包门面、正常文件的顺序给出最多 5 个样本。 */
   sample_files: string[];
 }
 
@@ -976,6 +983,10 @@ export interface DomainAlignmentView {
   left_nodes: DomainAlignmentNode[];
   right_nodes: DomainAlignmentNode[];
   ribbons: AlignmentRibbon[];
+  /** 同包纯入口门面文件总数（不计入错放率）；旧后端缺省按 0。 */
+  facade_file_count?: number;
+  /** 共享内核热点文件总数（不计入错放率，单独展示为“共享 N 文件”）；旧后端缺省按 0。 */
+  shared_hotspot_file_count?: number;
   v_measure: number;
   homogeneity: number;
   completeness: number;

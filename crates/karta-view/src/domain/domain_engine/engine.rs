@@ -761,6 +761,7 @@ fn build_domain_file(
         encapsulation_leak: roles[file].encapsulation_leak,
         leak_evidence: roles[file].leak_evidence.clone(),
         mixed_direct_db_access: roles[file].mixed_direct_db_access,
+        is_pure_facade: roles[file].is_pure_facade,
         line: roles[file].line,
     }
 }
@@ -1471,6 +1472,7 @@ mod tests {
             encapsulation_leak: false,
             leak_evidence: Vec::new(),
             mixed_direct_db_access: false,
+            is_pure_facade: false,
             line: None,
         }
     }

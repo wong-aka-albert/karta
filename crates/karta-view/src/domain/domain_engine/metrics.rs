@@ -240,6 +240,7 @@ mod tests {
             encapsulation_leak: false,
             leak_evidence: Vec::new(),
             mixed_direct_db_access: false,
+            is_pure_facade: false,
             line: None,
         }
     }

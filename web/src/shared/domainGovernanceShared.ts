@@ -342,12 +342,27 @@ export interface AlignmentNodeInspectorContext {
 }
 
 /** 对齐流带 → 检视器节点（错放文件样本逐行可点开源码）。 */
+function alignmentRibbonNote(
+  ribbon: Pick<AlignmentRibbon, "is_misplaced" | "misplaced_file_count" | "facade_file_count" | "shared_hotspot_file_count" | "file_count">,
+  index: number,
+): string {
+  const misplaced = ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
+  const shared = ribbon.shared_hotspot_file_count ?? 0;
+  const facade = ribbon.facade_file_count ?? 0;
+  if (index < misplaced) return `错放样本 · ${misplaced}/${ribbon.file_count}`;
+  if (index < misplaced + shared) return `共享热点样本 · ${shared}/${ribbon.file_count}`;
+  if (index < misplaced + shared + facade) return `同包门面样本 · ${facade}/${ribbon.file_count}`;
+  if (misplaced === 0 && shared === 0 && facade === 0) return "流带样本";
+  return shared === 0 && facade === 0 ? `正常样本 · ${misplaced}/${ribbon.file_count}` : "正常样本";
+}
+
 export function inspectorFromAlignmentRibbon(
   ribbon: AlignmentRibbon,
   left: DomainAlignmentNode | undefined,
   right: DomainAlignmentNode | undefined,
 ): InspectorNode {
-  const misplaced = ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
+  const shared = ribbon.shared_hotspot_file_count ?? 0;
+  const facade = ribbon.facade_file_count ?? 0;
   return {
     id: `ribbon:${ribbon.left_id}->${ribbon.right_id}`,
     label: `${left?.label ?? ribbon.left_id} → ${right?.label ?? ribbon.right_id}`,
@@ -358,15 +373,12 @@ export function inspectorFromAlignmentRibbon(
     file_count: ribbon.file_count,
     loc: ribbon.loc,
     details: [{
-      title: ribbon.is_misplaced ? "错放文件" : "样本文件",
+      title: ribbon.is_misplaced ? "错放文件" : shared > 0 ? "共享内核热点" : facade > 0 ? "同包纯门面" : "样本文件",
+      ...(shared > 0 ? { hint: "共享热点中性展示，不计入错放率" } : {}),
       items: ribbon.sample_files.slice(0, 20).map((file, index) => ({
         label: file,
-        // 后端顺序固定：错放样本在前，再由正常文件补齐；按位置逐条标注，避免整条流带一个标签造成误读。
-        note: misplaced > 0
-          ? index < misplaced
-            ? `错放样本 · ${misplaced}/${ribbon.file_count}`
-            : `正常样本 · ${misplaced}/${ribbon.file_count}`
-          : "流带样本",
+        // 后端顺序固定：错放、共享热点、同包门面在前，再由正常文件补齐；按位置逐条标注。
+        note: alignmentRibbonNote(ribbon, index),
         file,
         line: 1,
       })),
@@ -500,11 +512,16 @@ export function inspectorFromAlignmentNode(
         items: related.map((ribbon) => {
           const opposite = alignmentOppositeLabel(ribbon, oppositeNodes, context.side);
           const misplaced = ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0);
+          const shared = ribbon.shared_hotspot_file_count ?? 0;
+          const facade = ribbon.facade_file_count ?? 0;
+          const categories = [
+            ...(misplaced > 0 ? [`错放 ${misplaced}/${ribbon.file_count}`] : []),
+            ...(shared > 0 ? [`共享热点 ${shared}/${ribbon.file_count}`] : []),
+            ...(facade > 0 ? [`同包门面 ${facade}/${ribbon.file_count}`] : []),
+          ];
           const note = node.kind === "file"
-            ? ribbon.is_misplaced
-              ? `错放 · ${misplaced}/${ribbon.file_count} · ${ribbon.loc} LOC`
-              : `一致 · ${ribbon.loc} LOC`
-            : `${ribbon.file_count} 文件 · ${ribbon.loc} LOC${ribbon.is_misplaced ? ` · 错放 ${misplaced}/${ribbon.file_count}` : " · 一致"}`;
+            ? `${categories.length > 0 ? categories.join(" · ") : "一致"} · ${ribbon.loc} LOC`
+            : `${ribbon.file_count} 文件 · ${ribbon.loc} LOC · ${categories.length > 0 ? categories.join(" · ") : "一致"}`;
           return { label: opposite, note };
         }),
       });
@@ -517,11 +534,18 @@ export function inspectorFromAlignmentNode(
           ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0),
           ribbon.file_count,
         );
+        const shared = Math.min(ribbon.shared_hotspot_file_count ?? 0, ribbon.file_count);
+        const facade = Math.min(ribbon.facade_file_count ?? 0, ribbon.file_count);
         ribbon.sample_files.forEach((file, index) => {
           if (!file || file === filePath || samples.has(file)) return;
-          samples.set(file, misplaced > 0 && index < misplaced
+          const note = index < misplaced
             ? `错放 · ${opposite}`
-            : `正常 · ${opposite}`);
+            : index < misplaced + shared
+              ? `共享热点 · ${opposite}`
+              : index < misplaced + shared + facade
+                ? `同包门面 · ${opposite}`
+                : `正常 · ${opposite}`;
+          samples.set(file, note);
         });
       }
       if (samples.size > 0) {

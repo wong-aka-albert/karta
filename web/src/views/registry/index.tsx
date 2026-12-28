@@ -498,6 +498,8 @@ function alignment(env: ViewModuleEnvironment): ViewSlots {
                   loc: ribbon.loc,
                   is_misplaced: ribbon.is_misplaced,
                   misplaced_file_count: ribbon.misplaced_file_count ?? (ribbon.is_misplaced ? ribbon.file_count : 0),
+                  ...(ribbon.facade_file_count !== undefined ? { facade_file_count: ribbon.facade_file_count } : {}),
+                  ...(ribbon.shared_hotspot_file_count !== undefined ? { shared_hotspot_file_count: ribbon.shared_hotspot_file_count } : {}),
                   sample_files: ribbon.sample_files,
                 },
                 alignmentProjection.left_nodes.find((node) => node.id === ribbon.left_id),

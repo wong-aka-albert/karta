@@ -68,8 +68,12 @@ export interface AlluvialRibbonBox {
   file_count: number;
   loc: number;
   is_misplaced: boolean;
-  /** 该流带内精确错放文件数（缺省时旧输入按整条流带计）。 */
+  /** 该流带内真错放文件数（缺省时旧输入按整条流带计）。 */
   misplaced_file_count: number;
+  /** 同包纯入口门面文件数，不参与错放率分子。 */
+  facade_file_count: number;
+  /** 共享内核热点文件数，不参与错放率分子。 */
+  shared_hotspot_file_count: number;
   sample_files: string[];
   left: AlluvialPort;
   right: AlluvialPort;
@@ -83,7 +87,7 @@ export interface AlluvialLayout {
   ribbons: AlluvialRibbonBox[];
   /** 两侧共用的总权重。 */
   totalWeight: number;
-  /** 错放权重占比（0..=1）：文件数口径按 misplaced_file_count 精确计，LOC 口径按流带内错放文件比例折算。 */
+  /** 真错放权重占比（0..=1）：只计 misplaced_file_count，门面与共享热点不进入分子。 */
   misplacedRatio: number;
   width: number;
   height: number;
@@ -379,6 +383,8 @@ export function layoutAlluvial(
       loc: ribbon.loc,
       is_misplaced: ribbon.is_misplaced,
       misplaced_file_count: misplacedFileCount,
+      facade_file_count: ribbon.facade_file_count ?? 0,
+      shared_hotspot_file_count: ribbon.shared_hotspot_file_count ?? 0,
       sample_files: [...ribbon.sample_files],
       left: leftPort,
       right: rightPort,

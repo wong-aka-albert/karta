@@ -1111,6 +1111,26 @@ CLI 用同一份排除配置,否则 CLI 建好的图会被 MCP 重建出不同�
   - 结构通道使用生产作用域过滤、SArF Dedication、关系/精度权重和共享读表降权；ZBR 词法
     采用多语切词、技术停用词、TF-IDF、倒排 Top-8；Git 共变经机器人/锁文件/生成物/大提交/
     时间窗口去噪后限每文件 Top-12。词法与共变只影响归属，**绝不物化为架构依赖边**；
+  - SharedKernel/SharedContract/Infra 自动剥离照常判定所有实现文件和门面。**同包纯入口门面**
+    由 `FacadeIndex` 单独识别：标准入口名（`lib.rs`/`mod.rs`/`index.ts(x)`/`index.js(x)`/
+    `__init__.py` 等）、没有独立符号定义（允许 `Module` 声明）、且生产/类型作用域的
+    `imports`/`references` 只转发到同一物理包内的文件；`manifest_dep` 是 crate 依赖声明，
+    不算模块转发。护栏照常给门面初判，随后仅对符合资格的纯门面做归属对齐：转发目标全部
+    属于同一业务域则随该域（`market/src/lib.rs` 仍归 market），全部属于同一 Dock 则同坞
+    （`fin-types/src/lib.rs` 与源文件同归共享值对象）。目标跨域、没有可解析转发目标、
+    自制 `helper.rs` 等非标准入口、或门面被锁定/锚定时均保持护栏原判，不额外豁免；
+  - 物理-逻辑 Alluvial 把红线语义拆成互斥的三类，后两类不进入错放率分子：
+    1. **同包纯门面**：`DomainFile.is_pure_facade` 为真，绑定所属物理包，正常蓝/随 Dock 展示；
+    2. **共享内核热点**：非门面、归属 `shared_kernel`，且跨物理包的外部入边来自至少三个
+       不同业务域；连向 `shared_kernel` 用中性灰，单独汇总为 `shared_hotspot_file_count`
+       （“共享 N 文件”）；
+    3. **真错放**：非门面、归属某个业务域 L（不是 Dock），L 不是该物理包主域（同名业务域
+       优先，否则包内文件数多数）；与同包文件的入/出耦合权重不足全部业务耦合的一半，且
+       与跨包业务域的入/出耦合 ≥70% 集中在 L；共享底座/契约/基础设施耦合不参与该分母。
+       只有这类文件令 `is_misplaced=true` 并计入 `misplaced_file_count`。
+    Ribbon 还透出 `facade_file_count`，样本按真错放 → 共享热点 → 同包门面 → 正常排序；
+    视图顶层给出两类总数字段以兼容缺省 0。下钻只改变展示作用域，类别始终按完整治理数据与
+    文件所属物理包计算，不因分组聚合把热点或门面洗成错放，也不因目录纯度掩盖真错放；
   - `CochangeSnapshot` 是 `Graph`/`GraphFile` 的可选纯数据挂载，Schema 仍为 3；库默认不启动
     Git，`karta index` 默认采集并可用 `--no-git`/`--git-days` 控制，无快照时按行重配权重；
   - 每文件保留五信号贡献、置信度/margin/熵、主/次角色和精确 `file:line` 泄露证据；域级输出

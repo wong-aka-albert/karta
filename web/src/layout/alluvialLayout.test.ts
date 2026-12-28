@@ -172,6 +172,29 @@ describe("Alluvial 布局", () => {
     expect(byLoc.misplacedRatio).toBeCloseTo(0.1, 6);
   });
 
+  it("共享热点与同包门面不进入错放率，只按精确 misplaced_file_count 计数", () => {
+    const layout = layoutAlluvial({
+      ...VIEW,
+      ribbons: [
+        ribbon("crates/a", "order", 4, { is_misplaced: true, misplaced_file_count: 1 }),
+        ribbon("crates/b", "order", 3),
+        ribbon("crates/b", "shared_kernel", 3, {
+          is_misplaced: false,
+          misplaced_file_count: 0,
+          shared_hotspot_file_count: 2,
+          facade_file_count: 1,
+        }),
+      ],
+    }, { width: 640, height: 400 });
+    expect(layout.misplacedRatio).toBeCloseTo(0.1, 6);
+    const shared = layout.ribbons.find((item) => item.rightId === "shared_kernel")!;
+    expect(shared.is_misplaced).toBe(false);
+    expect(shared.misplaced_file_count).toBe(0);
+    expect(shared.shared_hotspot_file_count).toBe(2);
+    expect(shared.facade_file_count).toBe(1);
+    expect(layout.ribbons.filter((item) => item.is_misplaced)).toHaveLength(1);
+  });
+
   it("loc 口径下高度按 LOC 分配，权重为 0 的节点不占高度但仍返回", () => {
     const empty = node("unassigned", "unassigned", 0, 0);
     const layout = layoutAlluvial({

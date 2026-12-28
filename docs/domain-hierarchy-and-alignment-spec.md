@@ -249,36 +249,31 @@ pub enum ApiSurfaceCheck {
 
 ## 四、Alluvial 物理—逻辑对齐与错放判定
 
-### 4.1 为什么有了 `DomainTree` 仍需保留 `parent_dir` 纯度判定
+### 4.1 为什么对齐判定改为三类互斥语义（取代旧的 `parent_dir` 纯度）
 
-`DomainTree` 与 `parent_dir` 纯度解决的是两个正交问题，前者不能替代后者：
+`DomainTree` 解决右列的展示粒度；但“同一物理目录里谁的文件数少”不能证明一个文件放错了：
 
-1. **下钻层必然出现 1:N**：全局层（`scope = None`）右列折叠为 L1 可与左列 `web` 1:1 对齐；但下钻到 `scope = "web/src"` 时，左列是 `dir:web/src/views`，右列展开为 `web_arch`、`web_dsm`、`web_contracts` 等叶子域。若退回容器级主域判定，仍会误报大量正常子目录。
-2. **物理目录与逻辑树未必同构**：存量或新仓库可能未配置 `parent`（全扁平），也可能在同一个包下按子目录划分不同顶层域（如 `services/app/orders/` 与 `services/app/billing/`）。只要各自子目录纯净，就不该判定错放。
-3. **防止根级混放连坐整条流带**：`web/` 根下既有 `web/package.json`（`web`）又有 `web/vite.config.ts`（`tooling`），即使配置了 `parent = "web"`，两者仍属不同顶层域。按真实父目录逐文件判定并统计 `misplaced_file_count`，可将告警收敛到真正混放的文件，不影响干净子目录。
-4. **比较口径自动跟随右列粒度**：核心不变量是“**在当前视角右列实际展示的域粒度（`projected_domain`）下，同一物理父目录是否混杂多个域**”。
+1. **下钻层必然出现 1:N**：全局层（`scope = None`）右列折叠为 L1；下钻到 `scope = "web/src"` 时右列展开为 `web_arch`、`web_dsm`、`web_contracts` 等叶子域，展示粒度不应成为归属事实。
+2. **纯入口门面会被扇入剥离成少数派**：`crates/market/src/lib.rs` 只有 `mod`/`pub use`，跨 crate 扇入高，但它不是共享内核，只是 market 的同包门面；把它标红是错误的。
+3. **共享内核热点不是错放**：`fin-types/src/{date,symbol}.rs` 被多个业务域反复引用，它们是中性共享底座，应该以“共享 N 文件”透明展示而不是计入错放率。
+4. **真错放需要依赖证据**：只有文件被分到异域 L，且它与同包实现几乎没有内聚、跨包业务耦合又高度集中在 L，才说明它实际只属于 L。共享底座/契约/基础设施的耦合是中性依赖，不能当作“依赖另一个业务域”。
 
 ### 4.2 投影与判定算法（`crates/karta-view/src/domain/alignment.rs`）
 
 1. **构建 `parent_map`**：从 `governance.domains` 收集 `id -> parent`（仅当 `parent` 指向 `governance.domains` 中已存在节点且无环时生效），提供 `root_of(domain_id)`；Dock ID（`shared_kernel` / `shared_contract` / `infra` / `unassigned`）以及无 `parent` 的域映射为自身。
 2. **确定当前视角右列域 `projected_domain(file)`**：
-   - `scope = None`（全局）：`projected_domain = root_of(&file.domain_id)`（右列按 L1 顶层域折叠聚合）；
-   - `scope = Some(_)`（下钻）：`projected_domain = file.domain_id`（右列保持叶子域细粒度，使 `web` 内部混放可以在子层暴露）。
-   - *注*：若未来出现大量 3 层深度的仓库，再按需为 `alignment` 引入可选 `expanded_domains`；当前版本不预写。
-3. **按真实直属父目录判定错放**：
-   - 使用 `parent_dir(&file.file)`（根目录文件归一为 `""`）将当前 `scope` 内的文件分桶；
-   - 在每个物理父目录 `D` 内统计各 `projected_domain` 的文件数，取主导域 `dominant_domain_for_dir(dir, counts)`（文件数降序；并列时优先与目录末段同名的域，如 `web/` 归 `web`，其余按域 ID 字典序升序破平）；
-   - 若目录 `D` 含多于 1 个 `projected_domain` 且文件 `f` 的 `projected_domain != dir_dominant[D]`，则文件 `f` 记为错放；
-   - 删除原有 `scoped_directories` 与单层 `child_domains` 特判。
+   - `scope = None`（全局）：`projected_domain = root_of(&file.domain_id)`；
+   - `scope = Some(_)`（下钻）：`projected_domain = file.domain_id`；
+   - 下钻只裁剪当前展示，物理包 `group_of(file)` 与分类都基于完整治理数据。
+3. **三类逐文件互斥判定**（优先级：门面 → 共享热点 → 真错放 → 正常）：
+   - **同包纯门面**：领域引擎 `FacadeIndex` 标记 `DomainFile.is_pure_facade`；必须是标准入口文件名、没有独立符号定义（允许 `Module`）、生产/TypeOnly 的 `imports`/`references` 非空且全部指向同一物理包；`manifest_dep` 不算转发。护栏在初判后把纯门面恢复到转发实现的统一归属（同域随域、同 Dock 同坞，混合/无目标/锁定保持原判）。对齐视图只按事实标记计数 `facade_file_count`，不单独变色、不计错放。
+   - **共享内核热点**：非门面、`projected_domain = "shared_kernel"`，且来自**其他物理包**的外部入边源文件归属覆盖至少 3 个不同业务域（排除 Dock）。计入 `shared_hotspot_file_count`，视图用 `--sem-external` 中性灰，不计错放。
+   - **真错放**：非门面、归属业务域 L（非 Dock），L 不是该物理包主域（同名业务域优先，否则包内非门面业务文件多数，并列按域 ID 字典序）；由 `file_edges.ref_count` 构造文件与同包其他文件的内部耦合 `internal`，以及与其他物理包业务域文件的入/出耦合分桶 `external`（Dock 文件不计入）。要求 `internal + Σexternal > 0`、`2 * internal < internal + Σexternal`（内聚 < 50%）、`external[L] * 100 >= Σexternal * 70`（集中 ≥ 70%）才成立。计入 `misplaced_file_count` 并令 `is_misplaced = true`。
 4. **流带级聚合、样本排序与比例口径**：
-   - `AlignmentRibbon` 新增字段：
-     ```rust
-     #[serde(default)]
-     pub misplaced_file_count: usize,
-     ```
+   - `AlignmentRibbon`：`misplaced_file_count`、`facade_file_count`、`shared_hotspot_file_count`（均 `#[serde(default)]`）；视图顶层另有 `facade_file_count`、`shared_hotspot_file_count` 总数。
    - `is_misplaced = misplaced_file_count > 0`；
-   - 构造 `sample_files`（最多 5 个）时**优先放入错放文件**，不足 5 个再由其余文件补齐；
-   - 前端 `alluvialLayout.ts` 的 `misplacedRatio` 按 `misplaced_file_count` 精确计算（`loc` 口径按 `value * (misplacedFileCount / ribbon.file_count)` 折算），保证顶栏百分比与右栏「错放明细」一致。
+   - `sample_files`（最多 5 个）按真错放 → 共享热点 → 同包门面 → 正常的顺序填充；
+   - 前端 `alluvialLayout.ts` 的 `misplacedRatio` 只按真错放 `misplaced_file_count` 精确计算（`loc` 口径按 `value * (misplacedFileCount / ribbon.file_count)` 折算）；共享热点与门面绝不进入分子。顶栏单独显示“共享 N 文件”。
 5. **指标口径与缓存复用**：
    - `v_measure` / `homogeneity` / `completeness` / `mean_dos` / `mean_dof` 在当前 `scope` 的 `(projected_domain, left_group_id)` 列联表上复用 `v_measure_from_contingency()`；
    - `karta-viz-server` 的 `Bridge` 通过 `IncrementalDomainCache` 在 `/api/view/domains` 与 `/api/view/alignment` 间复用领域发现投影，切换 `scope` 仅重算轻量 Alluvial 分组。
@@ -289,7 +284,7 @@ pub enum ApiSurfaceCheck {
 
 | 阶段 | 文件路径 | 改动摘要 |
 |---|---|---|
-| PR 1 | `crates/karta-view/src/domain/alignment.rs` | 移除 `scoped_directories` 与单层 `child_domains`；改为按 `parent_dir` 直属纯度判定 `misplaced_file_count` 与 `is_misplaced`，`sample_files` 优先收录错放样本；并列破平优先目录同名域 |
+| PR 1 | `crates/karta-view/src/domain/alignment.rs` | 移除 `scoped_directories` 与单层 `child_domains`；现行版本改为按“纯门面 / 共享热点 / 真错放”三类逐文件判定，`misplaced_file_count` 只计真错放，并输出 `facade_file_count`、`shared_hotspot_file_count` 与排序后的样本 |
 | PR 1 | `crates/karta-viz-server/src/{api,bridge}.rs`、`crates/karta-viz-web/src/lib.rs` | `alignment` 透传可选 `scope`；Bridge 复用 `IncrementalDomainCache` 加速下钻 |
 | PR 1 | `web/src/api/{types,client}.ts`、`web/src/layout/alluvialLayout.ts`、`web/src/views/domains/DomainAlignmentView.tsx`、`web/src/shared/domainGovernanceShared.ts`、`web/src/components/shell/RightInspector.tsx` | 透传 `scope` 与 `misplaced_file_count`；`misplacedRatio` 与右栏口径对齐；支持单击检视、双击下钻与右栏「错放明细」标签复用 |
 | PR 2 | `crates/karta-view/src/domain/shared/arch_spec.rs` | `ArchDomain` 增加 `parent: Option<String>`；实现 `DomainTree` 与 `ApiSurfaceCheck`；接入 `validate()` / `warnings()` / `domain_of()` / `allows_file_dependency()` / `reflexion_view()` |
@@ -298,17 +293,19 @@ pub enum ApiSurfaceCheck {
 | PR 2 | `crates/karta-view/src/domain/alignment.rs` | 从 `governance.domains` 建父链映射；`scope = None` 按 `root_of` 折叠右列并将纯度比较口径切换为 `projected_domain` |
 | PR 2 | `web/src/api/{archSpec,types}.ts`、`web/src/shared/domainGovernanceShared.ts`、`web/src/views/domains/{DomainGovernanceView,DomainOutline,DomainAuditQueue}.tsx` | 解析、校验、序列化可选 `parent`；`displayableDomains()` 过滤画布、大纲与改派下拉框中的纯分组空容器 |
 | PR 2 | `karta.arch.toml`、`docs/protocol.md` | 收敛出 `core` / `parsers` / `web` 层级，68 条 `[[forbid]]` 压至 25 条，语言解析器保持精准四层白名单 + `parsers → view` 禁止 |
-| **零改动** | `arch_baseline.rs`、`mdl.rs`、`guardrail.rs`、`ppr.rs`、`arch_toml.rs`（表头扫描） | 保持底层事实扁平，不修改 `GraphFile`（维持 `SCHEMA_VERSION = 3`） |
+| 后续收敛 | `crates/karta-view/src/domain/domain_engine/{facade,guardrail,roles,types,engine}.rs`、`crates/karta-view/src/domain/alignment.rs`、`web/src/views/domains/DomainAlignmentView.tsx`、`web/src/shared/domainGovernanceShared.ts`、`web/src/layout/alluvialLayout.ts` | 新增 `FacadeIndex` 与 `DomainFile.is_pure_facade`；纯门面护栏后对齐；Alluvial 三类语义与中性共享展示，真错放才计入错放率 |
+| **零改动** | `arch_baseline.rs`、`mdl.rs`、`ppr.rs`、`arch_toml.rs`（表头扫描） | 保持底层事实扁平，不修改 `GraphFile`（维持 `SCHEMA_VERSION = 3`） |
 
 ---
 
 ## 六、验收标准
 
-### PR 1：Alluvial 直属父目录纯度与下钻体验
-- 全局视角下 `web` 含多个纯净子目录（嵌套两到三层），不产生假红带；
-- `web/` 根下混入 `tooling` 配置文件时，仅 `web → tooling` 标红且 `misplaced_file_count`、`misplacedRatio` 与 `sample_files` 精确指向混放文件；
-- 同目录直接混入多域文件时仍正确标记少数派为错放；
-- 无 `parent` 的扁平夹具与既有 `scope` 下钻用例全部通过。
+### Alluvial 三类语义与下钻体验
+- 同包纯入口门面（如 `market/src/lib.rs`）与物理包绑定，不计入 `misplaced_file_count`；非标准入口、跨包重导出、含独立定义或仅有 `manifest_dep` 的不算门面；
+- 非门面 `shared_kernel` 文件来自 ≥3 个不同业务域的外部入边才计为共享热点，中性展示并单独汇总“共享 N 文件”；只有两个域引用时不算热点；
+- 非门面异域文件只有在同包内聚 <50% 且跨包业务耦合 ≥70% 集中在逻辑归属域时才标红并计入错放率；使用共享底座不构成外部业务依赖；
+- 真错放仍能精确检出并被 `sample_files` 优先列出；`error.rs`/`pool.rs` 这类正常同包实现不被误伤；
+- 全局折叠与下钻作用域都不改变类别所依据的完整文件事实；无 `parent` 的扁平夹具与既有 `scope` 下钻用例全部通过。
 
 ### PR 2：轻层级领域模型（`parent` + `DomainTree`）与本仓配置收敛
 - `validate()` 拦截不存在的 `parent`、自指向与 `parent` 环；纯分组容器允许无 `include_globs`；
