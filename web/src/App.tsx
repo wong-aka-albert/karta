@@ -40,7 +40,7 @@ import {
 import { defaultRecipe, normalizeRecipe, type ViewRecipe } from "./state/recipe";
 import { parseRecipe, serializeRecipe } from "./state/recipeUrl";
 import { pickAutoExpandGroup, type PendingExpansion } from "./views/arch/ArchView";
-import { VIEW_MODULES, type ContractL2DisplayPayload } from "./views/registry";
+import { VIEW_MODULES } from "./views/registry";
 import { assessExpansion, collapseWithDescendants } from "./shared/expansion";
 import { commonDirectory } from "./shared/dsmDrill";
 import { initialImpactTargets } from "./shared/overlayStyle";
@@ -53,59 +53,6 @@ import {
 const RECIPE_STORAGE_KEY = "karta.view-recipe.v1";
 const THEME_STORAGE_KEY = "karta.theme.v1";
 
-/** 契约共享悬停的所属层级/目标范围；搜索或筛选变化不改此键。 */
-export function contractHoverScopeKey(
-  recipe: Pick<ViewRecipe, "view" | "contractDisplay" | "contractGroup" | "contractEndpoint">,
-): string {
-  return JSON.stringify([
-    recipe.view,
-    recipe.contractDisplay,
-    recipe.contractGroup ?? null,
-    recipe.contractEndpoint ?? null,
-  ]);
-}
-
-export type ContractPinKind = "endpoint" | "downstream";
-
-export type ContractPinAction =
-  | { type: "pin"; id: string; kind: ContractPinKind }
-  | { type: "clear" }
-  | { type: "scope-reset" };
-
-/**
- * L2 锁定态对右栏 Tab 的纯决策：pin 接口只拉 Tab 1（档案），pin 下游不抢随后证据 token，
- * 用户主动 clear 回 Tab 1；切层/切组 scope 清理不额外递增 token。
- */
-export function planContractPinAction(action: ContractPinAction): {
-  pinnedNodeId: string | null | undefined;
-  bumpAudit: boolean;
-  bumpEvidence: boolean;
-  clearHover: boolean;
-} {
-  switch (action.type) {
-    case "pin":
-      return {
-        pinnedNodeId: action.id,
-        bumpAudit: action.kind === "endpoint",
-        bumpEvidence: false,
-        clearHover: false,
-      };
-    case "clear":
-      return { pinnedNodeId: null, bumpAudit: true, bumpEvidence: false, clearHover: true };
-    case "scope-reset":
-      return { pinnedNodeId: null, bumpAudit: false, bumpEvidence: false, clearHover: true };
-  }
-}
-
-/** L2 派生分组数据只在 contracts/group 且组焦点未变时保留；返回原引用时 React 不触发额外渲染。 */
-export function reconcileContractL2GroupData(
-  current: ContractL2DisplayPayload | null,
-  recipe: Pick<ViewRecipe, "view" | "contractDisplay" | "contractGroup">,
-): ContractL2DisplayPayload | null {
-  if (recipe.view !== "contracts" || recipe.contractDisplay !== "group") return null;
-  if (current && current.group.id !== recipe.contractGroup) return null;
-  return current;
-}
 /** Activity Bar 固定宽；左栏可拖拽的是面板内容区（220–420px）。 */
 const LEFT_ACTIVITY_WIDTH = 44;
 const LEFT_PANEL_DEFAULT_WIDTH = 260;
@@ -203,91 +150,50 @@ function Workbench({ client }: { client: DataClient }) {
   const [alignmentProjection, setAlignmentProjection] = useState<DomainAlignmentProjection | null>(null);
   /** 接口契约当前投影：上报后左栏目录树与右栏「接口档案」共用同一份数据。 */
   const [contractsProjection, setContractsProjection] = useState<ContractsProjection | null>(null);
-  /** L2 画布与右栏分组档案共用的唯一悬停节点状态。 */
-  const [contractHoverNodeId, setContractHoverNodeId] = useState<string | null>(null);
-  /** L2 单击锁定节点（接口或下游资源）；hover 仅临时覆盖它。 */
-  const [contractPinnedNodeId, setContractPinnedNodeId] = useState<string | null>(null);
-  /** 当前 L2 分组的派生展示数据：只作瞬时桥接，不合并进主 contractsProjection。 */
-  const [contractL2GroupData, setContractL2GroupData] = useState<ContractL2DisplayPayload | null>(null);
   const [dataProjection, setDataProjection] = useState<DataModelProjection | null>(null);
   const [eventsProjection, setEventsProjection] = useState<EventsProjection | null>(null);
   const [flowProjection, setFlowProjection] = useState<BusinessFlowView | null>(null);
-  const contractProtocolsAvailable = useMemo(
-    () => contractsProjection
-      ? [...new Set(contractsProjection.endpoints.map((endpoint) => endpoint.protocol))]
-      : undefined,
-    [contractsProjection],
-  );
+  /** 统一 Flow 左栏非 URL 搜索词：同时驱动目录与 L1 卡片联动。 */
+  const [flowSearchQuery, setFlowSearchQuery] = useState("");
+  /** L3 终态路径联动：悬停只作预览，单击锁定后悬停不破锁。 */
+  const [flowOutcomeLockedId, setFlowOutcomeLockedId] = useState<string | null>(null);
+  const [flowOutcomeHoveredId, setFlowOutcomeHoveredId] = useState<string | null>(null);
+  const flowGeneration = client?.generation ?? null;
+  useEffect(() => {
+    setFlowOutcomeLockedId(null);
+    setFlowOutcomeHoveredId(null);
+  }, [recipe.view, recipe.flowLevel, recipe.focus, flowGeneration]);
   const assetCounts = useMemo(() => {
     const counts: Partial<Record<ViewKind, number>> = {};
-    if (contractsProjection) counts.contracts = contractsProjection.endpoints.length;
     if (dataProjection) counts.data_model = dataProjection.tables.length;
-    if (eventsProjection) counts.events = eventsProjection.channels.length;
     if (domainProjection) counts.domain_governance = domainProjection.domains.length;
     return counts;
-  }, [contractsProjection, dataProjection, domainProjection, eventsProjection]);
+  }, [dataProjection, domainProjection]);
   /** 递增后请求右侧检视器从第二主标签切回「证据与源码」展示画布选中的对象。 */
   const [inspectorEvidenceFocus, setInspectorEvidenceFocus] = useState(0);
   /** 递增后请求右侧检视器切到第二主标签（如「接口档案」）。 */
   const [inspectorAuditFocus, setInspectorAuditFocus] = useState(0);
-  const applyContractPinAction = useCallback((action: ContractPinAction) => {
-    const plan = planContractPinAction(action);
-    if (plan.pinnedNodeId !== undefined) setContractPinnedNodeId(plan.pinnedNodeId);
-    if (plan.clearHover) setContractHoverNodeId(null);
-    if (plan.bumpAudit) setInspectorAuditFocus((value) => value + 1);
-    if (plan.bumpEvidence) setInspectorEvidenceFocus((value) => value + 1);
-  }, []);
-  const contractsAutoOpenedRef = useRef(false);
+  const dataModelAutoOpenedRef = useRef(false);
   useEffect(() => {
     if (recipe.view !== "alignment") setAlignmentProjection(null);
   }, [recipe.view]);
   useEffect(() => {
-    if (recipe.view !== "contracts") {
+    if (recipe.view !== "flow") {
       setContractsProjection(null);
-      contractsAutoOpenedRef.current = false;
+      setEventsProjection(null);
+      setFlowProjection(null);
     }
-    if (recipe.view !== "data_model") setDataProjection(null);
-    if (recipe.view !== "events") setEventsProjection(null);
-    if (recipe.view !== "flow") setFlowProjection(null);
+    if (recipe.view !== "data_model") {
+      setDataProjection(null);
+      dataModelAutoOpenedRef.current = false;
+    }
   }, [recipe.view]);
   useEffect(() => {
-    if (
-      recipe.view !== "contracts"
-      || !contractsProjection
-      || contractsProjection.endpoints.length === 0
-      || contractsAutoOpenedRef.current
-    ) {
-      return;
-    }
-    contractsAutoOpenedRef.current = true;
+    if (recipe.view !== "data_model" || !dataProjection || dataProjection.tables.length === 0 || dataModelAutoOpenedRef.current) return;
+    dataModelAutoOpenedRef.current = true;
     setRightOpen(true);
     setInspectorAuditFocus((value) => value + 1);
-  }, [contractsProjection, recipe.view]);
-  const contractHoverScope = contractHoverScopeKey(recipe);
-  const contractHoverScopeRef = useRef(contractHoverScope);
-  useEffect(() => {
-    if (contractHoverScopeRef.current === contractHoverScope) return;
-    contractHoverScopeRef.current = contractHoverScope;
-    applyContractPinAction({ type: "scope-reset" });
-  }, [applyContractPinAction, contractHoverScope]);
-  useEffect(() => {
-    setContractL2GroupData((previous) => reconcileContractL2GroupData(previous, {
-      view: recipe.view,
-      contractDisplay: recipe.contractDisplay,
-      contractGroup: recipe.contractGroup,
-    }));
-  }, [recipe.view, recipe.contractDisplay, recipe.contractGroup]);
-  useEffect(() => {
-    const projection = recipe.view === "data_model"
-      ? dataProjection
-      : recipe.view === "events"
-        ? eventsProjection
-        : null;
-    if (!projection || contractsAutoOpenedRef.current) return;
-    contractsAutoOpenedRef.current = true;
-    setRightOpen(true);
-    setInspectorAuditFocus((value) => value + 1);
-  }, [dataProjection, eventsProjection, recipe.view]);
+  }, [dataProjection, recipe.view]);
   // 数据模型 L3 进入或切换焦点表：清掉上一张表的证据选中，并把右栏归位到「表档案」Tab。
   const dataFocusKey = recipe.view === "data_model" && recipe.dataDisplay === "table"
     ? recipe.dataFocusTable ?? ""
@@ -433,16 +339,6 @@ function Workbench({ client }: { client: DataClient }) {
       setImpactTargets([node.id]);
     }
   }, [openInspector, recipe.impact]);
-  const onContractPinNode = useCallback((id: string, kind: ContractPinKind) => {
-    applyContractPinAction({ type: "pin", id, kind });
-  }, [applyContractPinAction]);
-  const onClearContractPinnedNode = useCallback(() => {
-    applyContractPinAction({ type: "clear" });
-  }, [applyContractPinAction]);
-  /** 静默写入 Inspector（供 L2 锁定接口后切 Tab 2 即可看源码），不递增证据 Tab token。 */
-  const onContractInspectNode = useCallback((node: InspectorNode) => {
-    chooseNode(node);
-  }, [chooseNode]);
   const chooseEdge = (title: string, links: import("./api/types").PathEdge[]) => {
     setInspector({ type: "edge", title, links });
     const evidence = links.find((link) => link.file);
@@ -662,13 +558,18 @@ function Workbench({ client }: { client: DataClient }) {
       ...(hit.signature ? { signature: hit.signature } : {}),
     });
     if (recipe.view === "flow") {
-      commit({ ...recipe, view: "flow", focus: hit.id });
+      commit({
+        ...recipe,
+        view: "flow",
+        flowLevel: "entry",
+        flowGroup: null,
+        flowTopic: null,
+        focus: hit.id,
+      });
     } else if (
       recipe.view !== "domain_governance"
       && recipe.view !== "alignment"
-      && recipe.view !== "contracts"
       && recipe.view !== "data_model"
-      && recipe.view !== "events"
     ) {
       // 依赖全景里的搜索命中进入符号关系邻域模式；领域/契约/数据/事件各有自己的落点。
       commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: hit.id });
@@ -773,20 +674,17 @@ function Workbench({ client }: { client: DataClient }) {
     audit: audit.data,
     impact: impact.data,
     contractsProjection,
-    contractL2GroupData,
-    onContractL2GroupData: setContractL2GroupData,
-    contractHoverNodeId,
-    onContractHoverNode: setContractHoverNodeId,
-    contractPinnedNodeId,
-    onContractPinNode,
-    onClearContractPinnedNode,
-    onContractInspectNode,
     dataProjection,
     eventsProjection,
     flowProjection,
+    flowSearchQuery,
+    onFlowSearchQuery: setFlowSearchQuery,
+    flowOutcomeLockedId,
+    flowOutcomeHoveredId,
+    onFlowOutcomeLock: setFlowOutcomeLockedId,
+    onFlowOutcomeHover: setFlowOutcomeHoveredId,
     domainProjection,
     alignmentProjection,
-    contractProtocolsAvailable,
     domainRefresh,
     domainExpandedByDomain,
     onToggleDomainFile: toggleDomainFile,
@@ -959,7 +857,7 @@ function Workbench({ client }: { client: DataClient }) {
               onClose={() => setRightOpen(false)}
               onFocusButterfly={(id) => commit({ ...recipe, view: "butterfly", exploreMode: "neighborhood", focus: id })}
               onBlast={blastTarget}
-              onTraceFlow={(id) => commit({ ...recipe, view: "flow", focus: id })}
+              onTraceFlow={(id) => commit({ ...recipe, view: "flow", flowLevel: "entry", flowGroup: null, flowTopic: null, focus: id })}
               onExpandPure={recipe.view === "flow" ? () => commit({ ...recipe, flowShowPure: true }) : undefined}
             />
           </>

@@ -3,14 +3,9 @@ import type { ElkNode } from "elkjs/lib/elk-api";
 import { LatestRequest } from "../workers/race";
 import type { LayoutEdgeRoute, LayoutFailure, LayoutPosition, LayoutSuccess } from "./types";
 
-interface LayoutInput {
-  graph: ElkNode | null;
-  options: Record<string, string>;
-}
-
 interface LayoutState {
-  /** 结果对应的精确输入身份；新数据尚未完成布局时不能复用旧坐标。 */
-  input: LayoutInput | null;
+  /** 已完成/进行中布局对应的结构指纹；undefined 表示尚未为当前输入启动布局。 */
+  inputKey: string | null | undefined;
   positions: Record<string, LayoutPosition>;
   edges: Record<string, LayoutEdgeRoute>;
   loading: boolean;
@@ -22,15 +17,36 @@ interface LayoutState {
 const EMPTY_POSITIONS: Record<string, LayoutPosition> = {};
 const EMPTY_EDGES: Record<string, LayoutEdgeRoute> = {};
 
+/**
+ * 布局输入的结构指纹。
+ *
+ * 调用方会在每次父级渲染时重建 `ElkNode`/`options` 字面量（回调闭包、选中、悬停、
+ * Inspector 开关等都可能触发父级渲染）；若按对象引用判定，相同图也会反复重跑 ELK、
+ * 卸载画布并重新 fit，表现为“点一下整张图就重新定位”。这里只认实际参与布局的
+ * 结构内容：图或选项真的变化才重新布局，等价的新对象直接复用上一次坐标。
+ */
+export function layoutInputKey(graph: ElkNode | null, options: Record<string, string>): string | null {
+  if (graph === null) return null;
+  return JSON.stringify([options, graph]);
+}
+
 export function useElkLayout(
   graph: ElkNode | null,
   options: Record<string, string>,
-): Omit<LayoutState, "input"> {
+): Omit<LayoutState, "inputKey"> {
   const workerRef = useRef<Worker | null>(null);
   const latestRef = useRef(new LatestRequest());
-  const activeInputRef = useRef<LayoutInput | null>(null);
+  const inputKey = layoutInputKey(graph, options);
+  const keyRef = useRef<string | null | undefined>(undefined);
+  const graphRef = useRef<ElkNode | null>(graph);
+  const optionsRef = useRef<Record<string, string>>(options);
+  if (keyRef.current !== inputKey) {
+    keyRef.current = inputKey;
+    graphRef.current = graph;
+    optionsRef.current = options;
+  }
   const [state, setState] = useState<LayoutState>({
-    input: null,
+    inputKey: undefined,
     positions: EMPTY_POSITIONS,
     edges: EMPTY_EDGES,
     loading: graph !== null,
@@ -44,10 +60,10 @@ export function useElkLayout(
       const response = event.data;
       if (!latestRef.current.isLatest(response.requestId)) return;
       if ("error" in response) {
-        setState({ input: activeInputRef.current, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: response.error });
+        setState({ inputKey: keyRef.current, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: response.error });
       } else {
         setState({
-          input: activeInputRef.current,
+          inputKey: keyRef.current,
           positions: response.positions,
           edges: response.edges,
           loading: false,
@@ -58,7 +74,7 @@ export function useElkLayout(
     worker.onerror = (event) => {
       latestRef.current.invalidate();
       setState({
-        input: activeInputRef.current,
+        inputKey: keyRef.current,
         positions: EMPTY_POSITIONS,
         edges: EMPTY_EDGES,
         loading: false,
@@ -73,18 +89,19 @@ export function useElkLayout(
   }, []);
 
   useEffect(() => {
-    const input = { graph, options };
-    activeInputRef.current = input;
+    const currentGraph = graphRef.current;
+    const currentOptions = optionsRef.current;
     const requestId = latestRef.current.begin();
-    if (!graph) {
-      setState({ input, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: null });
+    if (!currentGraph) {
+      setState({ inputKey: keyRef.current, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: false, error: null });
       return;
     }
-    setState({ input: null, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: true, error: null });
-    workerRef.current?.postMessage({ requestId, graph, options });
-  }, [graph, options]);
+    // 加载态不绑定任何 key：等当前请求完成后按最新 key 结算，避免旧结果被误当成新布局。
+    setState({ inputKey: undefined, positions: EMPTY_POSITIONS, edges: EMPTY_EDGES, loading: true, error: null });
+    workerRef.current?.postMessage({ requestId, graph: currentGraph, options: currentOptions });
+  }, [inputKey]);
 
-  if (state.input?.graph === graph && state.input.options === options) {
+  if (state.inputKey === inputKey) {
     return {
       positions: state.positions,
       edges: state.edges,

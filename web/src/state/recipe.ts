@@ -12,13 +12,31 @@ import type {
   ViewKind,
 } from "../api/types";
 
-/**
- * 业务流程与状态工作台的四种互补形态（ADR-2）。
- *
- * 默认 `swimlane`：横泳道分支流 + Outcome Matrix。旧 `timeline`/`topology`
- * 是 `EntryFlowView` 时代的平行通道，已删除，不再作为合法值存在。
- */
-export type FlowRenderMode = "swimlane" | "sequence" | "decision_tree" | "side_effects";
+/** 统一业务流程视图的层级：入口全景 / API 分组 / 异步事件拓扑 / 单入口全貌。 */
+export type FlowLevel = "overview" | "group" | "events" | "entry";
+
+/** 左栏互斥异常/风险芯片。 */
+export type FlowSignal =
+  | "dangling"
+  | "overlap"
+  | "read_write"
+  | "unconsumed"
+  | "orphan_consumer"
+  | "consistency_risk";
+
+export const FLOW_LEVELS: readonly FlowLevel[] = ["overview", "group", "events", "entry"];
+export const FLOW_SIGNALS: readonly FlowSignal[] = [
+  "dangling",
+  "overlap",
+  "read_write",
+  "unconsumed",
+  "orphan_consumer",
+  "consistency_risk",
+];
+
+export function isFlowSignal(value: unknown): value is FlowSignal {
+  return typeof value === "string" && (FLOW_SIGNALS as readonly string[]).includes(value);
+}
 
 /** Treemap 投影度量；与 `views/treemapLayout.ts` 的 `TreemapMetric` 保持同一组稳定取值。 */
 export type TreemapMetricKey =
@@ -44,24 +62,6 @@ export type AlignmentWeightKey = "file_count" | "loc";
 
 /** 符号关系视图的两种查询模式：单点双向邻域 / 两点最短路径。 */
 export type ExploreMode = "neighborhood" | "path";
-
-export const FLOW_RENDER_MODES: readonly FlowRenderMode[] = [
-  "swimlane",
-  "sequence",
-  "decision_tree",
-  "side_effects",
-];
-
-export const FLOW_RENDER_MODE_LABELS: Record<FlowRenderMode, string> = {
-  swimlane: "横泳道",
-  sequence: "时序",
-  decision_tree: "决策树",
-  side_effects: "副作用切片",
-};
-
-export function isFlowRenderMode(value: string | null | undefined): value is FlowRenderMode {
-  return value !== null && value !== undefined && (FLOW_RENDER_MODES as readonly string[]).includes(value);
-}
 
 /** 语义视图配方：不保存任何屏幕坐标。 */
 export interface ViewRecipe {
@@ -104,8 +104,16 @@ export interface ViewRecipe {
   flowIncludeCallers: boolean;
   /** 是否保留被折叠的纯工具节点（默认折叠）。 */
   flowShowPure: boolean;
-  /** 业务流程四形态；默认 `swimlane`。 */
-  flowMode: FlowRenderMode;
+  /** 统一 Flow 当前层级；无模式切刀，由点击对象类型决定。 */
+  flowLevel: FlowLevel;
+  /** L2A 当前聚焦的接口分组 ID。 */
+  flowGroup: string | null;
+  /** L2B 当前聚焦的事件通道 ID（null 表示所有事件通道）。 */
+  flowTopic: string | null;
+  /** 对外接口目录聚合方式。 */
+  flowGroupBy: ContractGroupBy;
+  /** 左栏互斥异常/风险筛选。 */
+  flowSignal: FlowSignal | null;
   /** 接口契约协议筛选；空数组表示全部。 */
   contractProtocols: ContractProtocol[];
   contractGroupBy: ContractGroupBy;
@@ -245,7 +253,11 @@ export function defaultRecipe(): ViewRecipe {
     flowHideTests: true,
     flowIncludeCallers: true,
     flowShowPure: false,
-    flowMode: "swimlane",
+    flowLevel: "overview",
+    flowGroup: null,
+    flowTopic: null,
+    flowGroupBy: "route_file",
+    flowSignal: null,
     contractProtocols: [],
     contractGroupBy: "route_file",
     contractSignal: null,
@@ -372,7 +384,19 @@ export function normalizeRecipe(recipe: ViewRecipe): ViewRecipe {
     flowNodes: Math.max(10, Math.min(400, Math.round(recipe.flowNodes))),
     flowIncludeCallers: recipe.flowIncludeCallers === true,
     flowShowPure: recipe.flowShowPure === true,
-    flowMode: isFlowRenderMode(recipe.flowMode) ? recipe.flowMode : "swimlane",
+    flowLevel: recipe.flowLevel === "group"
+      || recipe.flowLevel === "events"
+      || recipe.flowLevel === "entry"
+      ? recipe.flowLevel
+      : recipe.focus
+        ? "entry"
+        : "overview",
+    flowGroup: recipe.flowGroup?.trim() || null,
+    flowTopic: recipe.flowTopic?.trim() || null,
+    flowGroupBy: (["domain", "route_file", "path", "table"] as const).includes(recipe.flowGroupBy)
+      ? recipe.flowGroupBy
+      : "route_file",
+    flowSignal: isFlowSignal(recipe.flowSignal) ? recipe.flowSignal : null,
     contractProtocols: uniqueSorted(recipe.contractProtocols),
     contractGroupBy: (["domain", "route_file", "path", "table"] as const).includes(recipe.contractGroupBy)
       ? recipe.contractGroupBy

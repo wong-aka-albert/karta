@@ -880,10 +880,10 @@ export function DsmView({
           <CanvasControlIsland
             zoomLabel={`${cell}px`}
             {...(cell > DSM_MIN_CELL
-              ? { onZoomOut: () => setCell((current) => Math.max(DSM_MIN_CELL, Math.round(current / 1.25))) }
+              ? { onZoomOut: () => setCell((current) => scaledCanvasZoom(current, 1 / 1.25, DSM_MIN_CELL, DSM_MAX_CELL)) }
               : {})}
             {...(cell < DSM_MAX_CELL
-              ? { onZoomIn: () => setCell((current) => Math.min(DSM_MAX_CELL, Math.round(current * 1.25))) }
+              ? { onZoomIn: () => setCell((current) => scaledCanvasZoom(current, 1.25, DSM_MIN_CELL, DSM_MAX_CELL)) }
               : {})}
             onFit={fit}
             fitLabel="适应"

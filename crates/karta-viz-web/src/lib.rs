@@ -32,8 +32,8 @@ use karta_view::{
     HierarchyTreeMode, IncrementalDomainCache, TreemapOptions, arch_init_draft, architecture_view,
     audit_overlay, business_flow_view, butterfly_view, contracts_view_with_context,
     contributing_view, contributing_view_with_spec, data_model_view_with_context,
-    domain_alignment_view_scoped, domain_model_view_with_spec, dsm_view, events_view, export_view,
-    human_patch, impact_overlay, treemap_view_with_spec,
+    domain_alignment_view_scoped, domain_model_view_with_spec, dsm_view, enrich_flow_entry_facts,
+    events_view, export_view, human_patch, impact_overlay, treemap_view_with_spec,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -132,18 +132,40 @@ impl VizEngine {
             .map(|entry| resolve_target(&self.graph, entry).map_err(js_error))
             .transpose()?;
         if let Some(entry) = entry.as_deref()
-            && let Some(view) = self.snapshot_view(entry)
+            && let Some(mut view) = self.snapshot_view(entry)
         {
+            let guard = self.flow_snapshots.borrow();
+            enrich_flow_entry_facts(
+                &mut view,
+                &self.graph,
+                &options.filters,
+                guard.as_ref().filter(|bundle| bundle.is_current_schema()),
+            );
             return to_json(view);
         }
         let mut view = business_flow_view(&self.graph, entry.as_ref(), &options);
+        {
+            let guard = self.flow_snapshots.borrow();
+            enrich_flow_entry_facts(
+                &mut view,
+                &self.graph,
+                &options.filters,
+                guard.as_ref().filter(|bundle| bundle.is_current_schema()),
+            );
+        }
         let snapshots = self.snapshot_entry_count();
+        let outdated = self.has_outdated_flow_snapshots();
+        let outdated_hint = "流程快照版本过旧（schema < 2），默认请求不命中旧快照；已回退现场口径，请重新生成批快照";
         if entry.is_none() {
             if snapshots > 0 {
                 view.upgrade_hint = Some(format!(
                     "已装载 {snapshots} 个预构 ICFG 快照;选择入口后直接命中 cached_snapshot"
                 ));
+            } else if outdated {
+                view.upgrade_hint = Some(outdated_hint.into());
             }
+        } else if outdated {
+            view.upgrade_hint = Some(outdated_hint.into());
         } else if view.upgrade_hint.is_none() {
             view.upgrade_hint = Some(
                 "没有该入口的预构快照;运行 `karta index --flow-snapshots` 并加载产出后可离线查看完整分支"
@@ -171,17 +193,27 @@ impl VizEngine {
     /// 从已装载快照里取入口视图,并把分析口径改成 `cached_snapshot`。
     fn snapshot_view(&self, entry: &str) -> Option<BusinessFlowView> {
         let guard = self.flow_snapshots.borrow();
-        let mut view = guard.as_ref()?.views.get(entry).cloned()?;
+        let bundle = guard.as_ref().filter(|bundle| bundle.is_current_schema())?;
+        let mut view = bundle.views.get(entry).cloned()?;
         view.analysis_mode = AnalysisMode::CachedSnapshot;
         Some(view)
     }
 
-    /// 已装载快照的入口数量。
+    /// 已装载且可命中的当前 schema 快照入口数量。
     fn snapshot_entry_count(&self) -> usize {
         self.flow_snapshots
             .borrow()
             .as_ref()
+            .filter(|bundle| bundle.is_current_schema())
             .map_or(0, |bundle| bundle.views.len())
+    }
+
+    /// 是否残留旧 schema 快照：可反序列化，但默认请求绝不静默命中。
+    fn has_outdated_flow_snapshots(&self) -> bool {
+        self.flow_snapshots
+            .borrow()
+            .as_ref()
+            .is_some_and(|bundle| !bundle.is_current_schema() && !bundle.views.is_empty())
     }
 
     /// 全局或指定作用域的领域模型。
@@ -1489,9 +1521,9 @@ mod tests {
             serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
         assert_eq!(flow["analysis_mode"], "degraded_summary_only");
 
-        // 带 schema 的快照包同样能装载。
+        // 带新版 schema 的快照包同样能装载。
         let bundle = serde_json::json!({
-            "schema": 1,
+            "schema": 2,
             "views": {
                 "src/main.rs::main": {
                     "analysis_mode": "full_icfg",
@@ -1510,8 +1542,44 @@ mod tests {
             serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
         assert_eq!(flow["decision_tree"][0]["id"], "bundle");
 
+        // schema < 2 的旧快照仍可反序列化，但默认请求不得静默命中，必须回落并提示重建。
+        let old_bundle = serde_json::json!({
+            "schema": 1,
+            "views": {
+                "src/main.rs::main": {
+                    "analysis_mode": "full_icfg",
+                    "entry": {"id": "src/main.rs::main", "label": "main", "kind": "function", "entry_kind": "binary_main", "file": "src/main.rs", "line": 1, "group": "src", "reachable_groups": 1, "out_degree": 1},
+                    "decision_tree": [{"id": "stale-old-schema", "label": "stale tree"}]
+                }
+            }
+        });
+        let status: serde_json::Value =
+            serde_json::from_str(&engine.load_flow_snapshot(&old_bundle.to_string()).unwrap())
+                .unwrap();
+        assert_eq!(status["loaded"], true, "{status}");
+        let flow: serde_json::Value =
+            serde_json::from_str(&engine.flow(Some("main".into()), "").unwrap()).unwrap();
+        assert_ne!(flow["analysis_mode"], "cached_snapshot", "{flow}");
+        assert_ne!(
+            flow["decision_tree"][0]["id"], "stale-old-schema",
+            "旧 schema 快照不得被默认请求静默命中"
+        );
+        assert!(
+            flow["upgrade_hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("过旧") && hint.contains("重新生成")),
+            "{flow}"
+        );
+        let overview: serde_json::Value =
+            serde_json::from_str(&engine.flow(None, "").unwrap()).unwrap();
+        assert!(
+            overview["upgrade_hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("过旧"))
+        );
+
         // views 里全是无法识别的条目:同样是失败,不能因为「有 views 键」就报 success。
-        let broken = serde_json::json!({"schema": 1, "views": {"src/main.rs::main": 3}});
+        let broken = serde_json::json!({"schema": 2, "views": {"src/main.rs::main": 3}});
         let status: serde_json::Value =
             serde_json::from_str(&engine.load_flow_snapshot(&broken.to_string()).unwrap()).unwrap();
         assert_eq!(status["loaded"], false, "{status}");

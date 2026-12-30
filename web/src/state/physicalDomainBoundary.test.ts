@@ -59,7 +59,7 @@ describe("§1.6 物理架构与业务域架构边界：解耦双树", () => {
     for (const view of logicalDomainViews) {
       expect(dependencyViews).not.toContain(view);
     }
-    // 三个工作台主菜单保持 6 / 3 / 1，共 10 个平级视图。
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([6, 3, 1]);
+    // 三个工作台主菜单保持 3 / 2 / 3（结构与依赖 / 业务与数据 / 领域与治理），共 8 个活动视图。
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([3, 2, 3]);
   });
 });

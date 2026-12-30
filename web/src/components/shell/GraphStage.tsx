@@ -171,6 +171,8 @@ export interface GraphStageProps<N extends Node, E extends Edge> {
   fitPadding?: number;
   /** 初始适配的可读缩放下限；不传则完整适配，手动 Fit 不受此值限制。 */
   fitMinZoom?: number;
+  /** 自动适配触发 `fitMinZoom` 时的水平锚点；同时把画布内容顶对齐到可读视口。 */
+  fitFocusNodeId?: string;
   /** React Flow 内的可选控制器插槽，例如自定义视口控制器。 */
   children?: ReactNode;
 }
@@ -221,11 +223,14 @@ export function GraphStage<N extends Node, E extends Edge>({
   nodesDraggable = true,
   fitPadding = 0.12,
   fitMinZoom,
+  fitFocusNodeId,
   children,
 }: GraphStageProps<N, E>) {
   const spacePan = useSpacePan();
   const stageRef = useRef<HTMLDivElement>(null);
   const [viewWidth, setViewWidth] = useState(960);
+  // 缩略图默认折叠为右下角小按钮：不再默认覆盖底部节点，需要导航时可一键展开。
+  const [miniMapOpen, setMiniMapOpen] = useState(false);
   // 方向策略是唯一来源：对象形态才传方向按钮；"fixed" 不传 onToggleDirection，控制岛不渲染按钮。
   const direction = resolveGraphDirection(layoutDirection);
   const onToggleDirection = layoutDirection === "fixed" ? undefined : layoutDirection.onToggle;
@@ -304,15 +309,27 @@ export function GraphStage<N extends Node, E extends Edge>({
             fitPadding={fitPadding}
           />
           {showMiniMap && (
-            <MiniMap
-              pannable
-              zoomable
-              ariaLabel={miniMapLabel}
-              position="bottom-right"
-              nodeColor={(node) => colorOf(node as N)}
-              nodeStrokeColor="var(--border-hi)"
-              maskColor="var(--minimap-mask)"
-            />
+            <>
+              {miniMapOpen && (
+                <MiniMap
+                  pannable
+                  zoomable
+                  ariaLabel={miniMapLabel}
+                  position="bottom-right"
+                  nodeColor={(node) => colorOf(node as N)}
+                  nodeStrokeColor="var(--border-hi)"
+                  maskColor="var(--minimap-mask)"
+                />
+              )}
+              <button
+                type="button"
+                className={`mini-map-toggle${miniMapOpen ? " open" : ""}`}
+                aria-expanded={miniMapOpen}
+                aria-label={miniMapOpen ? `折叠${miniMapLabel}` : `展开${miniMapLabel}`}
+                title={miniMapOpen ? "折叠缩略图，避免遮挡画布节点" : "展开缩略图导航"}
+                onClick={() => setMiniMapOpen((value) => !value)}
+              >{miniMapOpen ? "收起缩略图" : "缩略图"}</button>
+            </>
           )}
           <LayoutFitController
             identity={fitIdentity}
@@ -320,6 +337,7 @@ export function GraphStage<N extends Node, E extends Edge>({
             request={fitRequest}
             fitPadding={fitPadding}
             {...(fitMinZoom === undefined ? {} : { minZoom: fitMinZoom })}
+            {...(fitFocusNodeId === undefined ? {} : { focusNodeId: fitFocusNodeId })}
           />
           {children}
         </ReactFlow>

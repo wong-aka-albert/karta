@@ -39,7 +39,7 @@ export const L3_ROW_HEIGHT = 24;
 export const L3_TABLE_BOTTOM = 8;
 export const L3_NEIGHBOR_MAX_COLUMNS = 6;
 export const L3_PARTY_WIDTH = 224;
-export const L3_PARTY_HEIGHT = 72;
+export const L3_PARTY_HEIGHT = 88;
 export const L3_COOP_WIDTH = 256;
 export const L3_COOP_HEIGHT = 86;
 /** 前端合成业务域容器的内边距（与下方 ELK padding 字面量保持一致）。 */

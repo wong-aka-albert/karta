@@ -13,7 +13,7 @@ use karta_model::graph::{Confidence, Edge, Graph, Node, NodeId, NodeKind, Relati
 use karta_model::hierarchy::{group_of, label_of_group};
 use karta_model::ordered::{OrderedMap, OrderedSet};
 
-pub use karta_model::pipeline::EntryKind;
+pub use karta_model::pipeline::{EffectKind, EntryKind};
 
 /// 入口候选条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +31,12 @@ pub struct EntryCandidate {
     pub reachable_groups: usize,
     /// 直接出向调用边数。
     pub out_degree: usize,
+    /// 可达路径上是否存在确定性外部/持久化写入（显式排除纯内存 StateMut）。
+    #[serde(default)]
+    pub has_write_effect: bool,
+    /// 一致性风险；分析层默认 false，由同代已结算快照在装配层回填。
+    #[serde(default)]
+    pub has_consistency_risk: bool,
 }
 
 /// 泳道聚合粒度。
@@ -432,6 +438,35 @@ fn production_indegrees(graph: &Graph) -> OrderedMap<NodeId, usize> {
     indegrees
 }
 
+fn is_frontend_language(node: &Node) -> bool {
+    matches!(
+        node.language
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("javascript" | "typescript" | "js" | "ts" | "jsx" | "tsx")
+    )
+}
+
+fn is_fixture_or_example_entry(node: &Node) -> bool {
+    let file = node.file.replace('\\', "/").to_ascii_lowercase();
+    let label = node.label.to_ascii_lowercase();
+    let path_is_fixture = file.split('/').any(|component| {
+        component.contains("fixture") || component.contains("mock") || component.contains("sample")
+    });
+    if path_is_fixture {
+        return true;
+    }
+    let test_or_example_module = node.is_test_heuristic()
+        || file.split('/').any(|component| {
+            matches!(
+                component,
+                "test" | "tests" | "__tests__" | "example" | "examples" | "stories"
+            ) || component.contains("scenario")
+        });
+    (label.starts_with("sample") || label.starts_with("scenario")) && test_or_example_module
+}
+
 fn classify_entry(graph: &Graph, node: &Node, out_degree: usize) -> Option<EntryKind> {
     if node.kind == NodeKind::ApiEndpoint {
         if node.id.starts_with("endpoint:http:") {
@@ -447,6 +482,9 @@ fn classify_entry(graph: &Graph, node: &Node, out_degree: usize) -> Option<Entry
     if node.kind == NodeKind::EventChannel {
         return Some(EntryKind::EventChannel);
     }
+    if is_fixture_or_example_entry(node) {
+        return None;
+    }
     if out_degree == 0 {
         return None;
     }
@@ -456,7 +494,12 @@ fn classify_entry(graph: &Graph, node: &Node, out_degree: usize) -> Option<Entry
                 .node(&edge.src)
                 .is_some_and(|caller| !caller.is_test_heuristic())
     });
-    let file_name = node.file.rsplit('/').next().unwrap_or(node.file.as_str());
+    let normalized_file = node.file.replace('\\', "/");
+    let lower_file = normalized_file.to_ascii_lowercase();
+    let file_name = normalized_file
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized_file.as_str());
     let is_entry_file = matches!(
         file_name,
         "main.rs" | "main.go" | "main.py" | "__main__.py" | "index.ts" | "main.tsx"
@@ -467,20 +510,66 @@ fn classify_entry(graph: &Graph, node: &Node, out_degree: usize) -> Option<Entry
         return Some(EntryKind::BinaryMain);
     }
 
-    let handler_name = node.label.starts_with("handle")
-        || node.label.ends_with("_handler")
-        || node.label.starts_with("serve")
+    // 通用字符串后缀会把 parser 里的 dispatch_handler / handled_by 误当路由；
+    // handle_* / *_handler 只在约定 handler 模块内承认，全局只保留真正的入口命名模式。
+    let handle_named = node.label == "handle" || node.label.starts_with("handle_");
+    let handler_name = node.label.starts_with("serve")
         || node.label.ends_with("_tool")
         || node.label.starts_with("cmd_")
         || node.label.starts_with("run_")
         || node.label.starts_with("on_");
-    let handler_path = node.file.split('/').any(|component| {
-        matches!(
-            component,
-            "routes" | "handlers" | "controllers" | "commands" | "api" | "views"
-        )
-    }) || file_name == "App.tsx";
-    if handler_name || handler_path {
+    let frontend_component_ext = lower_file.ends_with(".tsx") || lower_file.ends_with(".jsx");
+    let frontend_language = is_frontend_language(node) || frontend_component_ext;
+    let in_web_views =
+        lower_file.starts_with("web/src/views/") || lower_file.contains("/web/src/views/");
+    let in_web_api = lower_file.starts_with("web/src/api/") || lower_file.contains("/web/src/api/");
+    let lower_language = node
+        .language
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let extension = lower_file
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension);
+    let is_python = lower_language == "python" || extension == "py";
+    let verb_handler = [
+        "get_", "post_", "put_", "delete_", "patch_", "list_", "create_", "update_",
+    ]
+    .iter()
+    .any(|prefix| node.label.starts_with(prefix));
+    let has_endpoint_binding = graph
+        .in_edges(&node.id)
+        .any(|edge| edge.relation == Relation::HandledBy);
+    let handler_component = |component: &str| match component {
+        "routes" | "handlers" | "controllers" | "commands" => true,
+        // 前端的 views/api 目录是组件与客户端封装，不是后端路由 handler。
+        "views" => !frontend_language && !in_web_views,
+        // 后端 API 模块里也有大量 helper；只有真正绑定到端点或 HTTP 动词命名的函数才算 handler。
+        "api" => {
+            !in_web_api
+                && !frontend_component_ext
+                && !in_web_views
+                && (has_endpoint_binding || verb_handler)
+        }
+        _ => false,
+    };
+    let file_stem = file_name
+        .rsplit_once('.')
+        .map_or(file_name, |(stem, _)| stem);
+    let python_handler_module = is_python
+        && matches!(
+            file_stem,
+            "views" | "routes" | "handlers" | "controllers" | "commands"
+        );
+    let handler_file_stem = !frontend_language
+        && (file_stem == "handlers"
+            || (matches!(file_stem, "routes" | "controllers" | "commands")
+                && (verb_handler || handle_named))
+            || (file_stem == "api" && (verb_handler || handle_named) && has_endpoint_binding));
+    let handler_path = normalized_file.split('/').any(handler_component)
+        || python_handler_module
+        || handler_file_stem;
+    if handler_name || handler_path || has_endpoint_binding {
         return Some(EntryKind::HandlerPattern);
     }
 
@@ -514,7 +603,93 @@ fn entry_candidate(
         signature: node.signature.clone(),
         reachable_groups: reachable_groups(graph, node, adjacency),
         out_degree: adjacency.get(&node.id).map_or(0, Vec::len),
+        has_write_effect: candidate_has_write_effect(graph, node, adjacency),
+        has_consistency_risk: false,
     }
+}
+
+pub fn summary_has_write_effect(graph: &Graph, fn_id: &str) -> bool {
+    let Some(summary) = graph
+        .flow_index
+        .as_ref()
+        .and_then(|flow| flow.summary(fn_id))
+    else {
+        return false;
+    };
+    let mask = [
+        EffectKind::DbWrite,
+        EffectKind::CacheWrite,
+        EffectKind::CacheInvalidate,
+        EffectKind::EventEmit,
+        EffectKind::ExternalWrite,
+    ]
+    .into_iter()
+    .fold(0_u32, |acc, kind| acc | (1_u32 << kind.bit()));
+    ((summary.must_bits | summary.may_bits) & mask) != 0
+}
+
+fn candidate_has_write_effect(
+    graph: &Graph,
+    node: &Node,
+    adjacency: &OrderedMap<NodeId, Vec<Edge>>,
+) -> bool {
+    if summary_has_write_effect(graph, &node.id) {
+        return true;
+    }
+    if !matches!(node.kind, NodeKind::ApiEndpoint | NodeKind::EventChannel) {
+        return false;
+    }
+    let mut seen = HashSet::from([node.id.clone()]);
+    let mut queue = VecDeque::from([node.id.clone()]);
+    while let Some(current) = queue.pop_front() {
+        for edge in adjacency.get(&current).into_iter().flatten() {
+            if !seen.insert(edge.dst.clone()) {
+                continue;
+            }
+            if summary_has_write_effect(graph, &edge.dst) {
+                return true;
+            }
+            if seen.len() <= 1_024 {
+                queue.push_back(edge.dst.clone());
+            }
+        }
+    }
+    false
+}
+
+/// 独立核心任务原始候选：现有真实 `EntryKind` 中非 HTTP/RPC/MCP/Event 的可执行函数。
+///
+/// 不共享 `discover_entry_points` 的 15 条均衡上限；调用方在装配层剔除已被
+/// Contracts handler / Events 覆盖的符号后再按独立预算截断。
+pub fn discover_task_candidates(graph: &Graph, filters: &FilterOptions) -> Vec<EntryCandidate> {
+    let adjacency = call_adjacency(graph, filters);
+    let mut candidates = Vec::new();
+    for node in graph.nodes() {
+        if !matches!(node.kind, NodeKind::Function | NodeKind::Method)
+            || (filters.hide_tests && node.is_test_heuristic())
+        {
+            continue;
+        }
+        let out_degree = adjacency.get(&node.id).map_or(0, Vec::len);
+        let Some(entry_kind) = classify_entry(graph, node, out_degree) else {
+            continue;
+        };
+        if !matches!(
+            entry_kind,
+            EntryKind::HandlerPattern | EntryKind::BinaryMain | EntryKind::PublicApiRoot
+        ) {
+            continue;
+        }
+        candidates.push(entry_candidate(graph, node, entry_kind, &adjacency));
+    }
+    candidates.sort_by(|left, right| {
+        left.entry_kind
+            .cmp(&right.entry_kind)
+            .then_with(|| right.reachable_groups.cmp(&left.reachable_groups))
+            .then_with(|| right.out_degree.cmp(&left.out_degree))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    candidates
 }
 
 fn reachable_groups(
@@ -828,6 +1003,34 @@ mod tests {
     }
 
     #[test]
+    fn candidate_write_effect_bfs_terminates_on_recursive_call_cycles() {
+        let mut graph = Graph::new();
+        let endpoint = "endpoint:http:GET:/recursive".to_string();
+        graph.add_node(Node {
+            id: endpoint.clone(),
+            label: "GET /recursive".into(),
+            kind: NodeKind::ApiEndpoint,
+            file: "src/routes.rs".into(),
+            line: 1,
+            end_line: 1,
+            signature: None,
+            language: None,
+            doc: None,
+            deprecated: false,
+        });
+        let first = function(&mut graph, "src/service.rs", "first", false, 1);
+        let second = function(&mut graph, "src/service.rs", "second", false, 1);
+        call(&mut graph, &endpoint, &first, 2);
+        call(&mut graph, &first, &second, 3);
+        call(&mut graph, &second, &first, 4);
+        call(&mut graph, &second, &second, 5);
+
+        let adjacency = call_adjacency(&graph, &FlowOptions::default().filters);
+        let node = graph.node(&endpoint).unwrap();
+        assert!(!candidate_has_write_effect(&graph, node, &adjacency));
+    }
+
+    #[test]
     fn discovers_three_entry_tiers_in_stable_order() {
         let mut graph = Graph::new();
         let main = function(&mut graph, "src/main.rs", "main", true, 1);
@@ -861,6 +1064,179 @@ mod tests {
         assert!(candidates.iter().all(|entry| entry.id != private));
         let again = discover_entry_points(&graph, &FlowOptions::default().filters, 15);
         assert_eq!(candidates, again);
+    }
+
+    fn function_in_language(
+        graph: &mut Graph,
+        file: &str,
+        name: &str,
+        language: &str,
+        line: u32,
+    ) -> NodeId {
+        let id = function(graph, file, name, true, line);
+        graph.add_node(Node {
+            id: id.clone(),
+            label: name.to_string(),
+            kind: NodeKind::Function,
+            file: file.to_string(),
+            line,
+            end_line: line + 5,
+            signature: Some(format!("export function {name}()")),
+            language: Some(language.into()),
+            doc: None,
+            deprecated: false,
+        });
+        id
+    }
+
+    #[test]
+    fn frontend_views_api_clients_and_fixtures_are_not_handler_patterns() {
+        let mut graph = Graph::new();
+        let leaf_a = function(&mut graph, "web/src/shared/a.ts", "a", true, 1);
+        let leaf_b = function(&mut graph, "web/src/shared/b.ts", "b", true, 1);
+        let tsx = function_in_language(
+            &mut graph,
+            "web/src/views/dsm/DsmView.tsx",
+            "DsmView",
+            "typescript",
+            140,
+        );
+        let helper = function_in_language(
+            &mut graph,
+            "web/src/views/domains/TreemapView.tsx",
+            "colorOf",
+            "typescript",
+            80,
+        );
+        let api_client = function_in_language(
+            &mut graph,
+            "web/src/api/client.ts",
+            "fetchDraft",
+            "typescript",
+            20,
+        );
+        let fixture = function_in_language(
+            &mut graph,
+            "web/src/api/flowFixture.ts",
+            "sampleBusinessFlowView",
+            "typescript",
+            860,
+        );
+        let scenario = function_in_language(
+            &mut graph,
+            "web/src/api/flowFixture.ts",
+            "scenarioANodes",
+            "typescript",
+            900,
+        );
+        let app_root = function_in_language(
+            &mut graph,
+            "web/src/App.tsx",
+            "Workbench",
+            "typescript",
+            100,
+        );
+        let route_parser_helper = function(
+            &mut graph,
+            "crates/karta-artifacts/src/contracts/routes.rs",
+            "scan_rust",
+            true,
+            141,
+        );
+        let mcp_view_helper = function(
+            &mut graph,
+            "crates/karta-mcp/src/tools/views.rs",
+            "query_contracts",
+            true,
+            547,
+        );
+        let api_helper = function(
+            &mut graph,
+            "crates/karta-viz-server/src/api/flow.rs",
+            "flow_options",
+            true,
+            116,
+        );
+        let header_helper = function(
+            &mut graph,
+            "crates/karta-viz-server/src/api/mod.rs",
+            "handle_with_headers",
+            true,
+            28,
+        );
+        let dispatch_helper = function(
+            &mut graph,
+            "crates/karta-artifacts/src/contracts/routes.rs",
+            "dispatch_handler",
+            true,
+            200,
+        );
+        for node in [
+            &tsx,
+            &helper,
+            &api_client,
+            &fixture,
+            &scenario,
+            &app_root,
+            &route_parser_helper,
+            &mcp_view_helper,
+            &api_helper,
+            &header_helper,
+            &dispatch_helper,
+        ] {
+            call(&mut graph, node, &leaf_a, 2);
+            call(&mut graph, node, &leaf_b, 3);
+        }
+        // 真实后端入口仍应正常命中 HandlerPattern。
+        let python_view =
+            function_in_language(&mut graph, "app/views.py", "order_detail", "python", 10);
+        let rust_route = function(&mut graph, "src/routes.rs", "get_order", true, 20);
+        let rust_hook = function(
+            &mut graph,
+            "src/service.rs",
+            "on_inventory_reserved",
+            false,
+            30,
+        );
+        for node in [&python_view, &rust_route, &rust_hook] {
+            call(&mut graph, node, &leaf_a, 2);
+            call(&mut graph, node, &leaf_b, 3);
+        }
+        let candidates = discover_entry_points(&graph, &FlowOptions::default().filters, 50);
+        let kind_of = |id: &str| {
+            candidates
+                .iter()
+                .find(|candidate| candidate.id == id)
+                .map(|candidate| candidate.entry_kind)
+        };
+        for frontend in [
+            &tsx,
+            &helper,
+            &api_client,
+            &fixture,
+            &scenario,
+            &app_root,
+            &route_parser_helper,
+            &mcp_view_helper,
+            &api_helper,
+            &header_helper,
+            &dispatch_helper,
+        ] {
+            assert_ne!(
+                kind_of(frontend.as_str()),
+                Some(EntryKind::HandlerPattern),
+                "{frontend} 不应归类为路由/事件处理"
+            );
+        }
+        assert_eq!(
+            kind_of(python_view.as_str()),
+            Some(EntryKind::HandlerPattern)
+        );
+        assert_eq!(
+            kind_of(rust_route.as_str()),
+            Some(EntryKind::HandlerPattern)
+        );
+        assert_eq!(kind_of(rust_hook.as_str()), Some(EntryKind::HandlerPattern));
     }
 
     #[test]

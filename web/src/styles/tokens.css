@@ -98,8 +98,8 @@
   --impact-1: #E5A94C;
   --impact-2: #6EA8E5;
   --impact-3: #6EC058;
-  --edge-default: #71717A;
-  --edge-ref: #52525B;
+  --edge-default: #B4B4BD;
+  --edge-ref: #92929D;
   --grid-dot: #2E2E34;
   --minimap-mask: rgba(14, 14, 16, 0.74);
   --dsm-cycle: color-mix(in srgb, var(--sem-risk) 14%, var(--bg-card));

@@ -27,6 +27,8 @@ pub struct ApiResponse {
     pub content_type: String,
     /// 响应体。
     pub body: Vec<u8>,
+    /// 产出该响应的同代图快照代号；静态资源无代号。
+    pub(crate) generation: Option<u64>,
 }
 
 impl ApiResponse {
@@ -36,11 +38,13 @@ impl ApiResponse {
                 status,
                 content_type: "application/json; charset=utf-8".into(),
                 body,
+                generation: None,
             },
             Err(error) => Self {
                 status: 500,
                 content_type: "application/json; charset=utf-8".into(),
                 body: format!("{{\"error\":\"{error}\"}}").into_bytes(),
+                generation: None,
             },
         }
     }
@@ -50,6 +54,7 @@ impl ApiResponse {
             status,
             content_type,
             body,
+            generation: None,
         }
     }
 }
@@ -785,17 +790,29 @@ impl VizSnapshot {
         &self.graph_file.dropped
     }
 
-    /// 本代装载的预构快照数量。
-    pub fn flow_snapshot_count(&self) -> usize {
+    /// 可用的当代表流程快照包；旧 schema 只可反序列化，不能静默命中。
+    pub fn flow_snapshot_bundle(&self) -> Option<&FlowSnapshotBundle> {
         self.flow_snapshots
-            .as_ref()
+            .as_deref()
+            .filter(|bundle| bundle.is_current_schema())
+    }
+
+    /// 是否装载了可解析但版本过旧的流程快照。
+    pub fn has_outdated_flow_snapshots(&self) -> bool {
+        self.flow_snapshots
+            .as_deref()
+            .is_some_and(|bundle| !bundle.is_current_schema() && !bundle.views.is_empty())
+    }
+
+    /// 本代可用的预构快照数量。
+    pub fn flow_snapshot_count(&self) -> usize {
+        self.flow_snapshot_bundle()
             .map_or(0, |bundle| bundle.views.len())
     }
 
     /// 按规范入口 ID 取预构视图;快照包内的 `analysis_mode` 由调用方改写。
     pub fn flow_snapshot(&self, entry: &str) -> Option<BusinessFlowView> {
-        self.flow_snapshots
-            .as_ref()
+        self.flow_snapshot_bundle()
             .and_then(|bundle| bundle.views.get(entry).cloned())
     }
 
@@ -1296,9 +1313,14 @@ impl Bridge {
         self.reload(snapshot, graph_path)
     }
 
-    /// 已装载的预构快照数量(0 = 没有快照或全部解析失败)。
+    /// 已装载且可命中的当前 schema 预构快照数量。
     pub fn flow_snapshot_count(&self) -> usize {
         self.snapshot().flow_snapshot_count()
+    }
+
+    /// 是否装载了可解析但版本过旧、不会被默认请求命中的流程快照。
+    pub fn has_outdated_flow_snapshots(&self) -> bool {
+        self.snapshot().has_outdated_flow_snapshots()
     }
 
     /// 按规范入口 ID 取预构视图(快照包内的原始 `analysis_mode` 由调用方改写)。

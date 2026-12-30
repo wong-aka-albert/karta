@@ -81,7 +81,7 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
   });
 
   it("右侧旧元素已全部移除：无图健康、无更多菜单、无改动影响/复制/导入", () => {
-    const html = markup({ view: "contracts" });
+    const html = markup({ view: "flow" });
     for (const old of [
       "graph-health", "health-toggle", "● 图健康", "more-toggle", ">⋯<", "更多操作",
       "改动影响", "git diff", "复制视图链接", "导入视图配方", "more-menu",
@@ -126,25 +126,23 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
   });
 
   it("激活工作台在同一按钮内显示当前形态名，其余工作台保持紧凑", () => {
-    const html = markup({ view: "contracts" });
+    const html = markup({ view: "flow" });
     expect((html.match(/class="nav-main-view"/g) ?? []).length).toBe(1);
-    expect(html).toContain("当前形态：接口契约");
-    expect(html).toContain("· 接口契约");
-    expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([true, false, false]);
+    expect(html).toContain("当前形态：业务流程");
+    expect(html).toContain("· 业务流程");
+    expect(splits(html).map((chunk) => chunk.includes("nav-main-view"))).toEqual([false, true, false]);
   });
 
-  it("10 个平级视图各自激活唯一的工作台", () => {
+  it("8 个活动视图各自激活唯一的工作台", () => {
     const expected: Array<[ViewKind, number, ViewCategory]> = [
       ["architecture", 0, "dependencies"],
       ["dsm", 0, "dependencies"],
-      ["contracts", 0, "dependencies"],
-      ["data_model", 0, "dependencies"],
-      ["events", 0, "dependencies"],
       ["butterfly", 0, "dependencies"],
-      ["domain_governance", 1, "domains"],
-      ["treemap", 1, "domains"],
-      ["alignment", 1, "domains"],
-      ["flow", 2, "flow"],
+      ["flow", 1, "flow"],
+      ["data_model", 1, "flow"],
+      ["domain_governance", 2, "domains"],
+      ["treemap", 2, "domains"],
+      ["alignment", 2, "domains"],
     ];
     for (const [view, index, category] of expected) {
       const html = markup({ view });
@@ -157,19 +155,17 @@ describe("顶栏：44px 单行 + 左侧品牌与 3 个工作台 split", () => {
 
   it("工作台主按钮的 title 列出该组全部形态，供窄宽下的无障碍提示", () => {
     const html = markup({ view: "treemap" });
-    expect(html).toContain(
-      "结构与依赖：分层架构 / 依赖矩阵 / 接口契约 / 数据模型 / 异步事件 / 符号关系",
-    );
-    expect(html).toContain("业务领域与治理：业务域边界 / 代码体量图 / 物理-逻辑对齐｜点击展开/收起形态浮层");
+    expect(html).toContain("结构与依赖：分层架构 / 依赖矩阵 / 符号关系");
+    expect(html).toContain("领域与治理：业务域边界 / 代码体量图 / 物理-逻辑对齐｜点击展开/收起形态浮层");
     expect(html).not.toContain("域聚类与反射");
-    expect(html).toContain("业务流程与状态：业务流程");
+    expect(html).toContain("业务与数据：业务流程 / 数据模型");
   });
 
   it("激活工作台的主按钮提示改为开合浮层，未激活工作台仍是直达最近形态", () => {
     const html = markup({ view: "treemap" });
     const chunks = splits(html);
     expect(chunks[0]).toContain("点击进入该工作台最近访问的形态");
-    expect(chunks[1]).toContain("点击展开/收起形态浮层");
-    expect(chunks[2]).toContain("点击进入该工作台最近访问的形态");
+    expect(chunks[1]).toContain("点击进入该工作台最近访问的形态");
+    expect(chunks[2]).toContain("点击展开/收起形态浮层");
   });
 });

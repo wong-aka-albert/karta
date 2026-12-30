@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { ArchNode, ArchitectureView, DataClient, EntryCandidate, SymbolHit, ViewFilters } from "../../api/types";
+import type { ArchNode, ArchitectureView, DataClient, SymbolHit, ViewFilters } from "../../api/types";
 import { kindIcon, shortPath } from "../../shared/ui";
 import { defaultRecipe } from "../../state/recipe";
 import { AlignmentControls } from "./AlignmentControls";
@@ -198,9 +198,10 @@ describe("自治左栏控件", () => {
       "逻辑业务域",
       "仅显示错位文件",
       "面积权重",
-      "流图形态",
-      "链路选项",
-      "包含前端触发端",
+      "对外接口",
+      "异步事件",
+      "核心任务",
+      "解析选项",
       "调用展开深度",
     ]) {
       expect(html).toContain(text);
@@ -420,45 +421,26 @@ describe("自治左栏控件", () => {
     expect(html).not.toContain("<details");
   });
 
-  it("流程入口候选可模糊展示，调用展开深度常驻且彻底没有节点上限控件", () => {
-    const candidate: EntryCandidate = {
-      id: "endpoint:http:GET:/api/orders",
-      label: "GET /api/orders",
-      kind: "api_endpoint",
-      entry_kind: "http_endpoint",
-      file: "src/routes.rs",
-      line: 18,
-      group: "http",
-      reachable_groups: 3,
-      out_degree: 4,
-    };
-    const recipe = { ...defaultRecipe(), focus: candidate.id };
+  it("统一 Flow 左栏是四层目录而非形态切刀，解析选项含辅助函数与深度且没有节点上限", () => {
     const html = renderToStaticMarkup(
-      <FlowControls recipe={recipe} onRecipe={noop} candidates={[candidate]} />,
+      <FlowControls recipe={defaultRecipe()} onRecipe={noop} />,
     );
-    expect(html).toContain("GET /api/orders");
-    expect(html).toContain("← 返回入口候选（清除当前入口）");
-    expect(html).toContain("横泳道");
-    expect(html).toContain("时序");
-    expect(html).toContain("决策树");
-    expect(html).toContain("副作用切片");
-    const depthIndex = html.indexOf("调用展开深度");
-    expect(depthIndex).toBeGreaterThan(-1);
+    expect(html).toContain("搜索入口 / 接口 / 事件 topic");
+    expect(html).toContain("对外接口");
+    expect(html).toContain("异步事件");
+    expect(html).toContain("核心任务");
+    expect(html).toContain("解析选项");
+    expect(html).toContain("显示辅助函数");
+    expect(html).toContain("调用展开深度");
     expect(html).toContain('type="range"');
+    expect(html).not.toContain("横泳道");
+    expect(html).not.toContain("决策树");
+    expect(html).not.toContain("副作用切片");
     expect(html).not.toContain("节点上限");
     expect(html).not.toContain('type="number"');
+    // 解析选项默认折叠，且不包含节点上限控件。
+    expect(html).not.toMatch(/<details\b[^>]*\bopen\b/);
     expect(html).not.toContain("flowNodes");
-
-    // 当前生产没有 <details>；若未来恢复高级折叠区，也只允许承载其它高级项且默认不展开，深度始终在外。
-    expect(html.match(/<details\b[^>]*\bopen\b/g)).toBeNull();
-    const detailsBlocks = html.match(/<details\b[^>]*>[\s\S]*?<\/details>/g) ?? [];
-    for (const block of detailsBlocks) {
-      expect(block).not.toContain("调用展开深度");
-      expect(block).not.toContain("节点上限");
-      expect(block).not.toContain("flowNodes");
-      const blockStart = html.indexOf(block);
-      expect(depthIndex < blockStart || depthIndex >= blockStart + block.length).toBe(true);
-    }
   });
 
   it("路径端点纯辅助生成可读回退，关系切换保持固定顺序", () => {

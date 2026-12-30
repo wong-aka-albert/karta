@@ -36,10 +36,13 @@ impl Bridge {
             // 全请求只克隆一次快照:图、清单、盲区与流程快照锁定在同一代,绝不跨锁/跨代混读。
             // 惰性热重载也发生在这里(路由前),所有 API 入口共用同一口径。
             let snapshot = self.current_snapshot();
-            return match self.api(&snapshot, method, target, body, if_match) {
+            let mut response = match self.api(&snapshot, method, target, body, if_match) {
                 Ok(response) => response,
                 Err(error) => error.response(),
             };
+            // 同代响应头：前端据此按代失效三投影缓存与展开态，绝不依赖客户端对象引用变化。
+            response.generation = Some(snapshot.generation);
+            return response;
         }
         if method != "GET" {
             return ApiError::new(405, "静态资源只支持 GET").response();

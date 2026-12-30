@@ -89,20 +89,23 @@ describe("路径端点 GUI 选择器的配方变换", () => {
 describe("Contract Handler → Flow 上下文快捷动作", () => {
   it("真实服务端函数/方法 Handler 进入执行流并以 handler id 为焦点", () => {
     const handler = party();
-    const next = flowFromHandler({ ...defaultRecipe(), view: "contracts" }, handler);
+    const next = flowFromHandler(defaultRecipe(), handler);
     expect(next).toEqual({
       ...defaultRecipe(),
       view: "flow",
+      flowLevel: "entry",
+      flowGroup: null,
+      flowTopic: null,
       focus: handler.id,
     });
     expect(next?.from).toBeNull();
     expect(next?.to).toBeNull();
 
     const method = party({ kind: "method" });
-    expect(flowFromHandler({ ...defaultRecipe(), view: "contracts" }, method)?.focus)
+    expect(flowFromHandler(defaultRecipe(), method)?.focus)
       .toBe(method.id);
     const fn = party({ kind: "function" });
-    expect(flowFromHandler({ ...defaultRecipe(), view: "contracts" }, fn)?.focus).toBe(fn.id);
+    expect(flowFromHandler(defaultRecipe(), fn)?.focus).toBe(fn.id);
   });
 
   it("客户端参与方、文件级 Handler 与空选择都不提供执行流跳转", () => {
@@ -125,7 +128,7 @@ describe("契约资源 → 数据模型 / 异步事件跨视图对象跳转", ()
   it("点接口读写的表直接进入 data_model 的 L3 单表解剖图并聚焦 dataFocusTable", () => {
     const recipe = {
       ...defaultRecipe(),
-      view: "contracts" as const,
+      view: "flow" as const,
       contractEndpoint: "endpoint:http:GET:/api/orders",
       dataDisplay: "overview" as const,
       dataFocusTable: null,
@@ -143,20 +146,23 @@ describe("契约资源 → 数据模型 / 异步事件跨视图对象跳转", ()
     expect(dataModelFromTable(recipe, null)).toBeNull();
   });
 
-  it("点接口发布的事件进入 events + eventChannel，空通道不跳转", () => {
+  it("点接口发布的事件进入统一 Flow 的事件拓扑 + flowTopic，空通道不跳转", () => {
     const recipe = {
       ...defaultRecipe(),
-      view: "contracts" as const,
+      view: "flow" as const,
       contractEndpoint: "endpoint:http:POST:/api/orders",
       eventsTopicPrefix: "order.",
     };
     const next = eventsFromChannel(recipe, "  event:kafka:order.created  ");
     expect(next).toEqual({
       ...recipe,
-      view: "events",
-      eventChannel: "event:kafka:order.created",
+      view: "flow",
+      flowLevel: "events",
+      flowGroup: null,
+      flowTopic: "event:kafka:order.created",
+      focus: null,
     });
-    expect(eventsFromChannel(recipe, "order.created")?.eventChannel).toBe("order.created");
+    expect(eventsFromChannel(recipe, "order.created")?.flowTopic).toBe("order.created");
     expect(eventsFromChannel(recipe, "")).toBeNull();
     expect(eventsFromChannel(recipe, undefined)).toBeNull();
   });

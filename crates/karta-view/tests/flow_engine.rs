@@ -336,7 +336,7 @@ fn depth_truncation_pastes_deep_effect_summary() {
             max_depth: 2,
             ..FlowOptions::default()
         },
-        ..IcfgBuildOptions::default()
+        expanded_fn_ids: std::collections::BTreeSet::from(["f1".to_string(), "f2".to_string()]),
     };
     let icfg = build_business_icfg(
         &graph,

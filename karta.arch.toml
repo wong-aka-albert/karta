@@ -216,28 +216,12 @@ locked = true
 include_globs = ["web/src/views/dsm/**"]
 allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
-[domains.web_contracts]
-label = "工作台·接口契约"
-parent = "web"
-kind = "closed"
-locked = true
-include_globs = ["web/src/views/contracts/**"]
-allowed_dependencies = ["web_state", "web_layout", "web_shell"]
-
 [domains.web_data_model]
 label = "工作台·数据模型"
 parent = "web"
 kind = "closed"
 locked = true
 include_globs = ["web/src/views/data-model/**"]
-allowed_dependencies = ["web_state", "web_layout", "web_shell"]
-
-[domains.web_events]
-label = "工作台·异步事件"
-parent = "web"
-kind = "closed"
-locked = true
-include_globs = ["web/src/views/events/**"]
 allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_explore]
@@ -257,7 +241,7 @@ include_globs = ["web/src/views/domains/**"]
 allowed_dependencies = ["web_state", "web_layout", "web_shell"]
 
 [domains.web_flow]
-label = "工作台·业务流程与状态"
+label = "工作台·业务流程"
 parent = "web"
 kind = "closed"
 locked = true
@@ -284,11 +268,10 @@ allowed_dependencies = [
   "web_shell",
   "web_arch",
   "web_dsm",
-  "web_contracts",
   "web_data_model",
-  "web_events",
   "web_explore",
   "web_domains",
+  "web_flow",
 ]
 # registry 是唯一跨视图装配点；业务视图之间仍不得横向 import。
 # 动态加载只改变 chunk 加载时机，不改变各视图的平级导航身份。

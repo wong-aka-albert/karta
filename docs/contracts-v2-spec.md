@@ -1,6 +1,9 @@
 # 接口契约视图 v2 规划与设计规格
 
-- **所属文档体系**：隶属 [karta 工作台架构与统一布局规范](workbench-layout-spec.md) L2 第 3 节「接口契约 (`contracts`)」详设
+> [!NOTE]
+> **已并入统一规格（归档留存）**：本规格定义的接口契约能力（分组共享下游去重、入参/返回/错误结构与嵌套字段展开、悬空/重合/`GET` 写异常信号）已合流至 [业务流程视图 v2 规划与设计规格](flow-v2-spec.md) 与 [工作台架构与统一布局规范](workbench-layout-spec.md)（3 组 8 视图架构）。后端 `contracts_view_with_context` 与 `handler_ports` 单一真值源继续保留复用，本文作为历史设计归档留存。
+
+- **所属文档体系**：隶属 [karta 工作台架构与统一布局规范](workbench-layout-spec.md)（原 L2 第 3 节详设，现已并入第 4 节「业务流程 (`flow`)」）
 - **目标产物**：后端投影 `crates/karta-view/src/boundaries/contracts.rs`（及 `contracts/` 子模块）、前端一等视图组件（左栏目录 + 中栏画布 + 右栏双 Tab 档案）
 
 ---

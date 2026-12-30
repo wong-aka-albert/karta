@@ -782,8 +782,8 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
     assert_eq!(spec.version, 2);
     assert_eq!(
         spec.domains.len(),
-        33,
-        "根配置应为 18 个仓级领域 + core/parsers 两个纯容器 + 13 个前端分域领域"
+        31,
+        "根配置应为 18 个仓级领域 + core/parsers 两个纯容器 + 11 个前端分域领域（契约与事件并入统一 flow）"
     );
 
     // 声明域参照的配置合约：ID 唯一、叶域都有归属规则、纯容器必须有子域、关键真实路径能落到声明域。
@@ -844,12 +844,12 @@ fn bootstrap_v2_reference_has_declared_domains_and_valid_metrics_contract() {
         ("web/src/state/navCategories.ts", "web_state"),
         ("web/src/layout/alluvialLayout.ts", "web_layout"),
         ("web/src/components/shell/GraphStage.tsx", "web_shell"),
-        ("web/src/views/contracts/ContractsView.tsx", "web_contracts"),
         (
             "web/src/views/data-model/DataModelView.tsx",
             "web_data_model",
         ),
-        ("web/src/views/events/EventsView.tsx", "web_events"),
+        ("web/src/views/flow/FlowExecutionCanvas.tsx", "web_flow"),
+        ("web/src/views/flow/FlowEventsGraph.tsx", "web_flow"),
         (
             "web/src/views/domains/DomainGovernanceView.tsx",
             "web_domains",

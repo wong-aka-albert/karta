@@ -124,19 +124,21 @@ describe("Step 1：公共画布舞台 GraphStage", () => {
     expect(html).toContain("react-flow__background");
   });
 
-  it("canReset 透传为重置按钮禁用态；宽画布缩略图按传入标签渲染", () => {
+  it("canReset 透传为重置按钮禁用态；宽画布缩略图默认折叠为可展开标签按钮", () => {
     const disabled = stageHtml({ canReset: false });
     expect(disabled).toMatch(/class="canvas-control-reset" disabled="">重置布局<\/button>/);
-    // 公共门槛：宽画布（SSR 初始 960px）且节点数 > 6 才渲染 MiniMap。
+    // 公共门槛：宽画布（SSR 初始 960px）且节点数 > 6 才提供缩略图入口；
+    // 默认折叠成右下角小按钮，避免遮挡底部节点。
     const withMap = stageHtml({ miniMap: true, nodeCount: 7 });
-    expect(withMap).toContain("业务域边界缩略图");
-    expect(withMap).toContain("react-flow__minimap");
-    // 反向：6 个及以下节点即使 miniMap:true 也不渲染缩略图。
+    expect(withMap).toContain('aria-label="展开业务域边界缩略图"');
+    expect(withMap).toContain('aria-expanded="false"');
+    expect(withMap).not.toContain("react-flow__minimap");
+    // 反向：6 个及以下节点即使 miniMap:true 也不提供缩略图入口。
     const smallMap = stageHtml({ miniMap: true, nodeCount: 6 });
     expect(smallMap).not.toContain("react-flow__minimap");
     expect(smallMap).not.toContain("业务域边界缩略图");
-    // 图例默认收起，不与右下角缩略图互压。
-    expect(withMap).toContain('aria-expanded="false"');
+    // 图例默认收起，不与右下角缩略图入口互压。
+    expect(withMap).toContain("? 图例");
   });
 });
 
@@ -235,7 +237,7 @@ describe("Step 2：公共树 SidebarTreeOutline 与 DomainOutline adapter", () =
 describe("Step 3：旧 DomainView 已彻底下线", () => {
   it("navCategories 不再暴露已下线的 domain 形态", () => {
     const categories = VIEW_CATEGORIES.map((category) => category.id);
-    expect(categories).toEqual(["dependencies", "domains", "flow"]);
+    expect(categories).toEqual(["dependencies", "flow", "domains"]);
     const domainViews = viewsOfCategory("domains");
     expect(domainViews).toContain("domain_governance");
     expect(domainViews).not.toContain("domain");
@@ -257,9 +259,9 @@ describe("Step 3：旧 DomainView 已彻底下线", () => {
 });
 
 describe("Step 4：旧「域聚类与反射」视图已彻底下线，三项实用能力并入业务域边界", () => {
-  it("业务领域与治理只有三视图，全部工作台合计十个平级视图", () => {
+  it("业务领域与治理只有三视图，全部工作台合计八个活动视图", () => {
     expect(viewsOfCategory("domains")).toEqual(["domain_governance", "treemap", "alignment"]);
-    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([6, 3, 1]);
+    expect(VIEW_CATEGORIES.map((category) => category.views.length)).toEqual([3, 2, 3]);
     expect(isViewKind("reflexion")).toBe(false);
     expect(VIEW_CATEGORIES.flatMap((category) => [...category.views])).not.toContain("reflexion");
   });

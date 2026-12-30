@@ -27,18 +27,17 @@ interface ExpectedGraphStageFile {
 const EXPECTED_GRAPH_STAGE_FILES: Record<string, ExpectedGraphStageFile> = {
   "views/arch/ArchView.tsx": { graphStages: 1, initials: ["DOWN"] },
   "views/dsm/DsmLocalGraph.tsx": { graphStages: 1, initials: [], fixed: true },
-  "views/contracts/ContractsView.tsx": { graphStages: 2, initials: ["RIGHT", "RIGHT"] },
   "views/data-model/DataModelView.tsx": { graphStages: 1, initials: ["RIGHT"] },
   "views/domains/DomainGovernanceView.tsx": { graphStages: 1, initials: ["RIGHT"] },
-  "views/events/EventsView.tsx": { graphStages: 1, initials: ["RIGHT"] },
   "views/explore/ButterflyView.tsx": { graphStages: 1, initials: ["RIGHT"] },
   "views/explore/PathQueryPane.tsx": { graphStages: 1, initials: ["RIGHT"] },
+  "views/flow/FlowGroupGraph.tsx": { graphStages: 1, initials: ["RIGHT"] },
+  "views/flow/FlowEventsGraph.tsx": { graphStages: 1, initials: ["RIGHT"] },
+  "views/flow/FlowExecutionCanvas.tsx": { graphStages: 1, initials: ["DOWN"] },
 };
 
-/** 底层 ReactFlow `<Handle>` 仅允许平台组件与仍直接承载泳道端口的 FlowSwimlane。 */
-const HANDLE_EXEMPT_FILES = [
-  "views/flow/FlowSwimlane.tsx",
-];
+/** 零豁免：生产环境所有 ReactFlow `<Handle>` 与方位选择都由平台组件 GraphStage / DirectedHandles 承载。 */
+const HANDLE_EXEMPT_FILES: string[] = [];
 const PLATFORM_HANDLE_FILE = "components/shell/GraphStage.tsx";
 const PLATFORM_DIRECTION_MODEL_FILE = "shared/graphDirection.ts";
 
@@ -283,9 +282,7 @@ describe("全仓 GraphStage 方向必填与共享模型防回归", () => {
       });
     }
     expect(directionalIslands).toEqual([PLATFORM_HANDLE_FILE]);
-    expect(nonDirectionalIslands.sort()).toEqual([
-      "views/flow/FlowSwimlane.tsx",
-    ]);
+    expect(nonDirectionalIslands).toEqual([]);
   });
 
   it("平台外没有重复 Handle 模板：仅 DirectedHandles 与豁免底层使用 <Handle>/Position 方位，节点不再手写方向三元或 data.direction", () => {

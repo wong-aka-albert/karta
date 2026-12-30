@@ -10,6 +10,8 @@ import {
   effectTone,
   effectsSummary,
   entryKindLabel,
+  flowEffectLabel,
+  flowEffectResourceLabel,
   firstExpansionIndex,
   flowBanners,
   flowEdgeKey,
@@ -144,13 +146,18 @@ describe("业务入口置顶与降级口径", () => {
     const banners = flowBanners(degraded);
     expect(banners).toHaveLength(1);
     expect(banners[0]?.tone).toBe("degraded");
-    expect(banners[0]?.detail).toContain("Native");
+    expect(banners[0]?.detail).toContain("本地服务");
+    expect(banners[0]?.detail).toContain("预构控制流快照");
+    for (const raw of ["Native", "ICFG", "RequestPipelineIr", "EffectSummaryTable", "`"]) {
+      expect(banners[0]?.detail).not.toContain(raw);
+    }
     expect(banners[0]?.title).toContain("降级");
 
     const truncated = { ...full, truncated: true, truncate_reason: "max_nodes", source_stale_warning: "索引比磁盘旧 2 个文件" };
     const truncatedBanners = flowBanners(truncated);
     expect(truncatedBanners.map((banner) => banner.tone)).toEqual(["warning", "warning"]);
-    expect(truncatedBanners[0]?.detail).toContain("max_nodes");
+    expect(truncatedBanners[0]?.detail).toContain("节点上限");
+    expect(truncatedBanners[0]?.detail).not.toContain("max_nodes");
     expect(truncatedBanners[1]?.detail).toContain("索引比磁盘旧");
 
     const snapshot = flowBanners({ ...full, analysis_mode: "cached_snapshot" });
@@ -169,6 +176,14 @@ describe("副作用语义与矩阵联动", () => {
       effect({ kind: "event_emit", resource: "kafka:user.read" }),
       effect({ kind: "cache_write", resource: "user:{id}" }),
     ])).toBe("读表 users · 发事件 kafka:user.read +1");
+    expect(flowEffectResourceLabel("event_emit", "event:bus:payment.captured")).toBe("payment.captured");
+    expect(flowEffectResourceLabel("event_emit", "kafka:user.read")).toBe("kafka:user.read");
+    expect(flowEffectLabel("event_emit", "event:bus:payment.captured")).toBe("发事件 payment.captured");
+    expect(flowEffectLabel("event_emit", "")).toBe("发事件");
+    expect(effectsSummary([
+      effect({ kind: "event_emit", resource: "event:bus:payment.captured" }),
+      effect({ kind: "event_emit", resource: "" }),
+    ])).toBe("发事件 payment.captured · 发事件");
   });
 
   it("回滚抵消只对同事务内未逃逸的写成立；逃逸/非 Outbox 事件算不可逆风险", () => {

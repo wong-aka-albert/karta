@@ -113,17 +113,19 @@ describe("主线程 / Graph Worker 边界", () => {
     }
   });
 
-  it("业务流程四个形态与横泳道布局都不直接 import WASM / Worker", () => {
+  it("统一 Flow 画布与共享投影纯模块都不直接 import WASM / Worker 或 ELK 运行时", () => {
     const modules = [
       "views/flow/FlowView.tsx",
-      "views/flow/FlowSwimlane.tsx",
-      "views/flow/FlowSequence.tsx",
-      "views/flow/FlowDecisionTree.tsx",
-      "views/flow/FlowSideEffectSlice.tsx",
-      "views/flow/OutcomeMatrixPanel.tsx",
+      "views/flow/FlowOverviewGrid.tsx",
+      "views/flow/FlowGroupGraph.tsx",
+      "views/flow/FlowEventsGraph.tsx",
+      "views/flow/FlowExecutionCanvas.tsx",
+      "views/flow/FlowRightPanel.tsx",
+      "views/controls/FlowControls.tsx",
       "shared/flowShared.ts",
-      "shared/flowSemantics.ts",
-      "layout/flowSwimlaneLayout.ts",
+      "shared/contractsTopology.ts",
+      "shared/contractsGroupGraph.ts",
+      "shared/eventsProjection.ts",
     ];
     for (const path of modules) {
       const file = fileOf(path);

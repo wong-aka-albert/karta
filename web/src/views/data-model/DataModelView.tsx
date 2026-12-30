@@ -103,6 +103,7 @@ interface DomainData {
 
 interface PartyData {
   entry: MergedTableParty;
+  onOpenFlow(partyId: string): void;
 }
 
 interface L3TableData {
@@ -208,6 +209,15 @@ function L3PartyCard({ data, selected }: NodeProps<Node<PartyData & Record<strin
       </div>
       <div className="symbol-title"><strong title={party.label}>{party.label}</strong></div>
       <div className="card-path" title={siteTitle}>{siteText}</div>
+      <button
+        type="button"
+        className="data-party-flow nodrag"
+        title={`在统一业务流程中执行 ${party.label}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          data.onOpenFlow(party.id);
+        }}
+      >查看执行流 →</button>
     </div>
   );
 }
@@ -484,6 +494,19 @@ export function DataModelView({
     onRecipe({ ...recipe, dataDisplay: "table", dataFocusTable: tableId });
   }, [onRecipe, recipe]);
 
+  /** 单表读写方条目直达统一 Flow L3：以该函数/方法为入口现场展开执行流。 */
+  const openPartyFlow = useCallback((partyId: string) => {
+    onRecipe({
+      ...recipe,
+      view: "flow",
+      flowLevel: "entry",
+      flowGroup: null,
+      flowTopic: null,
+      focus: partyId,
+      flowSignal: null,
+    });
+  }, [onRecipe, recipe]);
+
   const onEvidence = useCallback((evidence: { function: string; label?: string; file?: string; line: number }) => {
     onNode({
       id: evidence.function,
@@ -566,7 +589,7 @@ export function DataModelView({
         parentId,
         extent: "parent",
         zIndex: 2,
-        data: { entry: entryByNode.get(id) ?? entry } satisfies PartyData,
+        data: { entry: entryByNode.get(id) ?? entry, onOpenFlow: openPartyFlow } satisfies PartyData,
       });
     }
     const tableIds = [focus.id, ...l3Plan.slice.related.map((item) => item.table.id)];
@@ -603,7 +626,7 @@ export function DataModelView({
       });
     }
     return nodes;
-  }, [budgetHolds, displayView, filteredView, focus, focusTable, inTable, l3Plan, layout.positions, onEvidence, overviewGraph]);
+  }, [budgetHolds, displayView, filteredView, focus, focusTable, inTable, l3Plan, layout.positions, onEvidence, openPartyFlow, overviewGraph]);
 
   const baseEdges = useMemo<DataFlowEdge[]>(() => {
     if (budgetHolds) return [];

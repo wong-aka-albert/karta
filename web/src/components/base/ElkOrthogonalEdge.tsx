@@ -169,7 +169,7 @@ export function ElkOrthogonalEdge(props: EdgeProps<Edge<RoutedEdgeData>>) {
   const route = !curved && data?.route && !data.dynamic ? data.route : undefined;
   const strokeWidth = typeof style?.strokeWidth === "number" ? style.strokeWidth : 1.4;
   const opacity = typeof style?.opacity === "number" ? style.opacity : 1;
-  const color = typeof style?.stroke === "string" ? style.stroke : "#64748b";
+  const color = typeof style?.stroke === "string" ? style.stroke : "var(--edge-default)";
   const routedArrow = route ? splitArrowEnd(route.points, strokeWidth) : null;
   if (routedArrow && arrow === "diamond") {
     routedArrow.shaft[routedArrow.shaft.length - 1] = diamondBack(routedArrow.head);

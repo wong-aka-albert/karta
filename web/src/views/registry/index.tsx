@@ -19,6 +19,7 @@ import type {
   EventsView,
   ImpactOverlay,
   PathEdge,
+  ActiveViewKind,
   ViewFilters,
   ViewKind,
 } from "../../api/types";
@@ -44,18 +45,11 @@ import { ButterflyControls } from "../controls/ButterflyControls";
 import { DomainControls } from "../controls/DomainControls";
 import { TreemapControls } from "../controls/TreemapControls";
 import { AlignmentControls } from "../controls/AlignmentControls";
+import { FlowRightPanel, flowRightLabel } from "../flow/FlowRightPanel";
 import { FlowControls } from "../controls/FlowControls";
-import { ContractsView as ContractsCanvas } from "../contracts/ContractsView";
-import type { ContractL2DisplayPayload } from "../contracts/ContractsView";
-export type { ContractL2DisplayPayload } from "../contracts/ContractsView";
-import { ContractsControls } from "../contracts/ContractsControls";
-import { ContractDossierPanel, pinnedEndpointInContractGroup } from "../contracts/contractsDiagnostic";
 import { DataModelView as DataModelCanvas } from "../data-model/DataModelView";
 import { DataModelControls } from "../data-model/DataModelControls";
 import { TableDossierPanel } from "../data-model/TableDossierPanel";
-import { EventsView as EventsCanvas } from "../events/EventsView";
-import { EventsControls } from "../events/EventsControls";
-import { ChannelDossierPanel } from "../events/ChannelDossierPanel";
 
 const FlowView = lazy(() => import("../flow/FlowView").then((module) => ({ default: module.FlowView })));
 const loadDomainFeature = () => import("../domains/DomainGovernanceView");
@@ -91,20 +85,17 @@ export interface ViewModuleEnvironment {
   audit: AuditOverlay | null;
   impact: ImpactOverlay | null;
   contractsProjection: ContractsView | null;
-  contractL2GroupData: ContractL2DisplayPayload | null;
-  onContractL2GroupData(payload: ContractL2DisplayPayload | null): void;
   dataProjection: DataModelView | null;
   eventsProjection: EventsView | null;
   flowProjection: BusinessFlowView | null;
+  flowSearchQuery: string;
+  onFlowSearchQuery(query: string): void;
+  flowOutcomeLockedId: string | null;
+  flowOutcomeHoveredId: string | null;
+  onFlowOutcomeLock(id: string | null): void;
+  onFlowOutcomeHover(id: string | null): void;
   domainProjection: DomainGovernanceView | null;
   alignmentProjection: DomainAlignmentView | null;
-  contractProtocolsAvailable?: readonly ContractsView["endpoints"][number]["protocol"][] | undefined;
-  contractHoverNodeId: string | null;
-  onContractHoverNode(id: string | null): void;
-  contractPinnedNodeId: string | null;
-  onContractPinNode(id: string, kind: "endpoint" | "downstream"): void;
-  onClearContractPinnedNode(): void;
-  onContractInspectNode(node: InspectorNode): void;
   domainRefresh: number;
   domainExpandedByDomain: Record<string, string[]>;
   onToggleDomainFile(file: string): void;
@@ -201,74 +192,6 @@ function dsm(env: ViewModuleEnvironment): ViewSlots {
   };
 }
 
-const CONTRACT_DETAIL_LABELS = {
-  overview: { label: "全景摘要" },
-  group: { label: "分组档案" },
-  endpoint: { label: "接口档案" },
-} as const;
-
-function contracts(env: ViewModuleEnvironment): ViewSlots {
-  const pinnedGroupEndpoint = env.contractsProjection
-    ? pinnedEndpointInContractGroup(
-        env.contractsProjection,
-        env.recipe,
-        env.contractL2GroupData,
-        env.contractPinnedNodeId,
-      )
-    : null;
-  const detailLabel = env.recipe.contractDisplay === "group"
-    ? (pinnedGroupEndpoint ? "接口档案" : "分组档案")
-    : CONTRACT_DETAIL_LABELS[env.recipe.contractDisplay].label;
-  return {
-    left: (
-      <ContractsControls
-        view={env.contractsProjection}
-        recipe={env.recipe}
-        onRecipe={env.onRecipe}
-        filters={env.recipe.filters}
-        onFilters={env.onFilters}
-        {...(env.contractProtocolsAvailable ? { contractProtocolsAvailable: env.contractProtocolsAvailable } : {})}
-      />
-    ),
-    canvas: (
-      <ContractsCanvas
-        client={env.client}
-        recipe={env.recipe}
-        onRecipe={env.onRecipe}
-        onNode={env.onNode}
-        onEdge={env.onEdge}
-        onBusinessEmpty={env.onBusinessEmpty}
-        onContractsData={env.onContractsData}
-        onL2GroupData={env.onContractL2GroupData}
-        hoverNodeId={env.contractHoverNodeId}
-        onHoverNode={env.onContractHoverNode}
-        pinnedNodeId={env.contractPinnedNodeId}
-        onPinNode={env.onContractPinNode}
-        onClearPinnedNode={env.onClearContractPinnedNode}
-        onInspectNode={env.onContractInspectNode}
-      />
-    ),
-    right: env.contractsProjection ? {
-      label: detailLabel,
-      initiallyActive: true,
-      node: (
-        <ContractDossierPanel
-          view={env.contractsProjection}
-          recipe={env.recipe}
-          onRecipe={env.onRecipe}
-          onNode={env.onNode}
-          onHoverNode={env.onContractHoverNode}
-          l2GroupData={env.contractL2GroupData}
-          pinnedNodeId={env.contractPinnedNodeId}
-          onPinNode={env.onContractPinNode}
-          onClearPinnedNode={env.onClearContractPinnedNode}
-          onInspectNode={env.onContractInspectNode}
-        />
-      ),
-    } : undefined,
-  };
-}
-
 const DATA_MODEL_DETAIL_LABEL = {
   overview: { label: "全景摘要" },
   table: { label: "表档案" },
@@ -303,44 +226,6 @@ function dataModel(env: ViewModuleEnvironment): ViewSlots {
       node: (
         <TableDossierPanel
           view={env.dataProjection}
-          recipe={env.recipe}
-          onRecipe={env.onRecipe}
-          onNode={env.onNode}
-          onSource={env.onSource}
-        />
-      ),
-    } : undefined,
-  };
-}
-
-function events(env: ViewModuleEnvironment): ViewSlots {
-  return {
-    left: (
-      <EventsControls
-        view={env.eventsProjection}
-        recipe={env.recipe}
-        onRecipe={env.onRecipe}
-        filters={env.recipe.filters}
-        onFilters={env.onFilters}
-      />
-    ),
-    canvas: (
-      <EventsCanvas
-        client={env.client}
-        recipe={env.recipe}
-        onRecipe={env.onRecipe}
-        onNode={env.onNode}
-        onEdge={env.onEdge}
-        onBusinessEmpty={env.onBusinessEmpty}
-        onEventsData={env.onEventsData}
-      />
-    ),
-    right: env.eventsProjection ? {
-      label: "通道档案",
-      initiallyActive: true,
-      node: (
-        <ChannelDossierPanel
-          view={env.eventsProjection}
           recipe={env.recipe}
           onRecipe={env.onRecipe}
           onNode={env.onNode}
@@ -514,41 +399,65 @@ function alignment(env: ViewModuleEnvironment): ViewSlots {
 }
 
 function flow(env: ViewModuleEnvironment): ViewSlots {
-  const currentEntry = env.flowProjection?.candidates.find((entry) => entry.id === env.recipe.focus) ?? null;
   return {
     left: (
       <FlowControls
-        client={env.client}
         recipe={env.recipe}
         onRecipe={env.onRecipe}
-        {...(env.flowProjection ? { candidates: env.flowProjection.candidates } : {})}
-        currentEntry={currentEntry}
+        contracts={env.contractsProjection}
+        events={env.eventsProjection}
+        flow={env.flowProjection}
+        searchQuery={env.flowSearchQuery}
+        onSearchQuery={env.onFlowSearchQuery}
       />
     ),
     canvas: (
-      <Suspense fallback={loading("正在加载执行流…")}>
+      <Suspense fallback={loading("正在加载业务与数据流程…")}>
         <FlowView
           client={env.client}
           recipe={env.recipe}
           onRecipe={env.onRecipe}
           onNode={env.onNode}
           onEdge={env.onEdge}
-          onViewData={env.onFlowData}
+          searchQuery={env.flowSearchQuery}
+          outcomeLockedId={env.flowOutcomeLockedId}
+          outcomeHoveredId={env.flowOutcomeHoveredId}
+          onOutcomeLock={env.onFlowOutcomeLock}
+          onFlowData={env.onFlowData}
+          onContractsData={env.onContractsData}
+          onEventsData={env.onEventsData}
         />
       </Suspense>
     ),
+    right: {
+      label: flowRightLabel(env.recipe),
+      initiallyActive: true,
+      node: (
+        <FlowRightPanel
+          recipe={env.recipe}
+          contracts={env.contractsProjection}
+          events={env.eventsProjection}
+          flow={env.flowProjection}
+          onRecipe={env.onRecipe}
+          activeOutcomeId={env.flowOutcomeLockedId ?? env.flowOutcomeHoveredId}
+          lockedOutcomeId={env.flowOutcomeLockedId}
+          hoveredOutcomeId={env.flowOutcomeHoveredId}
+          onHoverOutcome={env.onFlowOutcomeHover}
+          onLockOutcome={env.onFlowOutcomeLock}
+        />
+      ),
+    },
   };
 }
 
-export const VIEW_MODULES: Record<ViewKind, ViewModule> = {
+export const VIEW_MODULES = {
   architecture,
   dsm,
-  contracts,
   data_model: dataModel,
-  events,
   butterfly,
   domain_governance: domainGovernance,
   treemap,
   alignment,
   flow,
-};
+} as Record<ActiveViewKind, ViewModule> as Record<ViewKind, ViewModule>;
+

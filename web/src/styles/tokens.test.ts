@@ -103,4 +103,19 @@ describe("L3.5 palette tokens", () => {
       expect(css.toUpperCase()).not.toContain(legacyHex);
     }
   });
+
+  it("统一 Flow v2 样式只引用亮暗主题都真实定义的 token，且不再残留旧工具条样式", () => {
+    const flowV2 = readFileSync(fileURLToPath(new URL("./flow-v2.css", import.meta.url)), "utf8");
+    const defined = new Set([...Object.keys(light), ...Object.keys(dark)]);
+    const referenced = new Set<string>();
+    for (const match of flowV2.matchAll(/var\((--[\w-]+)/g)) referenced.add(match[1]!);
+    expect(referenced.size).toBeGreaterThan(10);
+    expect([...referenced].filter((name) => !defined.has(name))).toEqual([]);
+    for (const legacy of [
+      "--border-default", "--border-strong", "--accent-soft", "--surface-hover",
+      "--surface-1", "--surface-2", "--surface-3", "--sem-warn", "--sem-good", "--font-mono",
+    ]) expect(flowV2).not.toContain(legacy);
+    expect(flowV2).not.toContain(".flow-inline-toolbar");
+    expect(flowV2).not.toContain(".flow-inline-toggle");
+  });
 });

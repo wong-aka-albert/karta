@@ -5,13 +5,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::outcome::{OutcomeRow, SideEffectSlice, outcome_projection};
-use karta_analysis::flow::{EntryCandidate, FlowOptions, entry_flow_view};
+use karta_analysis::flow::{
+    EntryCandidate, FlowOptions, discover_task_candidates, entry_flow_view,
+    summary_has_write_effect,
+};
 use karta_analysis::icfg::{
     AnalysisMode, BusinessIcfg, FlowEffect, FlowLaneKind, IcfgEdge, IcfgEdgeKind, IcfgNode,
-    IcfgNodeKind, build_summary_icfg, reconcile_transactions, simple_exception_name,
+    IcfgNodeKind, MergedSpan, build_summary_icfg, reconcile_transactions, simple_exception_name,
 };
-use karta_model::graph::{Graph, NodeId, NodeKind};
+use karta_model::filter::FilterOptions;
+use karta_model::graph::{Graph, NodeId, NodeKind, Relation};
 use karta_model::pipeline::{EffectKind, PipelineSlot, RequestPipelineIr};
+
+/// 流程快照包的结构版本；旧版本缺少压缩、事务作用域与可展开目标，不得静默命中。
+pub const FLOW_SNAPSHOT_SCHEMA: u32 = 2;
+/// 核心任务独立预算。
+pub const FLOW_TASK_LIMIT: usize = 50;
+
+/// 统一入口风险位：覆盖全部 Contracts 接口与核心任务，而不只 Top 15 候选。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntryRiskFlags {
+    pub has_write_effect: bool,
+    pub has_consistency_risk: bool,
+}
 
 /// 时序事件的执行阶段。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +123,14 @@ pub struct BusinessFlowView {
     pub truncate_reason: Option<String>,
     pub upgrade_hint: Option<String>,
     pub source_stale_warning: Option<String>,
+    /// 独立核心任务（Top 50，已剔除 Contracts handler / Events 参与方）。
+    pub tasks: Vec<EntryCandidate>,
+    /// 过滤去重后的核心任务总数（截断前）。
+    pub task_total: usize,
+    /// 是否触达独立任务 Top 50 预算。
+    pub task_truncated: bool,
+    /// 规范入口 ID → 风险位；覆盖全部 Contracts endpoint 与核心任务。
+    pub entry_risks: BTreeMap<NodeId, EntryRiskFlags>,
 }
 
 impl Default for BusinessFlowView {
@@ -125,6 +150,10 @@ impl Default for BusinessFlowView {
             truncate_reason: None,
             upgrade_hint: None,
             source_stale_warning: None,
+            tasks: Vec::new(),
+            task_total: 0,
+            task_truncated: false,
+            entry_risks: BTreeMap::new(),
         }
     }
 }
@@ -139,9 +168,16 @@ pub struct FlowSnapshotBundle {
 impl Default for FlowSnapshotBundle {
     fn default() -> Self {
         Self {
-            schema: 1,
+            schema: FLOW_SNAPSHOT_SCHEMA,
             views: BTreeMap::new(),
         }
+    }
+}
+
+impl FlowSnapshotBundle {
+    /// 是否为统一 Flow v2 可用版本；旧快照仅保证可反序列化，不具新功能。
+    pub fn is_current_schema(&self) -> bool {
+        self.schema >= FLOW_SNAPSHOT_SCHEMA
     }
 }
 
@@ -152,7 +188,7 @@ pub fn business_flow_view(
     options: &FlowOptions,
 ) -> BusinessFlowView {
     let Some(entry) = entry else {
-        return BusinessFlowView {
+        let mut view = BusinessFlowView {
             candidates: entry_flow_view(graph, None, options).candidates,
             upgrade_hint: Some(
                 "选择 HTTP/RPC/MCP/Event 入口；完整分支可运行 karta viz 或生成 flow snapshots"
@@ -160,6 +196,8 @@ pub fn business_flow_view(
             ),
             ..BusinessFlowView::default()
         };
+        enrich_flow_entry_facts(&mut view, graph, &options.filters, None);
+        return view;
     };
     let icfg = build_summary_icfg(graph, entry, options);
     business_flow_view_from_icfg(
@@ -180,6 +218,15 @@ pub fn business_flow_view_from_icfg(
     analysis_mode: AnalysisMode,
 ) -> BusinessFlowView {
     let legacy = entry_flow_view(graph, Some(entry), options);
+    // 函数/方法作为入口时，CFG 的通用 "entry" 标签对阅读与决策树文本都没有信息量：
+    // 用图节点的真实函数名命名根入口（HTTP/事件入口本来就有自己的语义标签）。
+    if let Some(entry_label) = legacy.entry.as_ref().map(|entry| entry.label.clone())
+        && let Some(root) = icfg.nodes.iter_mut().find(|node| {
+            node.id == icfg.entry_id && node.kind == IcfgNodeKind::Entry && node.label == "entry"
+        })
+    {
+        root.label = entry_label;
+    }
     let pipeline = graph
         .flow_index
         .as_ref()
@@ -189,30 +236,557 @@ pub fn business_flow_view_from_icfg(
     attach_pipeline(&mut icfg, &pipeline, max_nodes);
     attach_frontend_clients(&mut icfg, &pipeline, max_nodes);
     reconcile_transactions(&mut icfg);
-    let projection = outcome_projection(&icfg);
+    let mut projection = outcome_projection(&icfg);
     let sequence_events = sequence_events(&pipeline, &icfg);
     let decision_tree = decision_tree(&icfg, options.max_depth);
+    let (compressed_nodes, compressed_edges, remap) = compress_icfg(&icfg.nodes, &icfg.edges);
+    for row in &mut projection.outcomes {
+        remap_outcome_row(row, &remap);
+    }
     let upgrade_hint = (analysis_mode == AnalysisMode::DegradedSummaryOnly).then(|| {
         "当前为 RequestPipelineIr + EffectSummaryTable 降级模式；运行 Native `karta viz` 或装载 flow snapshots 查看完整 CFG/ICFG 分支".into()
     });
-    BusinessFlowView {
+    let truncated = icfg.truncated || projection.truncated;
+    let truncate_reason = icfg
+        .truncate_reason
+        .clone()
+        .or_else(|| projection.truncated.then(|| "outcome_path_budget".into()));
+    let mut view = BusinessFlowView {
         analysis_mode,
         entry: legacy.entry,
         candidates: Vec::new(),
         pipeline,
-        icfg_nodes: icfg.nodes,
-        icfg_edges: icfg.edges,
+        icfg_nodes: compressed_nodes,
+        icfg_edges: compressed_edges,
         sequence_events,
         decision_tree,
         side_effect_slice: projection.side_effect_slice,
         outcomes: projection.outcomes,
-        truncated: icfg.truncated || projection.truncated,
-        truncate_reason: icfg
-            .truncate_reason
-            .or_else(|| projection.truncated.then(|| "outcome_path_budget".into())),
+        truncated,
+        truncate_reason,
         upgrade_hint,
         source_stale_warning: None,
+        ..BusinessFlowView::default()
+    };
+    enrich_flow_entry_facts(&mut view, graph, &options.filters, None);
+    view
+}
+
+/// 两节点是否可由语义压缩合并：同函数、同事务作用域、无副作用/分支/展开目标的普通线性步骤。
+fn mergeable_step(node: &IcfgNode) -> bool {
+    // 无仓内展开目标的纯外部/框架 CallSite（如 useState / useRef / useMemo）与普通步骤同样
+    // 参与线性语义压缩；有副作用、分支、状态码、异常、展开目标或 folded 摘要的调用仍独立成卡。
+    matches!(
+        node.kind,
+        IcfgNodeKind::ActionBlock | IcfgNodeKind::OpaqueStep | IcfgNodeKind::CallSite
+    ) && node.effects.is_empty()
+        && node.predicate.is_none()
+        && node.http_status.is_none()
+        && node.exception_type.is_none()
+        && !node.folded_pure
+        && node.expand_target.is_none()
+}
+
+fn merged_span(node: &IcfgNode) -> MergedSpan {
+    MergedSpan {
+        id: node.id.clone(),
+        label: node.label.clone(),
+        file: node.file.clone(),
+        line: node.line,
     }
+}
+
+fn is_back_edge(edge: &IcfgEdge) -> bool {
+    edge.is_back_edge || edge.kind == IcfgEdgeKind::BackEdge
+}
+
+/// 判断 LoopHeader 是否包裹纯顺序无分支循环体；是则返回 `(体首节点, 全部回边尾节点)`。
+fn branchless_loop_shape(
+    nodes: &[IcfgNode],
+    edges: &[IcfgEdge],
+    header_id: &str,
+) -> Option<(String, Vec<String>)> {
+    let by_id: BTreeMap<&str, &IcfgNode> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let header = by_id.get(header_id)?;
+    if header.kind != IcfgNodeKind::LoopHeader {
+        return None;
+    }
+    let tails: BTreeSet<String> = edges
+        .iter()
+        .filter(|edge| edge.dst == header_id && is_back_edge(edge))
+        .map(|edge| edge.src.clone())
+        .collect();
+    if tails.is_empty() {
+        return None;
+    }
+    let mut forward: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in edges.iter().filter(|edge| !is_back_edge(edge)) {
+        if by_id.contains_key(edge.src.as_str()) && by_id.contains_key(edge.dst.as_str()) {
+            forward
+                .entry(edge.src.as_str())
+                .or_default()
+                .push(edge.dst.as_str());
+        }
+    }
+    let reaches_tail = |target: &str| -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut pending = vec![target];
+        while let Some(current) = pending.pop() {
+            if current == header_id || !seen.insert(current) {
+                continue;
+            }
+            if tails.contains(current) {
+                return true;
+            }
+            for next in forward.get(current).into_iter().flatten() {
+                if *next != header_id {
+                    pending.push(*next);
+                }
+            }
+        }
+        false
+    };
+    let mut body_entries: Vec<String> = Vec::new();
+    for edge in edges
+        .iter()
+        .filter(|edge| edge.src == header_id && !is_back_edge(edge))
+    {
+        if reaches_tail(edge.dst.as_str()) && !body_entries.contains(&edge.dst) {
+            body_entries.push(edge.dst.clone());
+        }
+    }
+    if body_entries.len() != 1 {
+        return None;
+    }
+    let anchor = body_entries.first()?.clone();
+    let mut region: BTreeSet<&str> = BTreeSet::new();
+    let mut pending = vec![anchor.as_str()];
+    while let Some(current) = pending.pop() {
+        if current == header_id || !region.insert(current) {
+            continue;
+        }
+        let node = by_id.get(current)?;
+        if !matches!(
+            node.kind,
+            IcfgNodeKind::ActionBlock
+                | IcfgNodeKind::CallSite
+                | IcfgNodeKind::EffectPrim
+                | IcfgNodeKind::OpaqueStep
+        ) || node.predicate.is_some()
+            || node.http_status.is_some()
+            || node.exception_type.is_some()
+        {
+            return None;
+        }
+        for next in forward.get(current).into_iter().flatten() {
+            if *next == header_id {
+                return None;
+            }
+            pending.push(*next);
+        }
+    }
+    if !tails.iter().all(|tail| region.contains(tail.as_str())) {
+        return None;
+    }
+    // 回边源头必须是体尾：若体尾还有正向后继，说明存在 break/提前离开，不能按无分支折叠。
+    if tails.iter().any(|tail| {
+        forward
+            .get(tail.as_str())
+            .is_some_and(|targets| targets.iter().any(|target| region.contains(target)))
+    }) {
+        return None;
+    }
+    let mut sorted_tails: Vec<String> = tails.into_iter().collect();
+    sorted_tails.sort();
+    Some((anchor, sorted_tails))
+}
+
+/// 折叠无分支循环头：头卡消失，体首节点承接入口，体的全部回边尾节点承接循环出口。
+fn fold_branchless_loop_headers(
+    nodes: &mut Vec<IcfgNode>,
+    edges: &mut Vec<IcfgEdge>,
+    remap: &mut BTreeMap<String, String>,
+) {
+    let headers: Vec<String> = nodes
+        .iter()
+        .filter(|node| node.kind == IcfgNodeKind::LoopHeader)
+        .map(|node| node.id.clone())
+        .collect();
+    for header_id in headers {
+        let Some((anchor, tails)) = branchless_loop_shape(nodes, edges, &header_id) else {
+            continue;
+        };
+        let Some(header_node) = nodes.iter().find(|node| node.id == header_id).cloned() else {
+            continue;
+        };
+        let mut rewritten: Vec<IcfgEdge> = Vec::with_capacity(edges.len());
+        let mut exits: Vec<IcfgEdge> = Vec::new();
+        for mut edge in edges.drain(..) {
+            if edge.src == header_id {
+                if is_back_edge(&edge) || edge.dst == anchor {
+                    continue;
+                }
+                // LoopExit：改由每个回边体尾挂到循环后继，保留真实出口。
+                exits.push(edge);
+                continue;
+            }
+            if edge.dst == header_id {
+                if is_back_edge(&edge) {
+                    if edge.src == anchor {
+                        // 单节点循环体折叠成这一张卡：自回环不再画出独立环线。
+                        continue;
+                    }
+                    edge.dst = anchor.clone();
+                } else {
+                    edge.dst = anchor.clone();
+                }
+                rewritten.push(edge);
+                continue;
+            }
+            rewritten.push(edge);
+        }
+        for template in exits {
+            for tail in &tails {
+                let mut edge = template.clone();
+                edge.src = tail.clone();
+                edge.is_back_edge = false;
+                if edge.kind == IcfgEdgeKind::BackEdge {
+                    edge.kind = IcfgEdgeKind::Next;
+                }
+                rewritten.push(edge);
+            }
+        }
+        *edges = rewritten;
+        nodes.retain(|node| node.id != header_id);
+        if let Some(target) = nodes.iter_mut().find(|node| node.id == anchor) {
+            let mut spans = vec![merged_span(&header_node)];
+            spans.append(&mut target.merged_spans);
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            target.merged_spans = spans
+                .into_iter()
+                .filter(|span| seen.insert(span.id.clone()))
+                .collect();
+        }
+        remap.insert(header_id, anchor);
+    }
+}
+
+fn absorbable_anchor(node: &IcfgNode) -> bool {
+    matches!(node.kind, IcfgNodeKind::CallSite | IcfgNodeKind::EffectPrim)
+}
+
+/// 展示层语义压缩：严格单入单出、同函数、同事务作用域的普通步骤并入相邻业务卡；
+/// 展开函数的重复入口与无分支循环头在压缩前收口。返回 `raw_id → display_id` 映射。
+fn compress_icfg(
+    raw_nodes: &[IcfgNode],
+    raw_edges: &[IcfgEdge],
+) -> (Vec<IcfgNode>, Vec<IcfgEdge>, BTreeMap<String, String>) {
+    let mut nodes = raw_nodes.to_vec();
+    let mut edges = raw_edges.to_vec();
+    let mut remap: BTreeMap<String, String> = raw_nodes
+        .iter()
+        .map(|node| (node.id.clone(), node.id.clone()))
+        .collect();
+    // 展开函数的真实 Entry 节点保留为函数体分组头（折叠态对应 `fn#folded` 摘要卡）：
+    // 调用点只负责表达调用，不能替被调函数入口承担身份/收起位置。
+    fold_branchless_loop_headers(&mut nodes, &mut edges, &mut remap);
+
+    let mut incoming: BTreeMap<&str, Vec<&IcfgEdge>> = BTreeMap::new();
+    let mut outgoing: BTreeMap<&str, Vec<&IcfgEdge>> = BTreeMap::new();
+    for edge in &edges {
+        incoming.entry(edge.dst.as_str()).or_default().push(edge);
+        outgoing.entry(edge.src.as_str()).or_default().push(edge);
+    }
+    let index_by_id: BTreeMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), index))
+        .collect();
+    let linear_next = |node: &IcfgNode| -> Option<usize> {
+        if !mergeable_step(node) {
+            return None;
+        }
+        let ins = incoming.get(node.id.as_str())?;
+        let outs = outgoing.get(node.id.as_str())?;
+        if ins.len() != 1 || outs.len() != 1 {
+            return None;
+        }
+        let next_edge = outs[0];
+        if ins[0].kind != IcfgEdgeKind::Next
+            || next_edge.kind != IcfgEdgeKind::Next
+            || next_edge.is_back_edge
+            || ins[0].is_back_edge
+        {
+            return None;
+        }
+        let next = *index_by_id.get(next_edge.dst.as_str())?;
+        Some(next)
+    };
+    let mut visited = vec![false; nodes.len()];
+    let mut absorbed: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut output_nodes: Vec<IcfgNode> = Vec::with_capacity(nodes.len());
+    let mut display_by_index: Vec<usize> = (0..nodes.len()).collect();
+    for start in 0..nodes.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut chain = vec![start];
+        let mut current = start;
+        if let Some(mut next) = linear_next(&nodes[current]) {
+            while !visited[next]
+                && nodes[current].fn_id.is_some()
+                && nodes[next].fn_id == nodes[current].fn_id
+                && nodes[next].tx_scope == nodes[current].tx_scope
+                && mergeable_step(&nodes[next])
+            {
+                visited[next] = true;
+                chain.push(next);
+                current = next;
+                match linear_next(&nodes[current]) {
+                    Some(candidate)
+                        if candidate != start
+                            && nodes[start].fn_id.is_some()
+                            && nodes[candidate].fn_id == nodes[start].fn_id
+                            && nodes[candidate].tx_scope == nodes[start].tx_scope =>
+                    {
+                        next = candidate;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        // 纯整理步骤（如赋值/局部 reduce）若紧跟业务调用或副作用节点，直接吸收为它的
+        // 前导合并片段，不单独占一张卡；无后继业务节点的普通链仍合并成一张卡。
+        let absorb_into = if mergeable_step(&nodes[start])
+            && chain.iter().all(|&index| mergeable_step(&nodes[index]))
+        {
+            linear_next(&nodes[current]).filter(|&candidate| {
+                candidate != start
+                    && !visited[candidate]
+                    && !mergeable_step(&nodes[candidate])
+                    && absorbable_anchor(&nodes[candidate])
+                    && nodes[start].fn_id.is_some()
+                    && nodes[candidate].fn_id == nodes[start].fn_id
+                    && nodes[candidate].tx_scope == nodes[start].tx_scope
+            })
+        } else {
+            None
+        };
+        if let Some(anchor) = absorb_into {
+            absorbed.entry(anchor).or_default().extend(chain);
+            continue;
+        }
+        let absorbed_here = absorbed.remove(&start).unwrap_or_default();
+        let display_index = output_nodes.len();
+        for &raw_index in absorbed_here.iter().chain(chain.iter()) {
+            display_by_index[raw_index] = display_index;
+        }
+        let mut merged = nodes[start].clone();
+        let display_id = merged.id.clone();
+        for &raw_index in chain.iter().skip(1) {
+            remap.insert(nodes[raw_index].id.clone(), display_id.clone());
+        }
+        for &raw_index in &absorbed_here {
+            remap.insert(nodes[raw_index].id.clone(), display_id.clone());
+        }
+        let has_merged = !absorbed_here.is_empty() || chain.len() > 1;
+        if has_merged {
+            let seeded = std::mem::take(&mut merged.merged_spans);
+            let mut spans = Vec::new();
+            for &index in &absorbed_here {
+                spans.push(merged_span(&nodes[index]));
+            }
+            spans.extend(seeded);
+            if chain.len() > 1 {
+                for &index in &chain {
+                    spans.push(merged_span(&nodes[index]));
+                }
+            } else {
+                spans.push(merged_span(&nodes[start]));
+            }
+            let mut seen = BTreeSet::new();
+            merged.merged_spans = spans
+                .into_iter()
+                .filter(|span| seen.insert(span.id.clone()))
+                .collect();
+        } else if !merged.merged_spans.is_empty() {
+            // 只折叠了循环头：保留头片段并附上体首节点，确保合并说明可见。
+            let own = merged_span(&nodes[start]);
+            if merged.merged_spans.iter().all(|span| span.id != own.id) {
+                merged.merged_spans.push(own);
+            }
+        }
+        output_nodes.push(merged);
+    }
+    let mut output_edges: Vec<IcfgEdge> = Vec::with_capacity(edges.len());
+    for edge in &edges {
+        let (Some(&src_raw), Some(&dst_raw)) = (
+            index_by_id.get(edge.src.as_str()),
+            index_by_id.get(edge.dst.as_str()),
+        ) else {
+            continue;
+        };
+        let mut mapped = edge.clone();
+        mapped.src = output_nodes[display_by_index[src_raw]].id.clone();
+        mapped.dst = output_nodes[display_by_index[dst_raw]].id.clone();
+        if mapped.src == mapped.dst && edge.src != edge.dst {
+            continue;
+        }
+        output_edges.push(mapped);
+    }
+    output_edges.sort_by(|left, right| {
+        left.src
+            .cmp(&right.src)
+            .then_with(|| left.dst.cmp(&right.dst))
+            .then_with(|| left.kind.cmp(&right.kind))
+            .then_with(|| left.label.cmp(&right.label))
+    });
+    output_edges.dedup();
+    (output_nodes, output_edges, remap)
+}
+
+fn remap_outcome_row(row: &mut OutcomeRow, remap: &BTreeMap<String, String>) {
+    let mut seen = BTreeSet::new();
+    row.path_node_ids = row
+        .path_node_ids
+        .iter()
+        .filter_map(|id| remap.get(id).or(Some(id)).cloned())
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    if let Some(anchor) = &mut row.early_exit_anchor
+        && let Some(mapped) = remap.get(&anchor.node_id)
+    {
+        anchor.node_id = mapped.clone();
+    }
+}
+
+fn entry_view_has_risk(view: Option<&BusinessFlowView>) -> bool {
+    view.is_some_and(|view| {
+        view.icfg_nodes.iter().any(|node| {
+            node.effects
+                .iter()
+                .any(|effect| effect.consistency_risk.is_some())
+        })
+    })
+}
+
+fn endpoint_write_effect(graph: &Graph, id: &str) -> bool {
+    if summary_has_write_effect(graph, id) {
+        return true;
+    }
+    graph
+        .out_edges(id)
+        .filter(|edge| edge.relation == Relation::HandledBy)
+        .any(|edge| summary_has_write_effect(graph, &edge.dst))
+}
+
+fn entry_risk_flags(
+    graph: &Graph,
+    id: &str,
+    snapshots: Option<&FlowSnapshotBundle>,
+) -> EntryRiskFlags {
+    let has_consistency_risk = snapshots.is_some_and(|bundle| {
+        if entry_view_has_risk(bundle.views.get(id)) {
+            return true;
+        }
+        graph.node(id).is_some_and(|node| {
+            node.kind == NodeKind::ApiEndpoint
+                && graph
+                    .out_edges(id)
+                    .filter(|edge| edge.relation == Relation::HandledBy)
+                    .any(|edge| entry_view_has_risk(bundle.views.get(&edge.dst)))
+        })
+    });
+    let has_write_effect = match graph.node(id).map(|node| node.kind) {
+        Some(NodeKind::ApiEndpoint) => endpoint_write_effect(graph, id),
+        _ => summary_has_write_effect(graph, id),
+    };
+    EntryRiskFlags {
+        has_write_effect,
+        has_consistency_risk,
+    }
+}
+
+fn covered_non_task_symbols(graph: &Graph) -> BTreeSet<String> {
+    let mut covered = BTreeSet::new();
+    for edge in graph.edges() {
+        match edge.relation {
+            Relation::HandledBy => {
+                covered.insert(edge.dst.clone());
+            }
+            Relation::PublishesEvent | Relation::SubscribesEvent => {
+                let src_channel = graph
+                    .node(&edge.src)
+                    .is_some_and(|node| node.kind == NodeKind::EventChannel);
+                let dst_channel = graph
+                    .node(&edge.dst)
+                    .is_some_and(|node| node.kind == NodeKind::EventChannel);
+                if src_channel {
+                    covered.insert(edge.dst.clone());
+                } else if dst_channel {
+                    covered.insert(edge.src.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    covered
+}
+
+/// 统一装配 helper：由同一代图与已结算快照生成核心任务与全部接口风险位。
+///
+/// 纯图/无快照调用安全降级：任务仍可发现，风险位保守为 `false`。
+pub fn enrich_flow_entry_facts(
+    view: &mut BusinessFlowView,
+    graph: &Graph,
+    filters: &FilterOptions,
+    snapshots: Option<&FlowSnapshotBundle>,
+) {
+    let covered = covered_non_task_symbols(graph);
+    let mut tasks: Vec<EntryCandidate> = discover_task_candidates(graph, filters)
+        .into_iter()
+        .filter(|candidate| !covered.contains(&candidate.id))
+        .collect();
+    view.task_total = tasks.len();
+    view.task_truncated = tasks.len() > FLOW_TASK_LIMIT;
+    let all_tasks = tasks.clone();
+    tasks.truncate(FLOW_TASK_LIMIT);
+    // 既有 candidates 与 entry 也回填同代风险，保持旧客户端字段可用。
+    for candidate in view
+        .candidates
+        .iter_mut()
+        .chain(view.entry.iter_mut())
+        .chain(tasks.iter_mut())
+    {
+        let flags = entry_risk_flags(graph, &candidate.id, snapshots);
+        candidate.has_consistency_risk = flags.has_consistency_risk;
+        candidate.has_write_effect = flags.has_write_effect;
+    }
+    view.tasks = tasks;
+    let mut risks: BTreeMap<NodeId, EntryRiskFlags> = BTreeMap::new();
+    for node in graph.nodes() {
+        if node.kind == NodeKind::ApiEndpoint {
+            risks.insert(
+                node.id.clone(),
+                entry_risk_flags(graph, &node.id, snapshots),
+            );
+        }
+    }
+    for candidate in &all_tasks {
+        let in_visible_tasks = view.tasks.iter().any(|task| task.id == candidate.id);
+        let flags = if in_visible_tasks {
+            EntryRiskFlags {
+                has_write_effect: candidate.has_write_effect,
+                has_consistency_risk: candidate.has_consistency_risk,
+            }
+        } else {
+            entry_risk_flags(graph, &candidate.id, snapshots)
+        };
+        risks.insert(candidate.id.clone(), flags);
+    }
+    view.entry_risks = risks;
 }
 
 #[derive(Debug)]
@@ -269,6 +843,7 @@ fn planned_pipeline_step(
         folded_pure: false,
         dispatch_provenance: None,
         exception_type: None,
+        ..IcfgNode::default()
     };
     let abort = step.abort_status.map(|status| IcfgNode {
         id: format!("{id}::abort_{status}"),
@@ -578,14 +1153,18 @@ fn attach_frontend_clients(
     max_nodes: usize,
 ) {
     let mut existing: BTreeSet<String> = icfg.nodes.iter().map(|node| node.id.clone()).collect();
+    // `fetch` 响应守卫(`res.ok`/`res.status` 的逐行提示)只是前端包装函数的实现细节：
+    // 触发端已经由 `include_callers` 的调用入口摘要卡表达，不再把每个分支灌进 L3 主图。
+    // Axios 等真正的请求/响应拦截器继续按管线挂载。
     let mut pre: Vec<_> = pipeline
         .frontend_clients
         .iter()
         .filter(|fact| {
-            matches!(
-                fact.slot,
-                PipelineSlot::PreGuard | PipelineSlot::PreTransform
-            )
+            fact.client != "fetch"
+                && matches!(
+                    fact.slot,
+                    PipelineSlot::PreGuard | PipelineSlot::PreTransform
+                )
         })
         .collect();
     pre.sort_by(|left, right| {
@@ -661,7 +1240,7 @@ fn attach_frontend_clients(
     let mut post: Vec<_> = pipeline
         .frontend_clients
         .iter()
-        .filter(|fact| fact.slot == PipelineSlot::PostTransform)
+        .filter(|fact| fact.client != "fetch" && fact.slot == PipelineSlot::PostTransform)
         .collect();
     post.sort_by(|left, right| {
         left.order
@@ -1157,5 +1736,422 @@ mod tests {
                 icfg.edges
             );
         }
+    }
+    #[test]
+    fn semantic_compression_keeps_expanded_entry_as_group_header_and_folds_branchless_loop() {
+        let n = |id: &str, kind: IcfgNodeKind, fn_id: &str, line: u32, label: &str| IcfgNode {
+            id: id.into(),
+            kind,
+            fn_id: Some(fn_id.into()),
+            label: label.into(),
+            line,
+            ..IcfgNode::default()
+        };
+        let e = |src: &str, dst: &str, kind: IcfgEdgeKind| IcfgEdge {
+            src: src.into(),
+            dst: dst.into(),
+            kind,
+            ..IcfgEdge::default()
+        };
+        let mut write = n(
+            "callee#write",
+            IcfgNodeKind::CallSite,
+            "callee",
+            13,
+            "INSERT orders",
+        );
+        write.effects = vec![FlowEffect {
+            kind: EffectKind::DbWrite,
+            resource: "orders".into(),
+            ..FlowEffect::default()
+        }];
+        let mut back = e("callee#write", "callee#loop", IcfgEdgeKind::BackEdge);
+        back.is_back_edge = true;
+        let mut caller_call = n(
+            "caller#call",
+            IcfgNodeKind::CallSite,
+            "caller",
+            3,
+            "createOrder(input)",
+        );
+        caller_call.expand_target = Some("callee".into());
+        let raw_nodes = vec![
+            n("caller#entry", IcfgNodeKind::Entry, "caller", 1, "entry"),
+            n(
+                "caller#n1",
+                IcfgNodeKind::ActionBlock,
+                "caller",
+                2,
+                "const input = req.body",
+            ),
+            caller_call,
+            n("callee#entry", IcfgNodeKind::Entry, "callee", 10, "entry"),
+            n(
+                "callee#n1",
+                IcfgNodeKind::ActionBlock,
+                "callee",
+                11,
+                "input.lines.reduce(...)",
+            ),
+            n(
+                "callee#loop",
+                IcfgNodeKind::LoopHeader,
+                "callee",
+                12,
+                "for (const line of input.lines)",
+            ),
+            write,
+            n(
+                "callee#n2",
+                IcfgNodeKind::CallSite,
+                "callee",
+                14,
+                "producer.send(topic)",
+            ),
+            n(
+                "callee#exit",
+                IcfgNodeKind::NormalExit,
+                "callee",
+                15,
+                "return",
+            ),
+        ];
+        let raw_edges = vec![
+            e("caller#entry", "caller#n1", IcfgEdgeKind::Next),
+            e("caller#n1", "caller#call", IcfgEdgeKind::Next),
+            e("caller#call", "callee#entry", IcfgEdgeKind::Call),
+            e("callee#entry", "callee#n1", IcfgEdgeKind::Next),
+            e("callee#n1", "callee#loop", IcfgEdgeKind::Next),
+            e("callee#loop", "callee#write", IcfgEdgeKind::Next),
+            e("callee#loop", "callee#n2", IcfgEdgeKind::Next),
+            back,
+            e("callee#n2", "callee#exit", IcfgEdgeKind::Next),
+        ];
+        let (nodes, edges, remap) = compress_icfg(&raw_nodes, &raw_edges);
+        let ids: Vec<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+        assert!(ids.contains(&"caller#call"), "{ids:?}");
+        assert!(
+            ids.contains(&"callee#entry"),
+            "展开函数入口必须保留为真实分组头:{ids:?}"
+        );
+        assert!(!ids.contains(&"callee#loop"), "无分支循环头被折叠:{ids:?}");
+        assert!(!ids.contains(&"callee#n1"), "纯整理 reduce 被吸收:{ids:?}");
+        assert_eq!(
+            remap.get("callee#entry").map(String::as_str),
+            Some("callee#entry")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge.src == "caller#call" && edge.dst == "callee#entry"),
+            "调用点必须连到被调函数真实入口:{edges:?}"
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge.src == "callee#entry" && edge.dst == "callee#write"),
+            "分组头必须连到函数体首节点:{edges:?}"
+        );
+        let folded = nodes
+            .iter()
+            .find(|node| node.id == "callee#write")
+            .expect("业务写节点保留");
+        let labels: Vec<&str> = folded
+            .merged_spans
+            .iter()
+            .map(|span| span.label.as_str())
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.contains("reduce")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("for (const line")),
+            "{labels:?}"
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|edge| edge.src == "callee#write" && edge.dst == "callee#n2"),
+            "折叠单节点循环体后仍连到循环后继:{edges:?}"
+        );
+        assert!(
+            !edges
+                .iter()
+                .any(|edge| edge.src == "callee#write" && edge.dst == "callee#write"),
+            "单节点体折叠后不保留自回环:{edges:?}"
+        );
+    }
+
+    #[test]
+    fn semantic_compression_merges_linear_external_callsites_and_keeps_spans() {
+        let call = |index: usize| IcfgNode {
+            id: format!("fn#call{index}"),
+            kind: IcfgNodeKind::CallSite,
+            fn_id: Some("fn".into()),
+            label: format!("useHook{index}(value)"),
+            line: 10 + index as u32,
+            ..IcfgNode::default()
+        };
+        let edge = |src: String, dst: String| IcfgEdge {
+            src,
+            dst,
+            kind: IcfgEdgeKind::Next,
+            ..IcfgEdge::default()
+        };
+        let labels = [
+            "useState(0)",
+            "useRef(null)",
+            "useMemo(() => load(), [])",
+            "useCallback(() => save(), [])",
+            "useEffect(() => subscribe(), [])",
+            "useState(false)",
+            "useRef<number | null>(null)",
+            "useMemo(() => normalize(), [value])",
+            "useCallback(() => reset(), [])",
+            "useEffect(() => cleanup(), [])",
+            "console.log(value)",
+            "Object.keys(input).map(Number)",
+        ];
+        let mut raw_nodes = vec![IcfgNode {
+            id: "fn#entry".into(),
+            kind: IcfgNodeKind::Entry,
+            fn_id: Some("fn".into()),
+            label: "DsmView".into(),
+            line: 1,
+            ..IcfgNode::default()
+        }];
+        for (index, label) in labels.iter().enumerate() {
+            let mut node = call(index);
+            node.label = (*label).into();
+            raw_nodes.push(node);
+        }
+        raw_nodes.push(IcfgNode {
+            id: "fn#exit".into(),
+            kind: IcfgNodeKind::NormalExit,
+            fn_id: Some("fn".into()),
+            label: "return".into(),
+            line: 30,
+            ..IcfgNode::default()
+        });
+        let mut raw_edges = vec![edge("fn#entry".into(), "fn#call0".into())];
+        for index in 0..labels.len() - 1 {
+            raw_edges.push(edge(
+                format!("fn#call{index}"),
+                format!("fn#call{}", index + 1),
+            ));
+        }
+        raw_edges.push(edge(
+            format!("fn#call{}", labels.len() - 1),
+            "fn#exit".into(),
+        ));
+
+        let (nodes, edges, remap) = compress_icfg(&raw_nodes, &raw_edges);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["fn#entry", "fn#call0", "fn#exit"]
+        );
+        let summary = nodes
+            .iter()
+            .find(|node| node.id == "fn#call0")
+            .expect("线性外部调用合并摘要卡");
+        assert_eq!(summary.kind, IcfgNodeKind::CallSite);
+        assert_eq!(summary.merged_spans.len(), labels.len());
+        for label in labels {
+            assert!(
+                summary.merged_spans.iter().any(|span| span.label == label),
+                "merged_spans 丢失 {label}"
+            );
+        }
+        for index in 1..labels.len() {
+            let raw_id = format!("fn#call{index}");
+            assert_eq!(remap.get(&raw_id).map(String::as_str), Some("fn#call0"));
+        }
+        assert_eq!(edges.len(), 2);
+        assert!(
+            edges
+                .iter()
+                .any(|item| item.src == "fn#entry" && item.dst == "fn#call0")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|item| item.src == "fn#call0" && item.dst == "fn#exit")
+        );
+    }
+
+    #[test]
+    fn semantic_compression_keeps_branching_loop_header() {
+        let loop_header = IcfgNode {
+            id: "fn#loop".into(),
+            kind: IcfgNodeKind::LoopHeader,
+            fn_id: Some("fn".into()),
+            label: "while (!done)".into(),
+            line: 2,
+            ..IcfgNode::default()
+        };
+        let branch = IcfgNode {
+            id: "fn#branch".into(),
+            kind: IcfgNodeKind::BranchHead,
+            fn_id: Some("fn".into()),
+            predicate: Some("done".into()),
+            line: 3,
+            ..IcfgNode::default()
+        };
+        let nodes = vec![
+            IcfgNode {
+                id: "fn#entry".into(),
+                kind: IcfgNodeKind::Entry,
+                fn_id: Some("fn".into()),
+                ..IcfgNode::default()
+            },
+            loop_header,
+            branch,
+            IcfgNode {
+                id: "fn#exit".into(),
+                kind: IcfgNodeKind::NormalExit,
+                fn_id: Some("fn".into()),
+                ..IcfgNode::default()
+            },
+        ];
+        let edges = vec![
+            IcfgEdge {
+                src: "fn#entry".into(),
+                dst: "fn#loop".into(),
+                kind: IcfgEdgeKind::Next,
+                ..IcfgEdge::default()
+            },
+            IcfgEdge {
+                src: "fn#loop".into(),
+                dst: "fn#branch".into(),
+                kind: IcfgEdgeKind::Next,
+                ..IcfgEdge::default()
+            },
+            IcfgEdge {
+                src: "fn#branch".into(),
+                dst: "fn#loop".into(),
+                kind: IcfgEdgeKind::Next,
+                ..IcfgEdge::default()
+            },
+            IcfgEdge {
+                src: "fn#branch".into(),
+                dst: "fn#exit".into(),
+                kind: IcfgEdgeKind::Next,
+                ..IcfgEdge::default()
+            },
+            IcfgEdge {
+                src: "fn#loop".into(),
+                dst: "fn#exit".into(),
+                kind: IcfgEdgeKind::Next,
+                ..IcfgEdge::default()
+            },
+        ];
+        let (compressed, _, _) = compress_icfg(&nodes, &edges);
+        assert!(
+            compressed.iter().any(|node| node.id == "fn#loop"),
+            "有分支循环保留循环头"
+        );
+    }
+
+    #[test]
+    fn fetch_response_guards_are_not_attached_as_l3_interceptor_nodes() {
+        let handler = "src/api.rs::handler";
+        let mut icfg = BusinessIcfg {
+            entry_id: "endpoint:http:POST:/api/orders".into(),
+            nodes: vec![
+                IcfgNode {
+                    id: "endpoint:http:POST:/api/orders".into(),
+                    kind: IcfgNodeKind::Entry,
+                    ..IcfgNode::default()
+                },
+                IcfgNode {
+                    id: "src/api.rs::handler#entry".into(),
+                    kind: IcfgNodeKind::Entry,
+                    fn_id: Some(handler.into()),
+                    ..IcfgNode::default()
+                },
+                IcfgNode {
+                    id: "src/api.rs::handler#exit".into(),
+                    kind: IcfgNodeKind::NormalExit,
+                    fn_id: Some(handler.into()),
+                    http_status: Some(202),
+                    ..IcfgNode::default()
+                },
+            ],
+            edges: vec![
+                IcfgEdge {
+                    src: "endpoint:http:POST:/api/orders".into(),
+                    dst: "src/api.rs::handler#entry".into(),
+                    kind: IcfgEdgeKind::Next,
+                    ..IcfgEdge::default()
+                },
+                IcfgEdge {
+                    src: "src/api.rs::handler#entry".into(),
+                    dst: "src/api.rs::handler#exit".into(),
+                    kind: IcfgEdgeKind::Next,
+                    ..IcfgEdge::default()
+                },
+            ],
+            ..BusinessIcfg::default()
+        };
+        let mut pipeline = RequestPipelineIr::empty("endpoint:http:POST:/api/orders");
+        for (index, label) in ["res.ok guard", "res.status guard"].iter().enumerate() {
+            pipeline
+                .frontend_clients
+                .push(karta_model::ClientInterceptorFact {
+                    client: "fetch".into(),
+                    owner_fn: Some("web/src/api/client.ts::request".into()),
+                    endpoint_id: Some("endpoint:http:POST:/api/orders".into()),
+                    slot: PipelineSlot::PostTransform,
+                    interceptor: (*label).into(),
+                    rejected_status: (index == 1).then_some(401),
+                    file: "web/src/api/client.ts".into(),
+                    line: 100 + index as u32,
+                    order: index as i32,
+                });
+        }
+        pipeline
+            .frontend_clients
+            .push(karta_model::ClientInterceptorFact {
+                client: "api".into(),
+                owner_fn: Some("web/src/api/client.ts::request".into()),
+                endpoint_id: Some("endpoint:http:POST:/api/orders".into()),
+                slot: PipelineSlot::PostTransform,
+                interceptor: "decode".into(),
+                file: "web/src/api/client.ts".into(),
+                line: 120,
+                order: 1,
+                ..karta_model::ClientInterceptorFact::default()
+            });
+        attach_frontend_clients(&mut icfg, &pipeline, 100);
+        assert!(
+            !icfg
+                .nodes
+                .iter()
+                .any(|node| node.label.contains("res.ok guard")),
+            "fetch 守卫不灌入主图"
+        );
+        assert!(
+            !icfg
+                .nodes
+                .iter()
+                .any(|node| node.label.contains("res.status guard"))
+        );
+        assert!(
+            icfg.nodes
+                .iter()
+                .any(|node| node.id.starts_with("client:post:") && node.label == "decode"),
+            "真实响应拦截器仍保留"
+        );
+        assert_eq!(
+            icfg.nodes
+                .iter()
+                .filter(|node| node.id.starts_with("client:response:"))
+                .count(),
+            1
+        );
     }
 }

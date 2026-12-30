@@ -43,34 +43,35 @@ describe("NavHistory", () => {
     expect(direct.back().focus).toBe(focusA.focus);
   });
 
-  it("契约、数据模型与异步事件平级切换及跨视图焦点均可后退/前进", () => {
-    const contracts = { ...defaultRecipe(), view: "contracts" as const, contractEndpoint: "endpoint:1" };
-    const data = {
-      ...contracts,
-      view: "data_model" as const,
-      dataMode: "erd" as const,
-      dataFocusTable: "table:orders",
-    };
-    const events = {
-      ...data,
-      view: "events" as const,
-      eventChannel: "event:kafka:orders",
-    };
+  it("统一 Flow 的四层定位、数据模型与跨视图焦点均可后退/前进；旧搜索碎片不污染历史", () => {
+    const overview = { ...defaultRecipe(), view: "flow" as const, flowLevel: "overview" as const };
+    const group = { ...overview, flowLevel: "group" as const, flowGroup: "route:orders" };
+    const entry = { ...overview, flowLevel: "entry" as const, focus: "handler:orders.create", flowGroup: "route:orders" };
+    const data = { ...overview, view: "data_model" as const, dataDisplay: "table" as const, dataFocusTable: "table:orders" };
     const history = new NavHistory<ViewRecipe>(
-      contracts,
+      overview,
       (left, right) => serializeRecipe(left) === serializeRecipe(right),
     );
+    history.push(group);
+    history.push(entry);
     history.push(data);
+    expect(history.back()).toEqual(entry);
+    expect(history.back()).toEqual(group);
+    expect(history.back()).toEqual(overview);
+    expect(history.forward()).toEqual(group);
+    expect(history.forward()).toEqual(entry);
+    expect(history.forward()).toEqual(data);
+
+    const events = { ...overview, flowLevel: "events" as const, flowTopic: "event:kafka:orders" };
     history.push(events);
     expect(history.back()).toEqual(data);
-    expect(history.back()).toEqual(contracts);
-    expect(history.forward()).toEqual(data);
     expect(history.forward()).toEqual(events);
 
-    // 纯前端目录搜索变化也如实进入序列化配方，选中/搜索可独立前进后退。
+    // 旧的纯前端搜索字段已不序列化，不能制造假历史分叉。
     const searched = { ...events, eventsSearch: "created" };
     history.push(searched);
-    expect(history.back().eventsSearch).toBe("");
-    expect(history.forward().eventsSearch).toBe("created");
+    expect(history.value).toEqual(events);
+    expect(history.back()).toEqual(data);
+    expect(history.forward()).toEqual(events);
   });
 });

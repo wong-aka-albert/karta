@@ -1364,7 +1364,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("读取快照");
         let bundle: karta_view::FlowSnapshotBundle =
             serde_json::from_str(&text).expect("快照必须是合法 JSON");
-        assert_eq!(bundle.schema, 1);
+        assert_eq!(bundle.schema, karta_view::FLOW_SNAPSHOT_SCHEMA);
         assert!(bundle.views.contains_key("endpoint:http:GET:/api/orders"));
         assert!(
             !bundle.views.contains_key("src/main.rs::Order"),

@@ -216,22 +216,38 @@ export function TableDossierPanel({
                 <ul>
                   {entries.map((entry) => (
                     <li key={entry.key}>
-                      <button
-                        type="button"
-                        className="contract-caller"
-                        title={`${entry.party.label} · 写入位置 ${entry.writer?.site.file}:${entry.writer?.site.line}`}
-                        onClick={() => entry.writer && openSite(entry.writer.site.file, entry.writer.site.line, {
-                          id: entry.party.id,
-                          label: entry.party.label,
-                          kind: entry.party.kind,
-                          file: entry.writer.site.file,
-                          line: entry.writer.site.line,
-                          end_line: entry.writer.site.line,
-                        })}
-                      >
-                        <strong>{entry.party.label}</strong>
-                        <small className="tabular">{`${fileName(entry.writer?.site.file ?? "")}:${entry.writer?.site.line ?? ""}`}</small>
-                      </button>
+                      <div className="data-conflict-entry">
+                        <button
+                          type="button"
+                          className="contract-caller"
+                          title={`${entry.party.label} · 写入位置 ${entry.writer?.site.file}:${entry.writer?.site.line}`}
+                          onClick={() => entry.writer && openSite(entry.writer.site.file, entry.writer.site.line, {
+                            id: entry.party.id,
+                            label: entry.party.label,
+                            kind: entry.party.kind,
+                            file: entry.writer.site.file,
+                            line: entry.writer.site.line,
+                            end_line: entry.writer.site.line,
+                          })}
+                        >
+                          <strong>{entry.party.label}</strong>
+                          <small className="tabular">{`${fileName(entry.writer?.site.file ?? "")}:${entry.writer?.site.line ?? ""}`}</small>
+                        </button>
+                        <button
+                          type="button"
+                          className="contract-link data-party-flow"
+                          title={`在统一业务流程中执行 ${entry.party.label}`}
+                          onClick={() => onRecipe?.({
+                            ...recipe,
+                            view: "flow",
+                            flowLevel: "entry",
+                            flowGroup: null,
+                            flowTopic: null,
+                            focus: entry.party.id,
+                            flowSignal: null,
+                          })}
+                        >查看执行流 →</button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -336,16 +352,17 @@ export function TableDossierPanel({
         <button
           type="button"
           className="contract-link data-to-contracts"
-          title={`在接口契约中查看与 ${table.label} 相关的接口`}
+          title={`在统一业务流程中查看与 ${table.label} 相关的入口`}
           onClick={() => onRecipe?.({
             ...recipe,
-            view: "contracts",
-            contractSearch: table.label,
-            contractDisplay: "overview",
-            contractEndpoint: null,
-            contractGroup: null,
+            view: "flow",
+            flowLevel: "overview",
+            flowGroup: null,
+            flowTopic: null,
+            focus: null,
+            flowSignal: null,
           })}
-        >在接口契约中查看相关接口 →</button>
+        >在业务流程中查看入口全景 →</button>
         <button
           type="button"
           className="contract-link data-back-overview"

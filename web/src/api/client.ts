@@ -253,12 +253,16 @@ export function flowOptions(params: FlowParams): {
   max_depth: number;
   max_nodes: number;
   include_callers: boolean;
+  expanded_fn_ids?: string[];
 } {
   return {
     filters: filtersOf(params),
     max_depth: params.max_depth,
     max_nodes: params.max_nodes,
     include_callers: params.include_callers,
+    ...(params.expanded && params.expanded.length > 0
+      ? { expanded_fn_ids: [...params.expanded].sort() }
+      : {}),
   };
 }
 
@@ -360,12 +364,23 @@ async function errorOf(response: Response): Promise<Error> {
 export class HttpBridgeClient implements DataClient {
   readonly mode = "http" as const;
   readonly capabilities: ClientCapabilities = { source: true, gitDiff: true };
+  /** 最近一次响应头 `X-Karta-Generation`；每次请求都可能换代，供视图缓存按代失效。 */
+  private currentGeneration: number | undefined;
 
   constructor(private readonly baseUrl = "") {}
+
+  get generation(): number | undefined {
+    return this.currentGeneration;
+  }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`, init);
     if (!response.ok) throw await errorOf(response);
+    const rawGeneration = response.headers.get("X-Karta-Generation");
+    if (rawGeneration !== null && /^\d+$/.test(rawGeneration.trim())) {
+      const parsed = Number(rawGeneration.trim());
+      if (Number.isSafeInteger(parsed)) this.currentGeneration = parsed;
+    }
     return (await response.json()) as T;
   }
 

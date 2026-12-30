@@ -56,10 +56,12 @@ export function butterflyParams(recipe: ViewRecipe): ButterflyParams {
     && ALL_RELATIONS.every((relation) => recipe.filters.relations.includes(relation));
   return {
     ...recipe.filters,
+    // 邻域默认使用当前完整关系集合；仅看 calls 会与按全关系度排出的枢纽候选脱节，
+    // 导致点击 Graph / NodeId 等枢纽后邻域为空。类型镜头仍收窄为类型/字段关系。
     relations: recipe.typeOnly
       ? ["implements", "inherits", "references", "has_field"]
       : isDefaultRelationSet
-        ? ["calls"]
+        ? [...ALL_RELATIONS]
         : [...recipe.filters.relations],
     target: recipe.focus,
     hops_in: recipe.hopsIn,
@@ -76,16 +78,17 @@ export function butterflyParams(recipe: ViewRecipe): ButterflyParams {
  * `include_callers` 把前端发起函数（含拦截器）串到链路最前面，
  * `show_pure` 决定是否保留被折叠的纯工具节点。
  */
-export function flowParams(recipe: ViewRecipe): FlowParams {
+export function flowParams(recipe: ViewRecipe, expandedFns: readonly string[] = []): FlowParams {
   return {
     hide_tests: recipe.flowHideTests,
     extracted_only: recipe.filters.extracted_only,
     relations: ["calls"],
-    entry: recipe.focus,
+    entry: recipe.flowLevel === "entry" ? recipe.focus : null,
     max_depth: recipe.flowDepth,
     max_nodes: recipe.flowNodes,
     include_callers: recipe.flowIncludeCallers,
     show_pure: recipe.flowShowPure,
+    ...(expandedFns.length > 0 ? { expanded: [...expandedFns].sort() } : {}),
   };
 }
 

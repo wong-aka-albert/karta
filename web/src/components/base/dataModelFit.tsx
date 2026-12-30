@@ -105,7 +105,14 @@ interface ControllerProps {
   fitPadding?: number;
   /** 可选的初始适配可读缩放下限；手动 Fit 仍可看全图。 */
   minZoom?: number;
+  /**
+   * 当自动适配被 `minZoom` 夹住（长链/大图）时，以该节点为水平锚点并把画布内容
+   * 顶对齐到可读视口；未触发下限时保持常规居中适配。
+   */
+  focusNodeId?: string;
 }
+
+const TOP_ALIGN_MARGIN_PX = 28;
 
 /**
  * 必须渲染在 `<ReactFlow>` 内部（它要用 flow 的 store/hook）。
@@ -114,10 +121,18 @@ interface ControllerProps {
  * 数据模型、事件流、逻辑反射共用同一套口径：身份来自布局坐标签名，
  * hover/选中/overlay/拖拽都不改身份，因此不会重置用户的缩放与平移。
  */
-export function LayoutFitController({ identity, nodeCount, request = 0, fitPadding, minZoom }: ControllerProps) {
+export function LayoutFitController({
+  identity,
+  nodeCount,
+  request = 0,
+  fitPadding,
+  minZoom,
+  focusNodeId,
+}: ControllerProps) {
   const flow = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const containerReady = useStore((state) => state.width > 0 && state.height > 0);
+  const containerWidth = useStore((state) => state.width);
   const storeNodeCount = useStore((state) => state.nodes.length);
   const fitted = useRef<{ identity: string; request: number } | null>(null);
 
@@ -134,12 +149,32 @@ export function LayoutFitController({ identity, nodeCount, request = 0, fitPaddi
     if (identity === null || !shouldFitDataModel(gate)) return;
     // 先记账再适配：fitView 是异步（rAF）结算的，重复触发不能排队。
     fitted.current = { identity, request };
-    void flow.fitView({
+    const fit = flow.fitView({
       ...DATA_MODEL_FIT_OPTIONS,
       ...(fitPadding === undefined ? {} : { padding: fitPadding }),
       ...(minZoom === undefined ? {} : { minZoom }),
     });
-  }, [containerReady, fitPadding, flow, identity, minZoom, nodeCount, nodesInitialized, request, storeNodeCount]);
+    if (focusNodeId === undefined || minZoom === undefined) {
+      void fit;
+      return;
+    }
+    void fit.then((done) => {
+      if (!done) return;
+      const viewport = flow.getViewport();
+      // 只有缩放下限真实生效（图高于/宽于视口）才改为顶对齐入口，常规小图保持居中。
+      if (Math.abs(viewport.zoom - minZoom) > 0.002) return;
+      const focus = flow.getInternalNode(focusNodeId);
+      const position = focus?.internals.positionAbsolute;
+      if (!focus || !position) return;
+      const bounds = flow.getNodesBounds(flow.getNodes());
+      const width = focus.measured?.width ?? focus.width ?? 0;
+      const x = containerWidth > 0
+        ? containerWidth / 2 - (position.x + width / 2) * viewport.zoom
+        : viewport.x;
+      const y = TOP_ALIGN_MARGIN_PX - bounds.y * viewport.zoom;
+      void flow.setViewport({ x, y, zoom: viewport.zoom });
+    });
+  }, [containerReady, containerWidth, fitPadding, flow, focusNodeId, identity, minZoom, nodeCount, nodesInitialized, request, storeNodeCount]);
 
   return null;
 }

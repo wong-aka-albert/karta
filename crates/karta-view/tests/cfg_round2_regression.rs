@@ -292,7 +292,10 @@ fn normal_callee_return_never_reaches_exception_finally_or_fake_500() {
     let icfg = build_business_icfg(
         &graph,
         HANDLER,
-        &IcfgBuildOptions::default(),
+        &IcfgBuildOptions {
+            expanded_fn_ids: std::collections::BTreeSet::from([HELPER.to_string()]),
+            ..IcfgBuildOptions::default()
+        },
         &registry,
         &Reader,
         &LazyCfgCache::default(),

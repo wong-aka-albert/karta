@@ -767,10 +767,16 @@ impl CfgBranch {
         label: impl Into<String>,
         consequence: CfgOutline,
     ) -> Self {
+        let raw = label.into();
+        let label = if semantic == BranchSemantic::ErrorCheck {
+            normalize_error_check_predicate(&raw)
+        } else {
+            normalize_predicate(&raw)
+        };
         Self {
             semantic,
             line,
-            label: normalize_predicate(&label.into()),
+            label,
             consequence,
             alternatives: Vec::new(),
         }
@@ -1046,7 +1052,11 @@ impl CfgBuilder {
             kind: CfgNodeKind::BranchHead,
             line: branch.line,
             end_line: branch.line,
-            label: truncate_label(&branch.label, PREDICATE_MAX_CHARS),
+            label: if branch.semantic == BranchSemantic::ErrorCheck {
+                truncate_label_preserving_tail(&branch.label, PREDICATE_MAX_CHARS, '?')
+            } else {
+                truncate_label(&branch.label, PREDICATE_MAX_CHARS)
+            },
             branch_semantic: Some(branch.semantic),
             ..CfgNode::default()
         });
@@ -1523,6 +1533,31 @@ pub fn normalize_predicate(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let stripped = strip_redundant_parens(collapsed.trim());
     truncate_label(stripped, PREDICATE_MAX_CHARS)
+}
+
+/// `ErrorCheck` 谓词先归一化，再截断时保留行尾 `?`：长表达式仍明确是错误传播检查。
+fn normalize_error_check_predicate(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stripped = strip_redundant_parens(collapsed.trim());
+    truncate_label_preserving_tail(stripped, PREDICATE_MAX_CHARS, '?')
+}
+
+fn truncate_label_preserving_tail(text: &str, max_chars: usize, tail: char) -> String {
+    let trimmed = text.trim_end();
+    let Some(core) = trimmed.strip_suffix(tail) else {
+        return truncate_label(trimmed, max_chars);
+    };
+    let core = core.trim_end();
+    if max_chars == 0 {
+        return tail.to_string();
+    }
+    let mut chars = core.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...{tail}")
+    } else {
+        format!("{head}{tail}")
+    }
 }
 
 /// 折叠空白成单行并按字符上限截断(超出追加 `...`)。
@@ -2176,6 +2211,33 @@ mod tests {
         assert_eq!(normalized.chars().count(), PREDICATE_MAX_CHARS + 3);
         assert_eq!(truncate_label("a\n b\tc", 32), "a b c");
         assert_eq!(truncate_label("abcdef", 3), "abc...");
+    }
+
+    #[test]
+    fn error_check_predicates_keep_trailing_question_mark_when_truncated() {
+        let long = format!("query.usize(\"{}\")?", "x".repeat(PREDICATE_MAX_CHARS));
+        let branch = CfgBranch::new(
+            BranchSemantic::ErrorCheck,
+            7,
+            &long,
+            CfgOutline::early_exit(7, "? query.usize", true),
+        );
+        assert!(branch.label.ends_with("...?"));
+        let cfg = builder().build(&CfgOutline::Branch(Box::new(branch)));
+        let head = cfg
+            .nodes
+            .iter()
+            .find(|node| node.kind == CfgNodeKind::BranchHead)
+            .expect("缺少 ErrorCheck 分支头");
+        assert!(head.label.ends_with("...?"));
+        assert_eq!(head.branch_semantic, Some(BranchSemantic::ErrorCheck));
+        let short = CfgBranch::new(
+            BranchSemantic::ErrorCheck,
+            3,
+            "repo.find(id)?",
+            CfgOutline::seq(Vec::new()),
+        );
+        assert_eq!(short.label, "repo.find(id)?");
     }
 
     #[test]

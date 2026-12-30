@@ -7,8 +7,9 @@ mod butterfly;
 mod outcome;
 
 pub use business_flow::{
-    BusinessFlowView, DecisionTreeNode, FlowPhase, FlowSnapshotBundle, SequenceEvent,
-    business_flow_view, business_flow_view_from_icfg, decision_tree_text, is_business_entry_kind,
+    BusinessFlowView, DecisionTreeNode, EntryRiskFlags, FLOW_SNAPSHOT_SCHEMA, FLOW_TASK_LIMIT,
+    FlowPhase, FlowSnapshotBundle, SequenceEvent, business_flow_view, business_flow_view_from_icfg,
+    decision_tree_text, enrich_flow_entry_facts, is_business_entry_kind,
 };
 pub use butterfly::{ButterflyEdge, ButterflyOptions, ButterflyView, butterfly_view};
 pub use outcome::{

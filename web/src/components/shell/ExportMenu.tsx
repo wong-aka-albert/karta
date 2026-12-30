@@ -18,8 +18,10 @@ import {
   EXPORT_EXTENSIONS,
   EXPORT_FORMATS,
   EXPORT_FORMAT_LABELS,
+  exportDegradationNotice,
   exportParams,
   markdownFence,
+  withExportNotice,
 } from "../../state/exportParams";
 
 interface Props {
@@ -44,7 +46,10 @@ export function ExportMenuItems({ client, recipe, onDone }: Props) {
     setStatus(null);
     try {
       const document = await client.exportDiagram(exportParams(recipe, format));
-      const text = action === "fence" ? markdownFence(recipe, format, document.content) : document.content;
+      const notice = exportDegradationNotice(recipe);
+      const text = action === "fence"
+        ? markdownFence(recipe, format, document.content)
+        : withExportNotice(format, document.content, notice);
       const label = `${EXPORT_FORMAT_LABELS[format]} · ${document.node_count} 节点 / ${document.edge_count} 边`;
       if (action === "download") {
         download(`${document.view}.${EXPORT_EXTENSIONS[format]}`, text);
@@ -59,6 +64,9 @@ export function ExportMenuItems({ client, recipe, onDone }: Props) {
       }
       if (document.truncated) {
         setStatus((current) => `${current ?? ""} · 已按预算截断`.trim());
+      }
+      if (notice) {
+        setStatus((current) => `${current ?? ""} · ${notice}`.trim());
       }
       onDone?.();
     } catch (error) {

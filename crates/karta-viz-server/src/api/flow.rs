@@ -6,7 +6,7 @@ use karta_analysis::flow::{FlowLaneGranularity, FlowOptions};
 use karta_analysis::{AnalysisMode, IcfgBuildOptions, build_business_icfg};
 use karta_view::{
     BusinessFlowView, FlowSnapshotBundle, business_flow_view, business_flow_view_from_icfg,
-    is_business_entry_kind,
+    enrich_flow_entry_facts, is_business_entry_kind,
 };
 use serde_json::Value;
 
@@ -158,7 +158,13 @@ impl Bridge {
             Some(token) => Some(self.resolve_entry(snapshot, &token)?),
             None => None,
         };
-        let view = self.build_flow_view(snapshot, entry.as_deref(), &options, &expanded, mode);
+        let mut view = self.build_flow_view(snapshot, entry.as_deref(), &options, &expanded, mode);
+        enrich_flow_entry_facts(
+            &mut view,
+            &snapshot.graph,
+            &options.filters,
+            snapshot.flow_snapshot_bundle(),
+        );
         Ok(ApiResponse::json(200, view))
     }
 
@@ -194,6 +200,9 @@ impl Bridge {
                 view.upgrade_hint = Some(format!(
                     "已装载 {snapshots} 个预构 ICFG 快照;传入 entry 命中后返回 cached_snapshot"
                 ));
+            } else if snapshot.has_outdated_flow_snapshots() {
+                view.upgrade_hint =
+                    Some("流程快照版本过旧，默认请求不命中；重新生成批快照可恢复缓存".into());
             }
             return view;
         };
@@ -249,6 +258,9 @@ impl Bridge {
             view.source_stale_warning = self.flow_stale_warning(snapshot, &view);
             if let Some(reason) = snapshot_skip {
                 view.upgrade_hint = Some(format!("本次未复用预构快照(已按请求口径构建):{reason}"));
+            } else if snapshot.has_outdated_flow_snapshots() {
+                view.upgrade_hint =
+                    Some("流程快照版本过旧，已现场构建；重新生成批快照可恢复缓存".into());
             }
             return view;
         }
@@ -264,6 +276,9 @@ impl Bridge {
             view.upgrade_hint = Some(format!(
                 "本次未复用预构快照(已按请求口径构建);注入 CFG 降级器可升级为 full_icfg:{reason}"
             ));
+        } else if snapshot.has_outdated_flow_snapshots() {
+            view.upgrade_hint =
+                Some("流程快照版本过旧，已现场构建；重新生成批快照可恢复缓存".into());
         }
         view
     }

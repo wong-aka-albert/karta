@@ -35,9 +35,18 @@ export function wheelZoomFactor(deltaY: number): number {
   return deltaY < 0 ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP;
 }
 
-/** 把倍率作用到当前格子尺寸，并夹在视图允许的最小/最大值之间。 */
+/**
+ * 把倍率作用到当前格子尺寸，并夹在视图允许的最小/最大值之间。
+ *
+ * 格子尺寸是整数 px，低倍率时 12% 的步长不足 1px（例如 4 / 1.12 = 3.57 → round 4），
+ * 单纯四舍五入会在 4px 形成死区：继续滚轮既缩不小也放不大。这里保证只要还没到
+ * min/max，单次滚轮至少沿目标方向前进 1px；仍保留倍率在常规尺寸下的平滑步进。
+ */
 export function scaledCanvasZoom(current: number, factor: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(current * factor)));
+  const rounded = Math.round(current * factor);
+  if (factor > 1) return Math.min(max, Math.max(rounded, Math.floor(current) + 1));
+  if (factor < 1) return Math.max(min, Math.min(rounded, Math.ceil(current) - 1));
+  return Math.max(min, Math.min(max, rounded));
 }
 
 /**

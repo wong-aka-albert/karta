@@ -57,6 +57,13 @@ describe("DataClient 参数投影", () => {
     });
   });
 
+  it("蝴蝶流默认保留完整关系集合，避免枢纽候选与邻域口径脱节", () => {
+    const recipe = defaultRecipe();
+    expect(butterflyParams(recipe).relations).toEqual([...recipe.filters.relations]);
+    expect(butterflyParams(recipe).relations).toContain("references");
+    expect(butterflyParams(recipe).relations).not.toEqual(["calls"]);
+  });
+
   it("蝴蝶流传递焦点、深度、关系与类型镜头", () => {
     const recipe = defaultRecipe();
     recipe.focus = "src/lib.rs::run";
@@ -75,8 +82,11 @@ describe("DataClient 参数投影", () => {
     expect(butterflyParams(recipe).type_only).toBe(true);
   });
 
-  it("业务流程参数保留独立默认值：ICFG 预算 + 串联前端 + 纯工具开关", () => {
+  it("业务流程参数保留独立默认值：ICFG 预算 + 串联前端 + 纯工具开关 + 仅 L3 带入口与展开函数", () => {
     const recipe = defaultRecipe();
+    recipe.focus = "src/lib.rs::main";
+    expect(flowParams(recipe).entry).toBeNull();
+    recipe.flowLevel = "entry";
     recipe.focus = "src/lib.rs::main";
     expect(flowParams(recipe)).toEqual({
       hide_tests: true,
@@ -104,6 +114,10 @@ describe("DataClient 参数投影", () => {
     recipe.focus = "endpoint:http:GET:/api/users/{param}";
     expect(flowParams(recipe).entry).toBe("endpoint:http:GET:/api/users/{param}");
     expect(flowParams(recipe).relations).toEqual(["calls"]);
+    expect(flowParams(recipe, ["z::helper", "a::util"])).toMatchObject({
+      expanded: ["a::util", "z::helper"],
+    });
+    expect(flowParams(recipe)).not.toHaveProperty("expanded");
   });
 
   it("契约视图只传两条跨端边，协议空数组表示全部，隐藏旧筛选固定关闭", () => {
@@ -236,15 +250,14 @@ describe("DataClient 参数投影", () => {
     expect(dataModelParams({ ...base, view: "data_model", dataDisplay: "table", dataFocusTable: "table:orders" }).focus_table)
       .toBeNull();
 
-    const contractBaseline = contractParams({ ...base, view: "contracts" });
-    expect(contractParams({ ...base, view: "contracts", contractSearch: "orders" })).toEqual(contractBaseline);
-    expect(contractParams({ ...base, view: "contracts", contractGroup: "contract-group:http:/api" }))
+    const contractBaseline = contractParams(base);
+    expect(contractParams({ ...base, contractSearch: "orders" })).toEqual(contractBaseline);
+    expect(contractParams({ ...base, contractGroup: "contract-group:http:/api" }))
       .toEqual(contractBaseline);
 
-    const eventBaseline = eventsParams({ ...base, view: "events" });
+    const eventBaseline = eventsParams(base);
     expect(eventsParams({
       ...base,
-      view: "events",
       eventsSearch: "order.created",
       eventChannel: "event:kafka:order.created",
     })).toEqual(eventBaseline);

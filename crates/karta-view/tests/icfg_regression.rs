@@ -211,6 +211,16 @@ fn set_facts(graph: &mut Graph, facts: FlowFileFacts) {
 }
 
 fn build(graph: &Graph, program: Program, entry: &str, max_nodes: usize) -> BusinessIcfg {
+    build_expanded(graph, program, entry, max_nodes, &[])
+}
+
+fn build_expanded(
+    graph: &Graph,
+    program: Program,
+    entry: &str,
+    max_nodes: usize,
+    expanded: &[&str],
+) -> BusinessIcfg {
     let mut registry = CfgExtractorRegistry::new();
     registry.register(Box::new(ProgramExtractor { program }));
     let options = IcfgBuildOptions {
@@ -219,7 +229,7 @@ fn build(graph: &Graph, program: Program, entry: &str, max_nodes: usize) -> Busi
             include_callers: false,
             ..karta_analysis::flow::FlowOptions::default()
         },
-        ..IcfgBuildOptions::default()
+        expanded_fn_ids: expanded.iter().map(|id| (*id).to_string()).collect(),
     };
     build_business_icfg(
         graph,
@@ -288,7 +298,7 @@ fn plain_return_callee_returns_to_caller() {
             (CfgNodeKind::EarlyExit, 12, "return value"),
         ],
     );
-    let icfg = build(&graph, program, "handler", 180);
+    let icfg = build_expanded(&graph, program, "handler", 180, &["helper"]);
 
     // 辅助函数的 `return value;` 是函数返回点，必须接回调用方后续节点。
     assert!(
@@ -373,7 +383,7 @@ fn successful_bare_return_is_not_a_fake_500() {
             (CfgNodeKind::EarlyExit, 32, "return value"),
         ],
     );
-    let icfg = build(&graph, program, "handler", 180);
+    let icfg = build_expanded(&graph, program, "handler", 180, &["helper"]);
 
     let ret = icfg
         .node("handler#n2")
@@ -433,7 +443,13 @@ fn multiple_callees_share_return_targets() {
             (CfgNodeKind::EarlyExit, 32, "return b"),
         ],
     );
-    let icfg = build(&graph, program, "handler", 180);
+    let icfg = build_expanded(
+        &graph,
+        program,
+        "handler",
+        180,
+        &["impl_a::save", "impl_b::save"],
+    );
 
     let returns: Vec<&IcfgEdge> = icfg
         .edges
@@ -571,7 +587,8 @@ fn node_budget_is_a_real_upper_bound() {
         );
         program = program.normal_exit(name);
     }
-    let icfg = build(&graph, program, "f0", 18);
+    let expanded: Vec<&str> = names.iter().skip(1).map(String::as_str).collect();
+    let icfg = build_expanded(&graph, program, "f0", 18, &expanded);
 
     assert!(icfg.truncated, "预算命中必须标截断");
     assert_eq!(icfg.truncate_reason.as_deref(), Some("max_nodes"));
@@ -682,7 +699,7 @@ fn mutual_recursion_marks_only_the_closing_edge_as_back_edge() {
         ],
     );
     program = program.normal_exit("b");
-    let icfg = build(&graph, program, "a", 180);
+    let icfg = build_expanded(&graph, program, "a", 180, &["b"]);
 
     let back: Vec<&IcfgEdge> = icfg
         .edges
@@ -1363,7 +1380,13 @@ fn self_invocation_bypasses_transaction_proxy() {
         ],
     );
     program = program.normal_exit("OrderService::inner");
-    let mut icfg = build(&graph, program, "OrderService::outer", 180);
+    let mut icfg = build_expanded(
+        &graph,
+        program,
+        "OrderService::outer",
+        180,
+        &["OrderService::inner"],
+    );
 
     assert!(
         !icfg
@@ -1499,8 +1522,8 @@ fn folded_utility_keeps_caller_continuation_reachable() {
     assert!(
         icfg.edges
             .iter()
-            .any(|edge| edge.src == "pure#exit:normal" && edge.dst == "handler#n1"),
-        "折叠片段必须把控制权交回调用方后续节点: {:#?}",
+            .any(|edge| edge.src == "pure#folded" && edge.dst == "handler#n1"),
+        "折叠摘要卡必须把控制权交回调用方后续节点: {:#?}",
         icfg.edges
     );
     let visible = reachable(&icfg);

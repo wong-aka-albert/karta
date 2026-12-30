@@ -160,6 +160,7 @@ pub(crate) fn extract(file: &SourceFile<'_>, existing: &FileFragment) -> FlowFil
         std::mem::take(&mut sink.facts),
         std::mem::take(&mut sink.throws),
         file.path,
+        file.language,
     );
     output.call_modalities = collect_call_modalities(&sink.cond, existing);
     output.normalize();
@@ -1498,7 +1499,11 @@ impl Sink {
             let broker = event_broker(receiver);
             let topic = args
                 .iter()
-                .find_map(|span| window.literal(*span))
+                .find_map(|span| {
+                    window
+                        .literal(*span)
+                        .or_else(|| object_topic_literal(window.raw(*span)))
+                })
                 .filter(|value| canonical_event_topic(value).is_some())
                 .or_else(|| event_class_name(&window.source));
             let resource = topic
@@ -1783,6 +1788,130 @@ fn is_event_publish(name: &str, receiver: &str) -> bool {
         "send" | "emit" | "dispatch" | "emitasync" | "sendasync" => is_bus_receiver(receiver),
         _ => false,
     }
+}
+
+/// 对象字面量发布参数里的顶层 `topic` 字符串值（kafkajs `producer.send({ topic, messages })`）。
+///
+/// 只接受顶层的 `topic: "..."` / `'...'` / 静态模板字面量；动态表达式、计算属性、
+/// 嵌套对象里的同名键都不猜，保持"宁漏不猜"。
+fn object_topic_literal(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
+        return None;
+    }
+    let mut cursor = 1usize;
+    loop {
+        while cursor < bytes.len() && (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b',')
+        {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] == b'}' {
+            return None;
+        }
+        let key = if matches!(bytes[cursor], b'"' | b'\'') {
+            let (value, next) = parse_quoted_literal(text, cursor)?;
+            cursor = next;
+            value
+        } else {
+            let (ident, end) = text::read_ident(text, cursor)?;
+            cursor = end;
+            ident.to_string()
+        };
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b':') {
+            return None;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if key == "topic" {
+            let (value, _) = parse_quoted_literal(text, cursor)?;
+            return Some(value);
+        }
+        cursor = skip_object_value(bytes, cursor)?;
+    }
+}
+
+/// 解析一个无插值字符串字面量（`'` / `"` / 静态反引号），返回解码前的原文与收尾后位置。
+fn parse_quoted_literal(text: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.get(start)?;
+    if !matches!(quote, b'"' | b'\'' | b'`') {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if byte == quote {
+            let value = text.get(start + 1..index)?;
+            if quote == b'`' && value.contains("${") {
+                return None;
+            }
+            return Some((value.trim().to_string(), index + 1));
+        }
+        // 普通单/双引号字符串不能跨行；模板字面量可以，但静态模板里也只看原文。
+        if quote != b'`' && (byte == b'\n' || byte == b'\r') {
+            return None;
+        }
+        index += 1;
+    }
+    None
+}
+
+/// 跳过对象属性值：跟踪嵌套括号与字符串，停在顶层的 `,` 或对象收尾 `}`。
+fn skip_object_value(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if matches!(byte, b'"' | b'\'' | b'`') {
+            let quote = byte;
+            index += 1;
+            let mut escaped = false;
+            while index < bytes.len() {
+                let inner = bytes[index];
+                if escaped {
+                    escaped = false;
+                } else if inner == b'\\' {
+                    escaped = true;
+                } else if inner == quote {
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'}' => {
+                if depth == 0 {
+                    return Some(index);
+                }
+                depth -= 1;
+            }
+            b',' if depth == 0 => return Some(index),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
 }
 
 /// 从接收者推断协议家族(不带 SDK 名)。
@@ -4321,8 +4450,42 @@ fn collect_thread_locals(language: Language, code_lines: &[&str]) -> BTreeSet<St
 // 收尾
 // ---------------------------------------------------------------------------
 
+/// Python DB-API（psycopg2/sqlite3 等）默认不开 autocommit：显式 `conn.commit()` /
+/// `rollback()` 关闭的是由本函数第一条数据库语句隐式开启的事务。源码里没有
+/// `begin()` 时，在最早的无条件数据库操作前补一条隐式 `TxBegin`，供 ICFG 推导
+/// `tx_scope`；有显式 begin 或没有 commit/rollback 的函数一律不补。
+fn synthesize_python_implicit_transaction(group: &mut Vec<Fact>, fn_id: &str) {
+    if group.iter().any(|fact| fact.kind == EffectKind::TxBegin) {
+        return;
+    }
+    let has_end = group
+        .iter()
+        .any(|fact| matches!(fact.kind, EffectKind::TxCommit | EffectKind::TxRollback));
+    if !has_end {
+        return;
+    }
+    let Some(first) = group
+        .iter()
+        .filter(|fact| {
+            !fact.conditional && matches!(fact.kind, EffectKind::DbRead | EffectKind::DbWrite)
+        })
+        .min_by_key(|fact| (fact.line, fact.kind, fact.resource.as_str()))
+        .map(|fact| fact.line)
+    else {
+        return;
+    };
+    let mut begin = Fact::effect(fn_id, EffectKind::TxBegin, String::new(), first, false);
+    begin.transaction_id = Some(fn_id.to_string());
+    group.push(begin);
+}
+
 /// 按函数归并事实、回填事务逃逸与 Outbox 标记,再统一排序去重。
-fn finish(mut facts: Vec<Fact>, mut throws: Vec<MayThrowFact>, path: &str) -> FlowFileFacts {
+fn finish(
+    mut facts: Vec<Fact>,
+    mut throws: Vec<MayThrowFact>,
+    path: &str,
+    language: Language,
+) -> FlowFileFacts {
     for fact in &mut throws {
         if fact.file.is_empty() {
             fact.file = path.to_string();
@@ -4334,9 +4497,16 @@ fn finish(mut facts: Vec<Fact>, mut throws: Vec<MayThrowFact>, path: &str) -> Fl
     }
     let mut raw_effects = Vec::new();
     for (fn_id, mut group) in grouped {
+        if language == Language::Python {
+            synthesize_python_implicit_transaction(&mut group, &fn_id);
+        }
         group.sort_by(|left, right| {
             left.line
                 .cmp(&right.line)
+                // 同一行先开事务再记录读写，避免把隐式事务内的第一条语句记成事务外。
+                .then_with(|| {
+                    (left.kind != EffectKind::TxBegin).cmp(&(right.kind != EffectKind::TxBegin))
+                })
                 .then_with(|| left.kind.cmp(&right.kind))
                 .then_with(|| left.resource.cmp(&right.resource))
         });
@@ -6388,5 +6558,96 @@ func register(r *gin.Engine, h Handler) {
                 .any(|state| state.0 == 3 && state.1 == StateScope::Session),
             "{ts_states:?}"
         );
+    }
+
+    #[test]
+    fn ts_kafkajs_send_object_extracts_top_level_topic_literal() {
+        let source = r#"async function create(producer: Producer, topicVar: string) {
+  await producer.send({ topic: "order.created", messages: [{ value: "x" }] });
+  await producer.send({ messages: [], topic: 'order.cancelled' });
+  await producer.send({ topic: topicVar, messages: [] });
+}"#;
+        let facts = run(
+            Language::TypeScript,
+            source,
+            vec![function(
+                "src/order.ts::create",
+                1,
+                5,
+                "async function create(producer: Producer, topicVar: string)",
+            )],
+        );
+        let mut emitted: Vec<(u32, &str)> = facts
+            .raw_effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::EventEmit)
+            .map(|effect| (effect.line, effect.resource.as_str()))
+            .collect();
+        emitted.sort_by_key(|(line, _)| *line);
+        assert_eq!(
+            emitted,
+            vec![
+                (2, "event:bus:order.created"),
+                (3, "event:bus:order.cancelled"),
+                (4, ""),
+            ],
+            "只提取对象顶层静态 topic，动态主题保留发布事实但资源未知:{:?}",
+            effects(&facts)
+        );
+    }
+
+    #[test]
+    fn python_commit_without_begin_synthesizes_implicit_transaction_scope() {
+        let source = r#"def capture(conn, cursor, order_id):
+    cursor.execute("SELECT total_cents FROM orders WHERE id = %s", (order_id,))
+    cursor.execute("UPDATE orders SET payment_status = 'paid' WHERE id = %s", (order_id,))
+    conn.commit()
+
+def explicit(conn, cursor):
+    conn.begin()
+    cursor.execute("DELETE FROM sessions")
+    conn.commit()
+
+def commit_only(conn):
+    conn.commit()
+"#;
+        let facts = run(
+            Language::Python,
+            source,
+            vec![
+                function(
+                    "src/pay.py::capture",
+                    1,
+                    4,
+                    "def capture(conn, cursor, order_id)",
+                ),
+                function("src/pay.py::explicit", 6, 9, "def explicit(conn, cursor)"),
+                function("src/pay.py::commit_only", 11, 12, "def commit_only(conn)"),
+            ],
+        );
+        let starts: Vec<(u32, &str)> = facts
+            .raw_effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::TxBegin)
+            .map(|effect| (effect.line, effect.fn_id.as_str()))
+            .collect();
+        assert_eq!(
+            starts,
+            vec![(2, "src/pay.py::capture"), (7, "src/pay.py::explicit")],
+            "仅无显式 begin 且有 commit 的 DB-API 函数补隐式事务:{:?}",
+            effects(&facts)
+        );
+        let capture_begin = facts
+            .raw_effects
+            .iter()
+            .find(|effect| {
+                effect.kind == EffectKind::TxBegin && effect.fn_id == "src/pay.py::capture"
+            })
+            .expect("implicit TxBegin");
+        assert_eq!(
+            capture_begin.transaction_id.as_deref(),
+            Some("src/pay.py::capture")
+        );
+        assert!(!capture_begin.auto_commit_on_return);
     }
 }

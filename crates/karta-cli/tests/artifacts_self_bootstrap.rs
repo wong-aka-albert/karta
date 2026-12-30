@@ -377,13 +377,12 @@ fn mcp_tools_of_this_repository_are_all_discovered() {
     assert_ne!(handled.dst, dispatcher.id);
 }
 
-/// 工作区根 `karta.arch.toml` 的 v2 单元清单（33 个领域，声明顺序无关）。
+/// 工作区根 `karta.arch.toml` 的 v2 单元清单（31 个领域，声明顺序无关）。
 ///
 /// 组成：18 个仓级/语言/制品/宿主领域、2 个纯分组容器（`core`/`parsers`，无直接文件），以及
-/// T5/T6 前端分域后的 11 个新领域（`web_api`/`web_workers`/`web_state`/`web_layout`/`web_shell`
-/// 五个底座与各平级 Web 视图域（含 `web_contracts`/`web_data_model`/`web_events`）
-/// 六个视图域；`web` 仍是装配壳）。
-const EXPECTED_DOMAINS: [&str; 33] = [
+/// 前端分域后的 11 个领域（`web_api`/`web_workers`/`web_state`/`web_layout`/`web_shell`
+/// 五个底座与六个平级 Web 视图域；原 `web_contracts`/`web_events` 已并入 `web_flow`；`web` 仍是装配壳）。
+const EXPECTED_DOMAINS: [&str; 31] = [
     "core",
     "parsers",
     "model",
@@ -409,9 +408,7 @@ const EXPECTED_DOMAINS: [&str; 33] = [
     "web_shell",
     "web_arch",
     "web_dsm",
-    "web_contracts",
     "web_data_model",
-    "web_events",
     "web_explore",
     "web_domains",
     "web_flow",
@@ -422,7 +419,7 @@ const EXPECTED_DOMAINS: [&str; 33] = [
 /// 纯逻辑分组容器:只为子域提供 `parent` 层级，本身不直接匹配文件。
 const PURE_CONTAINERS: [&str; 2] = ["core", "parsers"];
 
-/// 根配置的声明域参照(33 个领域);编译期嵌入,配置改动会触发测试重编译。
+/// 根配置的声明域参照(31 个领域);编译期嵌入,配置改动会触发测试重编译。
 const ROOT_ARCH_SPEC: &str = include_str!("../../../karta.arch.toml");
 
 /// 真实本仓图 + 根 `karta.arch.toml` 的声明域一致性门禁。
@@ -529,12 +526,10 @@ fn root_arch_spec_maps_the_real_repository_into_declared_domains() {
         ("web/src/components/shell/GraphStage.tsx", "web_shell"),
         ("web/src/views/arch/ArchView.tsx", "web_arch"),
         ("web/src/views/dsm/DsmView.tsx", "web_dsm"),
-        ("web/src/views/contracts/ContractsView.tsx", "web_contracts"),
         (
             "web/src/views/data-model/DataModelView.tsx",
             "web_data_model",
         ),
-        ("web/src/views/events/EventsView.tsx", "web_events"),
         ("web/src/views/explore/ButterflyView.tsx", "web_explore"),
         ("web/src/views/explore/PathQueryPane.tsx", "web_explore"),
         (

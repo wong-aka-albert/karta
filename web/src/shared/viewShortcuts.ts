@@ -69,7 +69,14 @@ export function flowFromHandler(
   handler: ContractPartyNode | null,
 ): ViewRecipe | null {
   if (!handler || !isFlowEntryHandler(handler)) return null;
-  return { ...recipe, view: "flow", focus: handler.id };
+  return {
+    ...recipe,
+    view: "flow",
+    flowLevel: "entry",
+    flowGroup: null,
+    flowTopic: null,
+    focus: handler.id,
+  };
 }
 
 /**
@@ -84,7 +91,14 @@ export function flowFromEventConsumer(
 ): ViewRecipe | null {
   if (!party || party.side !== "consumer") return null;
   if (party.kind !== "function" && party.kind !== "method") return null;
-  return { ...recipe, view: "flow", focus: party.id };
+  return {
+    ...recipe,
+    view: "flow",
+    flowLevel: "entry",
+    flowGroup: null,
+    flowTopic: null,
+    focus: party.id,
+  };
 }
 
 /**
@@ -100,14 +114,21 @@ export function dataModelFromTable(
   return { ...recipe, view: "data_model", dataDisplay: "table", dataFocusTable };
 }
 
-/** 接口契约事件资源 → 异步事件通道目录，并聚焦对应通道。 */
+/** 接口契约事件资源 → 统一 Flow 的异步事件拓扑，并聚焦对应通道。 */
 export function eventsFromChannel(
   recipe: ViewRecipe,
   channel: string | null | undefined,
 ): ViewRecipe | null {
-  const eventChannel = channel?.trim();
-  if (!eventChannel) return null;
-  return { ...recipe, view: "events", eventChannel };
+  const flowTopic = channel?.trim();
+  if (!flowTopic) return null;
+  return {
+    ...recipe,
+    view: "flow",
+    flowLevel: "events",
+    flowGroup: null,
+    flowTopic,
+    focus: null,
+  };
 }
 
 export { isFlowEntryHandler };

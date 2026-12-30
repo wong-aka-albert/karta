@@ -2155,6 +2155,8 @@ fn write_flow_bundle(dir: &TempDir, entry: &str, node_id: &str) {
             signature: None,
             reachable_groups: 1,
             out_degree: 1,
+            has_write_effect: false,
+            has_consistency_risk: false,
         }),
         ..BusinessFlowView::default()
     };
@@ -2254,6 +2256,57 @@ fn flow_api_serves_cached_snapshot_from_workspace_file() {
     );
     assert_eq!(status, 200);
     assert_eq!(live["analysis_mode"], "degraded_summary_only");
+}
+
+#[test]
+fn outdated_schema_flow_snapshots_are_parsed_but_never_served_by_default() {
+    let (dir, graph, _manifest) = flow_fixture_parts();
+    let entry = "endpoint:http:GET:/api/orders";
+    write_flow_snapshot(&dir, entry);
+    let path = dir
+        .path()
+        .join(".karta")
+        .join(crate::bridge::FLOW_SNAPSHOT_FILE);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["schema"] = serde_json::json!(1);
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let bridge = flow_snapshot_bridge(&dir, &graph, IndexManifest::new(&root, "rust"));
+    assert_eq!(bridge.flow_snapshot_count(), 0, "旧 schema 不计入可用缓存");
+    assert!(bridge.has_outdated_flow_snapshots());
+    let server = bridge.spawn(0).unwrap();
+    let address = server.local_addr();
+
+    let (status, view) = request(
+        address,
+        "GET",
+        "/api/view/flow?entry=endpoint:http:GET:/api/orders",
+        "",
+    );
+    assert_eq!(status, 200, "{view}");
+    assert_ne!(view["analysis_mode"], "cached_snapshot", "{view}");
+    assert!(
+        !view["icfg_nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["id"] == "snapshot::entry")),
+        "旧 schema 快照不能被默认请求静默命中: {view}"
+    );
+    assert!(
+        view["upgrade_hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("过旧") && hint.contains("重新生成")),
+        "{view}"
+    );
+
+    let (status, overview) = request(address, "GET", "/api/view/flow", "");
+    assert_eq!(status, 200, "{overview}");
+    assert!(
+        overview["upgrade_hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("过旧")),
+        "{overview}"
+    );
 }
 
 #[test]
@@ -2388,7 +2441,7 @@ fn batch_flow_snapshots_builds_bundle_and_caps_entries() {
         "{\"entries\":[\"endpoint:http:GET:/api/orders\",\"event:kafka:order.created\"]}",
     );
     assert_eq!(status, 200, "{bundle}");
-    assert_eq!(bundle["schema"], 1);
+    assert_eq!(bundle["schema"], 2);
     assert_eq!(
         bundle["views"]["endpoint:http:GET:/api/orders"]["entry"]["id"],
         "endpoint:http:GET:/api/orders"

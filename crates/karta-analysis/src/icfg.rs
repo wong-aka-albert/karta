@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::cfg::{
-    BusinessCfg, CfgEdgeKind as ProviderEdgeKind, CfgExtractorRegistry,
+    BranchSemantic, BusinessCfg, CfgEdgeKind as ProviderEdgeKind, CfgExtractorRegistry,
     CfgNodeKind as ProviderNodeKind, FnCfgTarget,
 };
 use crate::flow::{FlowEdgeKind, FlowOptions, entry_flow_view};
@@ -191,6 +191,16 @@ pub enum IcfgEdgeKind {
     BackEdge,
 }
 
+/// 语义压缩合并前的原始节点位置；供前端源码核实与悬停。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergedSpan {
+    pub id: String,
+    pub label: String,
+    pub file: String,
+    pub line: u32,
+}
+
 /// 业务流节点，字段直接供四种前端投影与 MCP 使用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -210,6 +220,12 @@ pub struct IcfgNode {
     pub dispatch_provenance: Option<DispatchProvenance>,
     /// 早退/异常出口抛出的异常类型（来自 `MayThrowFact`；`throw new IOException(…)` → `IOException`）。
     pub exception_type: Option<String>,
+    /// 被折叠调用可展开到的被调函数稳定 ID；`None` 表示不可继续展开。
+    pub expand_target: Option<String>,
+    /// 在所有可达路径上唯一归属的事务 `TxBegin` 节点 ID；歧义或事务外为 `None`。
+    pub tx_scope: Option<String>,
+    /// 语义压缩后的原始节点列表（首项即本节点自身）；未合并时为空。
+    pub merged_spans: Vec<MergedSpan>,
 }
 
 impl Default for IcfgNode {
@@ -229,6 +245,9 @@ impl Default for IcfgNode {
             folded_pure: false,
             dispatch_provenance: None,
             exception_type: None,
+            expand_target: None,
+            tx_scope: None,
+            merged_spans: Vec::new(),
         }
     }
 }
@@ -535,6 +554,9 @@ pub fn build_summary_icfg(graph: &Graph, entry: &str, options: &FlowOptions) -> 
             folded_pure: node.is_utility,
             dispatch_provenance: None,
             exception_type: None,
+            expand_target: None,
+            tx_scope: None,
+            merged_spans: Vec::new(),
         });
     }
     for step in legacy.steps {
@@ -656,6 +678,18 @@ struct IcfgBuilder<'a> {
     truncate_reason: Option<String>,
 }
 
+fn error_check_edge_label(cfg: &BusinessCfg, src: &str, kind: ProviderEdgeKind) -> Option<String> {
+    let branch = cfg.nodes.iter().find(|node| node.id == src)?;
+    if branch.branch_semantic != Some(BranchSemantic::ErrorCheck) || !branch.label.ends_with('?') {
+        return None;
+    }
+    match kind {
+        ProviderEdgeKind::BranchTrue => Some("失败".to_string()),
+        ProviderEdgeKind::BranchFalse => Some("正常".to_string()),
+        _ => None,
+    }
+}
+
 impl IcfgBuilder<'_> {
     fn build(&mut self, entry: &str) -> BusinessIcfg {
         let roots: Vec<String> = match self.graph.node(entry).map(|node| node.kind) {
@@ -745,18 +779,21 @@ impl IcfgBuilder<'_> {
                 edge.relation == Relation::Calls && edge.scope == karta_model::EdgeScope::Production
             });
             let must_truncate = depth >= max_depth && has_children;
+            let expanded = self.options.expanded_fn_ids.contains(&fn_id);
             let summary_pure = self
                 .graph
                 .flow_index
                 .as_ref()
                 .and_then(|flow| flow.summary(&fn_id))
                 .is_some_and(|summary| summary.is_pure_utility)
-                && !self.options.expanded_fn_ids.contains(&fn_id);
+                && !expanded;
+            // 默认折叠跨函数调用：只有入口根函数与用户显式展开的目标加载完整 CFG。
+            let fold_summary = summary_pure || (depth > 0 && !expanded);
             let candidate = if must_truncate {
                 self.note_truncation("max_depth");
                 self.truncated_fragment(node)
-            } else if summary_pure {
-                self.folded_fragment(node)
+            } else if fold_summary {
+                self.folded_fragment(node, summary_pure)
             } else {
                 self.load_fragment(node)
             };
@@ -773,7 +810,7 @@ impl IcfgBuilder<'_> {
             self.fragments.insert(fn_id.clone(), candidate);
             // 折叠摘要与深度截断都不再展开子函数:折叠片段没有 `CallSite`,
             // 继续展开只会得到无法接线的孤立子图碎片。
-            if must_truncate || summary_pure {
+            if must_truncate || fold_summary {
                 continue;
             }
             let mut children: Vec<&karta_model::Edge> = self
@@ -1060,38 +1097,23 @@ impl IcfgBuilder<'_> {
         }
     }
 
-    fn folded_fragment(&self, node: &Node) -> IcfgFragment {
-        let exit = format!("{}#exit:normal", node.id);
+    /// 单张折叠调用摘要卡：既是该函数片段的入口也是返回终端，不伪造内部 `NormalExit`。
+    fn folded_fragment(&self, node: &Node, pure_utility: bool) -> IcfgFragment {
         IcfgFragment {
-            nodes: vec![
-                IcfgNode {
-                    id: format!("{}#entry", node.id),
-                    label: node.label.clone(),
-                    kind: IcfgNodeKind::Entry,
-                    fn_id: Some(node.id.clone()),
-                    file: node.file.clone(),
-                    line: node.line,
-                    folded_pure: true,
-                    ..IcfgNode::default()
-                },
-                IcfgNode {
-                    id: exit.clone(),
-                    label: "200 OK".into(),
-                    kind: IcfgNodeKind::NormalExit,
-                    fn_id: Some(node.id.clone()),
-                    file: node.file.clone(),
-                    line: node.end_line,
-                    http_status: Some(200),
-                    folded_pure: true,
-                    ..IcfgNode::default()
-                },
-            ],
-            edges: vec![IcfgEdge {
-                src: format!("{}#entry", node.id),
-                dst: exit,
-                kind: IcfgEdgeKind::Return,
-                ..IcfgEdge::default()
+            nodes: vec![IcfgNode {
+                id: format!("{}#folded", node.id),
+                label: node.label.clone(),
+                kind: IcfgNodeKind::CallSite,
+                lane: FlowLaneKind::Domain,
+                fn_id: Some(node.id.clone()),
+                file: node.file.clone(),
+                line: node.line,
+                effects: self.summary_effects(&node.id),
+                folded_pure: pure_utility,
+                expand_target: Some(node.id.clone()),
+                ..IcfgNode::default()
             }],
+            edges: Vec::new(),
             focused_line_spans: Vec::new(),
         }
     }
@@ -1312,6 +1334,9 @@ impl IcfgBuilder<'_> {
                     .as_ref()
                     .map(|_| DispatchProvenance::LocalTypeInferred),
                 exception_type,
+                expand_target: None,
+                tx_scope: None,
+                merged_spans: Vec::new(),
             });
         }
         for edge in &cfg.edges {
@@ -1328,7 +1353,7 @@ impl IcfgBuilder<'_> {
                     ProviderEdgeKind::LoopBack => IcfgEdgeKind::BackEdge,
                     ProviderEdgeKind::Exception => IcfgEdgeKind::Exception,
                 },
-                label: None,
+                label: error_check_edge_label(cfg, &edge.src, edge.kind),
                 is_back_edge: edge.is_back_edge || edge.kind.is_back_edge(),
                 converges_to: None,
             });
@@ -1673,11 +1698,13 @@ impl IcfgBuilder<'_> {
             .iter()
             .filter(|node| {
                 node.fn_id.as_deref() == Some(fn_id)
-                    && match node.kind {
+                    && (match node.kind {
                         IcfgNodeKind::NormalExit | IcfgNodeKind::Truncated => true,
                         IcfgNodeKind::EarlyExit => !is_failure_exit(node),
+                        // 折叠调用摘要卡同时承担该被调函数的返回终端，等待接线到调用方后继。
+                        IcfgNodeKind::CallSite if node.expand_target.is_some() => true,
                         _ => false,
-                    }
+                    })
                     // finally/catch 之前的 EarlyExit 仍有过程内后继，不是函数返回点。
                     // 只排除同函数出边；此前已接好的跨过程 Return 不影响其它调用点。
                     && !icfg.edges.iter().any(|edge| {
@@ -2238,6 +2265,8 @@ fn matches_exception_rule(rules: &[String], thrown: &str) -> bool {
 #[derive(Debug, Clone)]
 struct TxFrame {
     id: String,
+    /// 开启本帧的 `TxBegin` 节点稳定 ID；仅 begin 帧持有，savepoint 继承外层。
+    begin_node: Option<String>,
     /// 开启帧的函数；`None` 表示无函数归属（合成/管道节点）。
     fn_id: Option<String>,
     propagation: TxPropagation,
@@ -2266,10 +2295,27 @@ impl TxStack {
         self.active.len()
     }
 
+    /// 当前活跃最内层事务作用域的 `TxBegin` 节点 ID。
+    ///
+    /// `NotSupported/Never/SUPPORTS(无外层)` 的 suppressed 帧遮蔽外层事务，返回 `None`；
+    /// SQL savepoint 继承所属 begin 节点，不产生新的作用域身份。
+    fn active_scope(&self) -> Option<String> {
+        for frame in self.active.iter().rev() {
+            if frame.suppressed {
+                return None;
+            }
+            if let Some(begin) = &frame.begin_node {
+                return Some(begin.clone());
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)] // 帧标志集中入参，避免调用点拼装漏项。
     fn push_frame(
         &mut self,
         id: String,
+        begin_node: Option<String>,
         fn_id: Option<&str>,
         propagation: TxPropagation,
         policy: TxPolicy,
@@ -2279,6 +2325,7 @@ impl TxStack {
     ) {
         self.active.push(TxFrame {
             id,
+            begin_node,
             fn_id: fn_id.map(str::to_string),
             propagation,
             policy,
@@ -2291,8 +2338,15 @@ impl TxStack {
     }
 
     /// 进入一个事务作用域，按 Spring 传播行为决定新建、加入还是挂起。
-    fn begin(&mut self, effect: &FlowEffect, node_index: usize, fn_id: Option<&str>) {
+    fn begin(
+        &mut self,
+        effect: &FlowEffect,
+        node_index: usize,
+        node_id: &str,
+        fn_id: Option<&str>,
+    ) {
         let id = frame_id(effect, node_index);
+        let begin_node = Some(node_id.to_string());
         let policy = TxPolicy::from_effect(effect);
         let propagation = effect.propagation;
         // 挂起帧遮蔽外层物理事务：Propagation 只看当前最近作用域是否活动，
@@ -2301,7 +2355,16 @@ impl TxStack {
         match propagation {
             // 挂起外层事务：作用域内的写立即提交，外层回滚不能抵消。
             TxPropagation::NotSupported => {
-                self.push_frame(id, fn_id, propagation, policy, false, false, true);
+                self.push_frame(
+                    id,
+                    begin_node.clone(),
+                    fn_id,
+                    propagation,
+                    policy,
+                    false,
+                    false,
+                    true,
+                );
             }
             TxPropagation::Never => {
                 if active {
@@ -2314,13 +2377,31 @@ impl TxStack {
                         "TransactionPropagationViolation: NEVER transaction {id} invoked inside an active transaction"
                     ));
                 }
-                self.push_frame(id, fn_id, propagation, policy, false, false, true);
+                self.push_frame(
+                    id,
+                    begin_node.clone(),
+                    fn_id,
+                    propagation,
+                    policy,
+                    false,
+                    false,
+                    true,
+                );
             }
             TxPropagation::Mandatory if !active => {
                 self.warnings.push(format!(
                     "TransactionPropagationViolation: MANDATORY transaction {id} has no enclosing transaction"
                 ));
-                self.push_frame(id, fn_id, propagation, policy, false, false, false);
+                self.push_frame(
+                    id,
+                    begin_node.clone(),
+                    fn_id,
+                    propagation,
+                    policy,
+                    false,
+                    false,
+                    false,
+                );
                 if let Some(frame) = self.active.last_mut() {
                     frame.rollback_only = true;
                 }
@@ -2334,15 +2415,42 @@ impl TxStack {
                 if active =>
             {
                 let savepoint = propagation == TxPropagation::Nested;
-                self.push_frame(id, fn_id, propagation, policy, true, savepoint, false);
+                self.push_frame(
+                    id,
+                    begin_node.clone(),
+                    fn_id,
+                    propagation,
+                    policy,
+                    true,
+                    savepoint,
+                    false,
+                );
             }
             // SUPPORTS 没有活动事务时按非事务方式执行，写入立即提交，
             // 而不是偷偷开启一个随后按作用域回滚的新事务。
             TxPropagation::Supports => {
-                self.push_frame(id, fn_id, propagation, policy, false, false, true);
+                self.push_frame(
+                    id,
+                    begin_node.clone(),
+                    fn_id,
+                    propagation,
+                    policy,
+                    false,
+                    false,
+                    true,
+                );
             }
             // `REQUIRES_NEW` 与其它传播在无外层事务时独立开启。
-            _ => self.push_frame(id, fn_id, propagation, policy, false, false, false),
+            _ => self.push_frame(
+                id,
+                begin_node,
+                fn_id,
+                propagation,
+                policy,
+                false,
+                false,
+                false,
+            ),
         }
     }
 
@@ -2354,7 +2462,20 @@ impl TxStack {
             .last()
             .map(|frame| frame.policy.clone())
             .unwrap_or_default();
-        self.push_frame(id, fn_id, effect.propagation, policy, true, true, false);
+        let begin_node = self
+            .active
+            .last()
+            .and_then(|frame| frame.begin_node.clone());
+        self.push_frame(
+            id,
+            begin_node,
+            fn_id,
+            effect.propagation,
+            policy,
+            true,
+            true,
+            false,
+        );
     }
 
     fn commit(&mut self, effects: &mut [FlowEffect]) {
@@ -2757,6 +2878,20 @@ pub fn replay_path(
     icfg: &BusinessIcfg,
     path: &[String],
 ) -> (Vec<FlowEffect>, Vec<(usize, usize)>, Vec<String>) {
+    let replay = replay_path_with_scopes(icfg, path);
+    (replay.effects, replay.origins, replay.warnings)
+}
+
+/// 单条路径重放结果：副作用、来源索引、告警与各节点唯一活跃事务作用域。
+struct PathReplayResult {
+    effects: Vec<FlowEffect>,
+    origins: Vec<(usize, usize)>,
+    warnings: Vec<String>,
+    node_scopes: BTreeMap<String, Option<String>>,
+}
+
+/// 与 [`replay_path`] 同源，同时返回路径上每个节点观察到的唯一活跃事务作用域。
+fn replay_path_with_scopes(icfg: &BusinessIcfg, path: &[String]) -> PathReplayResult {
     let indices: BTreeMap<&str, usize> = icfg
         .nodes
         .iter()
@@ -2764,6 +2899,7 @@ pub fn replay_path(
         .map(|(index, node)| (node.id.as_str(), index))
         .collect();
     let mut replay = PathReplay::default();
+    let mut scopes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (path_index, id) in path.iter().enumerate() {
         let Some(node_index) = indices.get(id.as_str()).copied() else {
             continue;
@@ -2771,7 +2907,19 @@ pub fn replay_path(
         let Some(node) = icfg.nodes.get(node_index) else {
             continue;
         };
-        for (effect_index, original) in node.effects.iter().enumerate() {
+        // 同一节点可能同时挂着隐式事务开始与同行的首条数据库语句（Python DB-API）：
+        // 先处理 TxBegin，再处理其它效果，保证事务内语句进入 pending 而不是记为事务外提交。
+        let mut effect_order: Vec<usize> = (0..node.effects.len()).collect();
+        effect_order.sort_by_key(|&index| {
+            (
+                node.effects.get(index).map(|effect| effect.kind) != Some(EffectKind::TxBegin),
+                index,
+            )
+        });
+        for effect_index in effect_order {
+            let Some(original) = node.effects.get(effect_index) else {
+                continue;
+            };
             let mut effect = original.clone();
             effect.status = EffectStatus::Pending;
             effect.consistency_risk = None;
@@ -2783,7 +2931,7 @@ pub fn replay_path(
                 EffectKind::TxBegin => {
                     replay
                         .stack
-                        .begin(&effect, node_index, node.fn_id.as_deref())
+                        .begin(&effect, node_index, &node.id, node.fn_id.as_deref())
                 }
                 EffectKind::TxSavepoint => {
                     replay
@@ -2818,6 +2966,18 @@ pub fn replay_path(
                 .stack
                 .settle_scope(&mut replay.effects, fn_id.as_deref(), exit);
         }
+        // 出口/提交节点本身已在作用域外；写步骤、事件与 TxBegin 节点记录其结算后的活跃作用域。
+        let scope = replay.stack.active_scope();
+        match scopes.entry(node.id.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(scope);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if entry.get() != &scope {
+                    *entry.get_mut() = None;
+                }
+            }
+        }
     }
     // 路径结束等价于正常返回:显式事务仍未提交按作用域回滚,声明式由代理提交。
     let final_exit = path
@@ -2827,7 +2987,12 @@ pub fn replay_path(
         .and_then(settle_exit)
         .unwrap_or(TxExit::Return);
     replay.stack.settle_all(&mut replay.effects, final_exit);
-    (replay.effects, replay.origins, replay.stack.warnings)
+    PathReplayResult {
+        effects: replay.effects,
+        origins: replay.origins,
+        warnings: replay.stack.warnings,
+        node_scopes: scopes,
+    }
 }
 
 /// 逐条终态路径重放事务，再把各路径结果合并回 ICFG。
@@ -2836,6 +3001,9 @@ pub fn replay_path(
 /// 提交/回滚对方的写。现在每条路径独立结算：路径内按函数作用域出栈
 /// （`REQUIRES_NEW` 在内层方法返回时独立提交），路径间按保守优先级合并。
 pub fn reconcile_transactions(icfg: &mut BusinessIcfg) {
+    for node in &mut icfg.nodes {
+        node.tx_scope = None;
+    }
     let mut paths = enumerate_effect_paths(icfg);
     if paths.is_empty() {
         // 退化图（无可达终态）仍按稳定拓扑序结算一次，保持旧行为的兜底。
@@ -2849,9 +3017,24 @@ pub fn reconcile_transactions(icfg: &mut BusinessIcfg) {
     }
     let mut merged: BTreeMap<(usize, usize), (EffectStatus, Option<String>)> = BTreeMap::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut node_scopes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for path in &paths {
-        let (effects, origins, path_warnings) = replay_path(icfg, path);
-        warnings.extend(path_warnings);
+        let replay = replay_path_with_scopes(icfg, path);
+        let effects = replay.effects;
+        let origins = replay.origins;
+        warnings.extend(replay.warnings);
+        for (node_id, scope) in replay.node_scopes {
+            match node_scopes.entry(node_id) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(scope);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if entry.get() != &scope {
+                        *entry.get_mut() = None;
+                    }
+                }
+            }
+        }
         for (position, effect) in effects.iter().enumerate() {
             let Some(origin) = origins.get(position).copied() else {
                 continue;
@@ -2876,6 +3059,9 @@ pub fn reconcile_transactions(icfg: &mut BusinessIcfg) {
             effect.status = status;
             effect.consistency_risk = risk;
         }
+    }
+    for node in &mut icfg.nodes {
+        node.tx_scope = node_scopes.get(&node.id).cloned().flatten();
     }
     icfg.warnings.extend(warnings);
     icfg.normalize();
@@ -2983,6 +3169,45 @@ mod tests {
             kind: IcfgEdgeKind::Next,
             ..IcfgEdge::default()
         }
+    }
+
+    #[test]
+    fn error_check_question_mark_branch_edges_get_failure_and_normal_labels() {
+        let mut cfg = BusinessCfg::empty("f", "f.rs", karta_model::Language::Rust);
+        cfg.nodes.push(crate::cfg::CfgNode {
+            id: "branch".into(),
+            kind: crate::cfg::CfgNodeKind::BranchHead,
+            branch_semantic: Some(BranchSemantic::ErrorCheck),
+            label: "query.usize(\"max_modules\", defaults.max_modules)?".into(),
+            ..crate::cfg::CfgNode::default()
+        });
+        cfg.nodes.push(crate::cfg::CfgNode {
+            id: "plain".into(),
+            kind: crate::cfg::CfgNodeKind::BranchHead,
+            branch_semantic: Some(BranchSemantic::ErrorCheck),
+            label: "let Some(value) = x else { return }".into(),
+            ..crate::cfg::CfgNode::default()
+        });
+        assert_eq!(
+            error_check_edge_label(&cfg, "branch", ProviderEdgeKind::BranchTrue).as_deref(),
+            Some("失败")
+        );
+        assert_eq!(
+            error_check_edge_label(&cfg, "branch", ProviderEdgeKind::BranchFalse).as_deref(),
+            Some("正常")
+        );
+        assert_eq!(
+            error_check_edge_label(&cfg, "branch", ProviderEdgeKind::BranchCase),
+            None
+        );
+        assert_eq!(
+            error_check_edge_label(&cfg, "plain", ProviderEdgeKind::BranchTrue),
+            None
+        );
+        assert_eq!(
+            error_check_edge_label(&cfg, "missing", ProviderEdgeKind::BranchTrue),
+            None
+        );
     }
 
     #[test]

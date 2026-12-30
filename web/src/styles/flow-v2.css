@@ -1,0 +1,442 @@
+/* 统一业务与数据 Flow v2：左栏目录、L1 概览、L2A/L2B 画布与 L3 原地展开卡片。 */
+.flow-controls-v2 { display: flex; flex-direction: column; min-height: 0; }
+.flow-search-field { position: relative; width: 100%; }
+.flow-search-field input { width: 100%; padding-right: 28px; }
+.flow-search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 16px; }
+.flow-signal-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.flow-signal-chip { border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-card); color: var(--text-secondary); padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.flow-signal-chip.active { border-color: var(--accent); color: var(--text-primary); background: var(--accent-bg); }
+.flow-signal-chip.signal-consistency_risk.active, .flow-signal-chip.signal-dangling.active { border-color: var(--sem-risk); }
+.flow-chip-clear { border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; }
+.flow-dir-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.flow-dir-heading .section-title { margin: 0; }
+.flow-dir-select { max-width: 112px; background: var(--bg-card); color: var(--text-secondary); border: 1px solid var(--border-subtle); border-radius: 6px; font-size: 11px; padding: 2px 4px; }
+.flow-dir-section-link { border: 0; background: transparent; color: var(--text-primary); font-weight: 600; font-size: 12px; cursor: pointer; padding: 0; }
+.flow-dir-section-link.active { color: var(--accent); }
+.flow-dir-tree { display: flex; flex-direction: column; gap: 2px; }
+.flow-dir-group { display: flex; flex-direction: column; }
+.flow-dir-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary); text-align: left; font-size: 12px; cursor: pointer; padding: 2px 4px; }
+.flow-dir-row:hover { background: var(--bg-hover); color: var(--text-primary); }
+.flow-dir-row.active { background: var(--accent-bg); color: var(--text-primary); }
+.flow-dir-group > .group-row { color: var(--text-primary); font-weight: 600; }
+.flow-dir-twisty { flex: none; width: 18px; height: 20px; border: 0; background: transparent; color: var(--text-muted); cursor: pointer; padding: 0; }
+.flow-dir-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: 1; min-width: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 0; }
+.flow-dir-label > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-dir-count { color: var(--text-muted); font-size: 11px; font-weight: 400; }
+.flow-dir-children { display: flex; flex-direction: column; gap: 1px; margin-left: 18px; padding-left: 6px; border-left: 1px solid var(--border-subtle); }
+.flow-dir-entry-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-dir-kind { color: var(--text-muted); font-size: 10px; }
+.flow-dir-risk-dot { color: var(--sem-risk); font-size: 10px; white-space: nowrap; }
+.flow-dir-health { font-size: 10px; white-space: nowrap; color: var(--sem-fn); }
+.flow-dir-micro { flex: none; font-size: 9px; line-height: 15px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--border-subtle); white-space: nowrap; }
+.flow-dir-micro.is-danger { color: var(--sem-risk); border-color: var(--sem-risk); }
+.flow-dir-micro.is-warn { color: var(--sem-fn); border-color: var(--sem-fn); }
+.flow-dir-row .contract-method-tag { flex: none; }
+.flow-parse-section { flex: none; overflow: visible; }
+.flow-parse-options > summary { list-style: none; }
+.flow-parse-options > summary::-webkit-details-marker { display: none; }
+.flow-parse-summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
+.flow-parse-summary > span:first-child { flex: 1; min-width: 0; }
+.flow-parse-reset { flex: none; min-width: 44px; border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-card); color: var(--accent); font-size: 10px; padding: 1px 6px; cursor: pointer; }
+.flow-parse-reset:disabled { opacity: 0.4; cursor: default; }
+.flow-parse-body { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; }
+.flow-depth-range { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+.flow-depth-range > span { display: flex; justify-content: space-between; }
+
+.flow-v2-canvas { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.flow-overview-v2 { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 18px; }
+.flow-count-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); color: var(--text-secondary); font-size: 12px; }
+.flow-count-bar strong { color: var(--text-primary); font-weight: 600; }
+.flow-count-sep { color: var(--text-muted); }
+.flow-count-truncated { color: var(--sem-fn); font-style: normal; font-size: 11px; margin-left: 4px; }
+.flow-overview-grid { display: flex; flex-direction: column; gap: 20px; }
+.flow-overview-section { display: flex; flex-direction: column; gap: 10px; }
+.flow-overview-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 8px; }
+.flow-overview-section-head h2 { margin: 2px 0 0; font-size: 15px; color: var(--text-primary); }
+.flow-overview-meta { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 11px; }
+.flow-inline-link { border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; padding: 0; }
+.flow-overview-empty { padding: 18px; border: 1px dashed var(--border-subtle); border-radius: 10px; color: var(--text-muted); font-size: 12px; }
+.flow-overview-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.flow-overview-card { display: flex; flex-direction: column; gap: 6px; align-items: stretch; text-align: left; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; }
+.flow-overview-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.flow-overview-card > strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-overview-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.flow-card-kind { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.flow-card-count { font-size: 11px; color: var(--text-secondary); }
+.flow-overview-card-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--text-muted); font-size: 11px; }
+.flow-card-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 6px; font-size: 10px; font-style: normal; border: 1px solid var(--border-subtle); }
+.flow-card-badge.write { color: var(--sem-fn); border-color: var(--sem-fn); }
+.flow-card-badge.risk { color: var(--sem-risk); border-color: var(--sem-risk); }
+.flow-card-badge.tx { color: var(--accent); border-color: var(--accent); }
+.flow-card-health { font-size: 10px; border-radius: 999px; padding: 1px 6px; border: 1px solid var(--border-subtle); color: var(--text-secondary); }
+.flow-card-health.health-connected { color: var(--sem-trait); border-color: var(--sem-trait); }
+.flow-card-health.health-unconsumed, .flow-card-health.health-orphan_consumer { color: var(--sem-fn); border-color: var(--sem-fn); }
+.flow-overview-card-preview { display: flex; flex-wrap: wrap; gap: 4px; font-size: 10px; color: var(--text-muted); }
+.flow-overview-card-preview code { font-family: var(--mono); }
+.flow-overview-task-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 6px; }
+.flow-overview-task { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "kind label flags" "kind file flags"; align-items: center; gap: 0 8px; text-align: left; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); padding: 8px 10px; cursor: pointer; }
+.flow-overview-task:hover { border-color: var(--accent); }
+.flow-task-kind { grid-area: kind; font-size: 10px; color: var(--accent); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 1px 5px; }
+.flow-overview-task strong { grid-area: label; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-task-file { grid-area: file; font-size: 10px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-task-flags { grid-area: flags; display: flex; gap: 4px; }
+
+.flow-projection-errors { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.flow-projection-error { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--sem-risk); border-radius: 8px; background: var(--bg-card); font-size: 12px; }
+.flow-projection-error span { flex: 1; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.flow-group-graph, .flow-events-graph, .flow-execution-canvas { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+.flow-group-card, .flow-event-party, .flow-event-channel, .flow-exec-card, .flow-consumer-card {
+  box-sizing: border-box; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-primary);
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; overflow: hidden; font-size: 12px;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.14);
+}
+.flow-group-card.selected, .flow-event-party.selected, .flow-event-channel.selected, .flow-exec-card.selected, .flow-consumer-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.flow-group-card-top, .flow-event-channel-top, .flow-exec-card-top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-height: 18px; }
+.flow-group-card strong, .flow-event-party strong, .flow-event-channel strong, .flow-exec-card strong, .flow-consumer-card strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-group-card small, .flow-event-party small, .flow-exec-card small, .flow-consumer-card small { font-size: 10px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-shared-badge { margin-left: auto; font-size: 10px; color: var(--accent); }
+.flow-group-card.role-endpoint { border-left: 3px solid var(--accent); }
+.flow-group-card.is-shared { border-color: var(--sem-trait); }
+.flow-event-party.publisher { border-left: 3px solid var(--sem-fn); }
+.flow-event-party.consumer { border-right: 3px solid var(--sem-trait); }
+.flow-event-side { font-size: 10px; color: var(--text-muted); }
+.flow-event-channel { border-color: var(--border-hi); }
+.flow-event-channel.health-unconsumed, .flow-event-channel.health-orphan_consumer { border-color: var(--sem-fn); }
+.flow-event-channel-top { justify-content: space-between; font-size: 10px; color: var(--text-muted); }
+.flow-event-channel-meta { display: flex; gap: 10px; font-size: 10px; color: var(--text-secondary); }
+.flow-exec-kind { font-size: 10px; letter-spacing: 0.03em; color: var(--text-muted); }
+.flow-exec-status { margin-left: auto; font-size: 10px; border-radius: 4px; padding: 0 4px; background: var(--bg-hover, var(--bg-container)); color: var(--text-secondary); }
+.flow-exec-card.has-write { border-color: var(--sem-fn); }
+.flow-exec-card.has-risk { border-color: var(--sem-risk); }
+.flow-exec-card.folded-summary { border-style: dashed; }
+.flow-exec-card.kind-entry { border-color: var(--accent); }
+.flow-exec-effects { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; }
+.flow-effect-chip { font-size: 9px; border-radius: 4px; padding: 1px 4px; background: var(--bg-container); color: var(--text-secondary); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-effect-chip.effect-db_write, .flow-effect-chip.effect-event_emit, .flow-effect-chip.effect-external_write { color: var(--sem-fn); }
+.flow-effect-more { font-size: 9px; color: var(--text-muted); }
+.flow-merged-spans { color: var(--text-secondary) !important; font-style: italic; }
+.flow-exec-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: auto; padding-top: 2px; }
+.flow-expand-button { border: 1px solid var(--border-subtle); border-radius: 4px; background: var(--bg-container); color: var(--accent); font-size: 10px; padding: 1px 5px; cursor: pointer; }
+.flow-exception-hint { font-size: 9px; color: var(--sem-risk); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-consumer-card { border-right: 3px solid var(--sem-trait); }
+.flow-edge-dimmed { opacity: 0.2; }
+.flow-entry-empty { align-items: center; gap: 8px; text-align: center; }
+.flow-dossier { display: flex; flex-direction: column; gap: 14px; padding: 12px; overflow: auto; font-size: 12px; }
+.flow-dossier-section { display: flex; flex-direction: column; gap: 8px; }
+.flow-dossier-section h3 { margin: 0; font-size: 13px; color: var(--text-primary); }
+.flow-dossier-section h4 { margin: 6px 0 0; font-size: 11px; color: var(--text-muted); font-weight: 600; }
+.flow-dossier-summary { margin: 0; color: var(--text-secondary); line-height: 1.5; }
+.flow-dossier-facts { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-secondary); font-size: 11px; }
+.flow-dossier-facts strong { color: var(--text-primary); }
+.flow-dossier-hint { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.flow-dossier-risk { margin: 0; color: var(--sem-risk); font-size: 11px; }
+.flow-dossier-list { display: flex; flex-direction: column; gap: 4px; }
+.flow-dossier-row { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); padding: 6px 8px; cursor: pointer; font-size: 11px; }
+.flow-dossier-row:hover { border-color: var(--accent); }
+.flow-dossier-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.flow-dossier-row-main strong, .flow-dossier-row-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-dossier-row-main small { color: var(--text-muted); font-size: 10px; }
+.flow-dossier-static { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 6px 8px; font-size: 11px; }
+.flow-dossier-static small { color: var(--text-muted); font-size: 10px; }
+.flow-dossier-outcome { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 6px 8px; font-size: 11px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; }
+.flow-dossier-outcome:hover, .flow-dossier-outcome:focus-visible { border-color: var(--accent); outline: none; }
+.flow-dossier-outcome.has-risk { border-color: var(--sem-risk); }
+.flow-dossier-outcome.is-active { border-color: var(--accent); background: var(--accent-bg); box-shadow: 0 0 0 1px var(--accent-border); }
+.flow-dossier-outcome.is-locked { box-shadow: 0 0 0 2px var(--accent-border); }
+.flow-dossier-outcome > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flow-dossier-outcome em { font-style: normal; color: var(--sem-fn); font-size: 10px; }
+.flow-dossier-outcome small { color: var(--text-muted); font-size: 10px; line-height: 1.45; }
+.flow-outcome-lock { margin-left: auto; font-size: 9px; color: var(--accent); border: 1px solid var(--accent-border); border-radius: 999px; padding: 0 5px; }
+.flow-expand-all-ports { align-self: flex-start; margin-top: 2px; padding: 3px 8px; font-size: 11px; }
+.flow-resource-groups { display: flex; flex-direction: column; gap: 6px; }
+.flow-resource-group { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: start; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 6px 8px; background: var(--bg-card); }
+.flow-resource-label { grid-row: 1 / span 20; font-size: 10px; color: var(--accent); border-right: 1px solid var(--border-subtle); padding-right: 8px; align-self: stretch; }
+.flow-resource-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; font-size: 11px; }
+.flow-resource-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-family: var(--mono); font-size: 10px; }
+.flow-resource-row span { flex: none; color: var(--text-muted); font-size: 10px; }
+
+/* L3 终态联动、事务容器、结构字段表 */
+.flow-exec-card.outcome-active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.flow-exec-card.outcome-dimmed { opacity: 0.34; }
+.flow-tx-box { box-sizing: border-box; width: 100%; height: 100%; border: 1.5px dashed var(--accent-border); border-radius: 12px; background: color-mix(in srgb, var(--accent) 6%, transparent); pointer-events: none; }
+.flow-tx-box-label { position: absolute; top: 10px; left: 14px; font-size: 10px; font-weight: 600; color: var(--accent); background: var(--bg-card); border: 1px solid var(--accent-border); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+
+/* 暗色主题：L3 卡片内次级按钮与事件/路径链接必须保持可读对比度。 */
+[data-theme="dark"] .flow-parse-reset,
+[data-theme="dark"] .flow-expand-button {
+  background: var(--bg-hover);
+  border-color: var(--border-hi);
+  color: var(--text-primary);
+}
+[data-theme="dark"] .flow-parse-reset:hover:not(:disabled),
+[data-theme="dark"] .flow-expand-button:hover,
+[data-theme="dark"] .flow-expand-button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+[data-theme="dark"] .flow-inline-link,
+[data-theme="dark"] .flow-chip-clear {
+  color: var(--text-primary);
+}
+[data-theme="dark"] .flow-inline-link:hover,
+[data-theme="dark"] .flow-chip-clear:hover {
+  color: var(--accent);
+}
+[data-theme="dark"] .react-flow__edge-path {
+  stroke-width: 1.6;
+}
+
+/* FLOW2-VIS-12：L3 六类节点卡片的语义骨架（全部由既有 Zinc / 语义 token 派生）。 */
+.flow-exec-kind {
+  display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--border-subtle); background: var(--bg-container); color: var(--text-secondary);
+  font-size: 10px; font-weight: 600; line-height: 15px; letter-spacing: 0.02em; white-space: nowrap;
+}
+.flow-exec-status {
+  margin-left: auto; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-subtle);
+  background: var(--bg-container); color: var(--text-secondary); font-family: var(--mono); font-size: 10px; font-weight: 700;
+}
+.flow-card-badge.write { background: var(--sem-fn-bg); border-color: var(--sem-fn-border); color: var(--sem-fn); }
+.flow-card-badge.risk { background: var(--sem-risk-bg); border-color: var(--sem-risk-border); color: var(--sem-risk); }
+
+/* 1. 入口：4px --accent 左条 + 顶部浅蓝栏 + 蓝色入口徽章。 */
+.flow-exec-card.kind-entry {
+  border-color: var(--accent-border);
+  border-left: 4px solid var(--accent);
+  background: linear-gradient(180deg, var(--accent-bg) 0, var(--accent-bg) 30px, var(--bg-card) 30px);
+}
+.flow-exec-card.kind-entry .flow-exec-kind { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent); }
+
+/* 2. 分支 / 循环：3.5px 钢蓝灰左条 + 独立底色徽章 + 等宽加粗条件。 */
+.flow-exec-card.kind-branch_head,
+.flow-exec-card.kind-loop_header {
+  border-left: 3.5px solid color-mix(in srgb, var(--accent) 55%, var(--text-secondary));
+}
+.flow-exec-card.kind-branch_head .flow-exec-kind,
+.flow-exec-card.kind-loop_header .flow-exec-kind {
+  background: color-mix(in srgb, color-mix(in srgb, var(--accent) 55%, var(--text-secondary)) 11%, transparent);
+  border-color: color-mix(in srgb, color-mix(in srgb, var(--accent) 55%, var(--text-secondary)) 35%, transparent);
+  color: color-mix(in srgb, var(--accent) 55%, var(--text-secondary));
+}
+.flow-exec-card.kind-branch_head strong,
+.flow-exec-card.kind-loop_header strong { font-family: var(--mono); font-size: 11.5px; font-weight: 700; }
+
+/* 3. 调用卡：3px 石板灰左条；普通步骤最轻中性灰退居背景。 */
+.flow-exec-card.kind-call_site { border-left: 3px solid var(--text-secondary); }
+.flow-exec-card.kind-call_site .flow-exec-kind { color: var(--text-primary); }
+.flow-exec-card.kind-action_block,
+.flow-exec-card.kind-opaque_step,
+.flow-exec-card.kind-continuation {
+  border-left: 2px solid var(--border-hi);
+  background: var(--bg-container);
+}
+.flow-exec-card.kind-action_block .flow-exec-kind,
+.flow-exec-card.kind-opaque_step .flow-exec-kind,
+.flow-exec-card.kind-continuation .flow-exec-kind { color: var(--text-muted); background: transparent; }
+
+/* 4. 写操作 / 副作用：4px --sem-fn 左条 + 琥珀写徽章 + sem-fn-border 边框。 */
+.flow-exec-card.has-write,
+.flow-exec-card.kind-effect_prim {
+  border-color: var(--sem-fn-border);
+  border-left: 4px solid var(--sem-fn);
+}
+.flow-exec-card.has-write .flow-exec-kind,
+.flow-exec-card.kind-effect_prim .flow-exec-kind {
+  background: var(--sem-fn-bg); border-color: var(--sem-fn-border); color: var(--sem-fn);
+}
+
+/* 5. 正常返回：4px --sem-trait 左条 + 6% 轻底纹 + 绿色状态胶囊。 */
+.flow-exec-card.kind-normal_exit {
+  border-color: var(--sem-trait-border);
+  border-left: 4px solid var(--sem-trait);
+  background: color-mix(in srgb, var(--sem-trait) 6%, var(--bg-card));
+}
+.flow-exec-card.kind-normal_exit .flow-exec-kind,
+.flow-exec-card.kind-normal_exit .flow-exec-status {
+  background: var(--sem-trait-bg); border-color: var(--sem-trait-border); color: var(--sem-trait);
+}
+
+/* 6a. 4xx 提前返回：琥珀语义，与 5xx 致命红分层。 */
+.flow-exec-card.return-4xx {
+  border-color: var(--sem-fn-border);
+  border-left: 4px solid var(--sem-fn);
+  background: color-mix(in srgb, var(--sem-fn) 6%, var(--bg-card));
+}
+.flow-exec-card.return-4xx .flow-exec-kind,
+.flow-exec-card.return-4xx .flow-exec-status {
+  background: var(--sem-fn-bg); border-color: var(--sem-fn-border); color: var(--sem-fn);
+}
+/* 6b. 5xx 提前返回 / 异常退出：玫瑰红左条 + 极浅红底纹 + 红色胶囊。 */
+.flow-exec-card.return-risk {
+  border-color: var(--sem-risk-border);
+  border-left: 4px solid var(--sem-risk);
+  background: color-mix(in srgb, var(--sem-risk) 6%, var(--bg-card));
+}
+.flow-exec-card.return-risk .flow-exec-kind,
+.flow-exec-card.return-risk .flow-exec-status {
+  background: var(--sem-risk-bg); border-color: var(--sem-risk-border); color: var(--sem-risk);
+}
+
+/* FLOW2-VIS-13 / VIS-14：卡片内逐行原位展开（无独立按钮行、无外挂结构节点、无跨列穿线）。 */
+.flow-exec-card.has-open-dto {
+  z-index: 40;
+  box-shadow: 0 0 0 1px var(--border-hi), 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+.flow-exec-card.has-open-dto.selected {
+  box-shadow: 0 0 0 2px var(--accent-bg), 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+.flow-exec-card .contract-section {
+  display: flex; flex-direction: column; gap: 3px;
+  margin-top: 4px; padding-top: 5px; border-top: 1px dashed var(--border-hi);
+}
+.contract-sec-label { margin-bottom: 1px; color: var(--text-muted); font-size: 9.5px; font-weight: 700; letter-spacing: 0.03em; }
+.dto-list {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 240px; overflow-y: auto; overscroll-behavior: contain;
+}
+.port-item { display: flex; flex-direction: column; }
+.port-row-static {
+  display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 18px;
+  border-radius: 5px; color: var(--text-secondary); font-size: 10.5px; line-height: 1.4;
+}
+.port-row-btn {
+  display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 6px;
+  border: 1px solid transparent; border-radius: 5px;
+  background: color-mix(in srgb, var(--bg-container) 78%, transparent);
+  color: var(--text-primary); cursor: pointer; font-size: 10.5px; line-height: 1.4; text-align: left;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+.port-row-btn:hover { background: var(--bg-hover); border-color: var(--border-hi); }
+.port-row-btn.is-open { background: var(--accent-bg); border-color: var(--accent-border); }
+.flow-exec-card.kind-normal_exit .port-row-btn.is-open { background: var(--sem-trait-bg); border-color: var(--sem-trait-border); }
+.flow-exec-card.return-risk .port-row-btn.is-open { background: var(--sem-risk-bg); border-color: var(--sem-risk-border); }
+.port-caret { flex: none; width: 10px; color: var(--accent); font-size: 10px; line-height: 1; text-align: center; }
+.flow-exec-card.kind-normal_exit .port-caret { color: var(--sem-trait); }
+.flow-exec-card.return-risk .port-caret { color: var(--sem-risk); }
+.port-sig {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-primary); font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+}
+.port-type-kind {
+  flex: none; margin-left: auto; padding: 0 5px; border: 1px solid var(--border-subtle); border-radius: 4px;
+  background: var(--bg-card); color: var(--text-muted); font-size: 9.5px; white-space: nowrap;
+}
+.inline-fields {
+  display: flex; flex-direction: column; margin: 2px 0 4px 11px; padding: 4px 8px;
+  border-left: 2px solid var(--accent-border); border-radius: 0 5px 5px 0; background: var(--bg-container);
+}
+.flow-exec-card.kind-normal_exit .inline-fields { border-left-color: var(--sem-trait-border); }
+.flow-exec-card.return-risk .inline-fields { border-left-color: var(--sem-risk-border); }
+.flow-exec-card .field-row {
+  display: grid; grid-template-columns: minmax(62px, auto) minmax(0, 1fr); gap: 3px 8px;
+  align-items: baseline; padding: 2.5px 0; border-bottom: 1px dashed var(--border-subtle); font-size: 10px;
+}
+.flow-exec-card .field-row:last-child { border-bottom: 0; }
+.field-name { color: var(--text-primary); font-family: var(--mono); font-weight: 600; }
+.field-type-wrap { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.field-type { color: var(--text-secondary); font-family: var(--mono); font-size: 10px; overflow-wrap: anywhere; }
+.nested-btn {
+  flex: none; padding: 0 4px; border: 1px solid var(--accent-border); border-radius: 4px;
+  background: var(--accent-bg); color: var(--accent); cursor: pointer; font-size: 9px; font-weight: 600; white-space: nowrap;
+}
+.nested-subtable {
+  display: flex; flex-direction: column; grid-column: 1 / -1; margin: 2px 0 2px 4px; padding: 3px 7px;
+  border-left: 2px solid var(--accent); border-radius: 0 4px 4px 0; background: var(--bg-card);
+}
+.nested-subhead { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 2px; color: var(--text-secondary); font-size: 9px; font-weight: 700; }
+.flow-exec-card .field-row-nested { padding: 2px 0; border-bottom: 1px dashed var(--border-subtle); }
+.flow-exec-card .field-row-nested:last-child { border-bottom: 0; }
+.flow-dto-empty { color: var(--text-muted); font-size: 10px; line-height: 1.5; }
+.flow-dto-depth-mark { color: var(--text-muted); font-size: 9px; white-space: nowrap; }
+
+/* FLOW2-expand：已展开函数体归属标记与卡片内收起入口。 */
+.flow-expanded-badge {
+  margin-left: auto;
+  max-width: 170px;
+  padding: 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.flow-expanded-badge + .flow-exec-status { margin-left: 0; }
+.flow-expand-button.active {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-collapse-btn {
+  align-self: flex-start;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+.inline-collapse-btn:hover { border-color: var(--accent-border); background: var(--accent-bg); }
+[data-theme="dark"] .inline-collapse-btn { color: var(--accent); }
+
+/* 后端展开视图保留的真实函数 Entry 节点：它是函数体分组头，函数体在它下方展开。 */
+.flow-expanded-header-card {
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1.5px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--text-primary);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+.flow-expanded-header-card.selected {
+  box-shadow: 0 0 0 2px var(--accent-bg), 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+.flow-expanded-header-kind {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+}
+.flow-expanded-header-card strong {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-expanded-header-card small {
+  font-size: 10px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-expanded-header-badge { margin-left: auto; font-weight: 500; }
+.flow-expanded-header-card .flow-exec-actions { margin-top: 2px; }
+
+@keyframes flow-node-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.flow-execution-canvas .react-flow__node.flow-node-entering {
+  animation: flow-node-in 180ms ease-out;
+}

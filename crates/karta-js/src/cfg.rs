@@ -650,6 +650,17 @@ impl Lower<'_> {
                 truncate_label(&text, LABEL_CHARS),
                 CfgEffect::new(kind, ""),
             ),
+            // 本地集合迭代辅助(`reduce`/`entries`/`keys`/`values`)是纯数据整理，
+            // 不承载业务步骤；降级为可被展示层压缩吸收的普通步骤，而不是调用卡。
+            None if callee.as_deref().is_some_and(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "reduce" | "entries" | "keys" | "values"
+                )
+            }) =>
+            {
+                CfgOutline::action(line_of(node), text)
+            }
             None => CfgOutline::call(line_of(node), text, callee),
         }
     }
@@ -780,7 +791,8 @@ fn effect_of(callee: &str) -> Option<EffectKind> {
         "rollback" => Some(EffectKind::TxRollback),
         "begin" | "begintransaction" => Some(EffectKind::TxBegin),
         "savepoint" => Some(EffectKind::TxSavepoint),
-        "publish" | "emit" => Some(EffectKind::EventEmit),
+        // 事件发布由索引期状态扫描统一产出（带 broker 与 topic 规范化）；
+        // 这里不再生成资源名为空的 EventEmit，避免与权威事实重复或留下空主题。
         _ => None,
     }
 }

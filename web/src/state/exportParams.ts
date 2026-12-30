@@ -52,8 +52,52 @@ function viewOf(recipe: ViewRecipe): ExportViewKind {
   return coreExportView(recipe.view);
 }
 
+/** 统一 Flow 的诚实降级导出投影（不新增伪 v2 DSL 导出器）。 */
+function flowExportParams(recipe: ViewRecipe, format: ExportFormat): ExportParams {
+  if (recipe.flowLevel === "overview" || recipe.flowLevel === "group") {
+    // L1 / L2A：始终导出全量 contracts，绝不按当前分组裁剪。
+    return { view: "contracts", format };
+  }
+  if (recipe.flowLevel === "events") {
+    const raw = recipe.flowTopic;
+    const topicPrefix = raw
+      ? (raw.startsWith("event:") ? raw.split(":").slice(2).join(":") || raw : raw)
+      : null;
+    return {
+      view: "events",
+      format,
+      ...(topicPrefix ? { topic_prefix: topicPrefix } : {}),
+    };
+  }
+  // L3：旧 flow EntryFlowView 调用步骤导出，不含分支/事务/展开结构。
+  return { view: "flow", format, focus: recipe.focus, depth: recipe.flowDepth, reduce: recipe.reduce };
+}
+
+/** 导出说明：统一 Flow 的每个层级都明确标注降级投影边界。 */
+export function exportDegradationNotice(recipe: ViewRecipe): string | null {
+  if (recipe.view !== "flow") return null;
+  switch (recipe.flowLevel) {
+    case "overview":
+      return "统一 Flow L1 入口全景导出为全量 contracts 契约投影（不按分组裁剪，不含执行流）。";
+    case "group":
+      return "统一 Flow L2A API 分组导出为全量 contracts 契约投影（不按当前分组裁剪）。";
+    case "events":
+      return "统一 Flow L2B 异步事件导出为 events 拓扑（topic_prefix 为前缀匹配结果）。";
+    case "entry":
+      return "统一 Flow L3 导出为旧 flow 入口调用步骤投影，不含分支、事务与原地展开结构。";
+  }
+}
+
+/** 在导出文本开头加入格式对应的注释说明（不执行任何 DSL 改写）。 */
+export function withExportNotice(format: ExportFormat, content: string, notice: string | null): string {
+  if (!notice) return content;
+  const prefix = format === "mermaid" ? "%%" : format === "d2" ? "#" : "//";
+  return `${prefix} ${notice}\n${content}`;
+}
+
 /** 视图参数:只取当前视图语义相关的字段。 */
 export function exportParams(recipe: ViewRecipe, format: ExportFormat): ExportParams {
+  if (recipe.view === "flow") return flowExportParams(recipe, format);
   const view = viewOf(recipe);
   const base: ExportParams = { view, format };
   switch (view) {
@@ -106,8 +150,10 @@ export function markdownFence(
     .filter((line) => !line.startsWith("//"))
     .join("\n")
     .replace(/\s+$/, "");
+  const notice = exportDegradationNotice(recipe);
   return [
     `<!-- karta:start ${attrs.join(" ")} -->`,
+    ...(notice ? [`<!-- 导出说明：${notice} -->`] : []),
     `\`\`\`${fence}`,
     body,
     "```",

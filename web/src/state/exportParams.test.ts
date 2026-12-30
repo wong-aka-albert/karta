@@ -5,8 +5,10 @@ import {
   EXPORT_FORMATS,
   EXPORT_FORMAT_LABELS,
   coreExportView,
+  exportDegradationNotice,
   exportParams,
   markdownFence,
+  withExportNotice,
 } from "./exportParams";
 
 describe("导出参数与 Markdown 围栏", () => {
@@ -32,28 +34,32 @@ describe("导出参数与 Markdown 围栏", () => {
     recipe.pathDepth = 0;
     expect(exportParams(recipe, "d2").depth).toBe(0);
 
-    recipe.view = "contracts";
-    recipe.contractProtocols = ["http"];
-    recipe.contractSignal = "dangling";
-    recipe.contractSearch = "orders";
-    recipe.contractGroup = "contract-group:route:src/routes/orders.rs";
-    recipe.contractEndpoint = "endpoint:http:GET:/api/orders";
-    const contractExport = exportParams(recipe, "d2");
+    const contractRecipe = {
+      ...defaultRecipe(),
+      view: "flow" as const,
+      flowLevel: "group" as const,
+      contractProtocols: ["http" as const],
+      contractSignal: "dangling" as const,
+      contractSearch: "orders",
+      contractGroup: "contract-group:route:src/routes/orders.rs",
+      contractEndpoint: "endpoint:http:GET:/api/orders",
+    };
+    const contractExport = exportParams(contractRecipe, "d2");
     expect(contractExport).toEqual({ view: "contracts", format: "d2" });
     for (const hidden of ["scope", "group", "health", "path_prefix"] as const) {
       expect(hidden in contractExport).toBe(false);
     }
 
-    recipe.view = "events";
-    recipe.eventsScope = "crates/orders";
-    recipe.eventsTopicPrefix = "order.";
-    recipe.eventChannel = "event:kafka:order.created";
-    recipe.eventsSearch = "created";
-    expect(exportParams(recipe, "mermaid")).toEqual({
+    const eventsRecipe = {
+      ...defaultRecipe(),
+      view: "flow" as const,
+      flowLevel: "events" as const,
+      flowTopic: "event:kafka:order.created",
+    };
+    expect(exportParams(eventsRecipe, "mermaid")).toEqual({
       view: "events",
       format: "mermaid",
-      scope: "crates/orders",
-      topic_prefix: "order.",
+      topic_prefix: "order.created",
     });
 
     recipe.view = "data_model";
@@ -69,19 +75,55 @@ describe("导出参数与 Markdown 围栏", () => {
     expect(exportParams(recipe, "mermaid")).toEqual({ view: "treemap", format: "mermaid" });
   });
 
-  it("契约导出不把 L2 分组焦点或旧 URL 隐藏筛选复活为 scope/group", () => {
+  it("旧契约碎链回落统一 Flow L1；L1 导出全量 contracts 且不把旧参数复活为 scope/group", () => {
     const legacy = parseRecipe(
       "v=contracts&contract_display=group&contract_group=contract-group%3Ahttp%3Aapi&health=connected&scope=web&path_prefix=%2Fold",
     );
+    expect(legacy.view).toBe("flow");
+    expect(legacy.flowLevel).toBe("overview");
     expect(legacy.contractDisplay).toBe("group");
-    expect(legacy.contractGroup).toBe("contract-group:http:api");
+    expect(legacy.contractGroup).toBeNull();
     expect(exportParams(legacy, "mermaid")).toEqual({ view: "contracts", format: "mermaid" });
     const fence = markdownFence(legacy, "mermaid", "graph LR\n  a --> b\n");
     expect(fence).toContain("view=contracts format=mermaid");
+    expect(fence).toContain("导出说明");
     expect(fence).not.toContain("scope=");
     expect(fence).not.toContain("group=");
     expect(fence).not.toContain("health=");
     expect(fence).not.toContain("path_prefix=");
+  });
+
+  it("统一 Flow 四层导出是诚实降级投影：L1/L2A→contracts、L2B→events、L3→旧 flow 调用步骤，并标注说明", () => {
+    const base = { ...defaultRecipe(), view: "flow" as const, flowDepth: 4, reduce: true };
+    const l1 = { ...base, flowLevel: "overview" as const };
+    const l2a = { ...base, flowLevel: "group" as const, flowGroup: "route:orders" };
+    expect(exportParams(l1, "mermaid")).toEqual({ view: "contracts", format: "mermaid" });
+    expect(exportParams(l2a, "d2")).toEqual({ view: "contracts", format: "d2" });
+
+    const l2b = { ...base, flowLevel: "events" as const, flowTopic: "event:kafka:order.created" };
+    expect(exportParams(l2b, "mermaid")).toEqual({
+      view: "events",
+      format: "mermaid",
+      topic_prefix: "order.created",
+    });
+    const allEvents = { ...base, flowLevel: "events" as const, flowTopic: null };
+    expect(exportParams(allEvents, "mermaid")).toEqual({ view: "events", format: "mermaid" });
+
+    const l3 = { ...base, flowLevel: "entry" as const, focus: "handler:orders.create", flowGroup: "route:orders" };
+    expect(exportParams(l3, "d2")).toEqual({
+      view: "flow",
+      format: "d2",
+      focus: "handler:orders.create",
+      depth: 4,
+      reduce: true,
+    });
+    for (const recipe of [l1, l2a, l2b, l3]) {
+      const notice = exportDegradationNotice(recipe);
+      expect(notice).toBeTruthy();
+      expect(withExportNotice("mermaid", "graph LR", notice)).toMatch(/^%% .+\ngraph LR$/);
+      expect(markdownFence(recipe, "mermaid", "graph LR")).toContain("导出说明");
+    }
+    expect(exportDegradationNotice(defaultRecipe())).toBeNull();
   });
 
   it("围栏属性可被 karta export --sync 解析,且剥掉 // 头注释", () => {
@@ -111,9 +153,7 @@ describe("导出映射", () => {
     expect(coreExportView("domain_governance")).toBe("reflexion");
     expect(coreExportView("alignment")).toBe("treemap");
     expect(coreExportView("architecture")).toBe("architecture");
-    expect(coreExportView("contracts")).toBe("contracts");
     expect(coreExportView("data_model")).toBe("data_model");
-    expect(coreExportView("events")).toBe("events");
     expect(coreExportView("treemap")).toBe("treemap");
   });
 

@@ -774,7 +774,8 @@ fn entry_flow_builds_full_icfg_when_cfg_registry_is_injected() {
     assert!(
         compact["decision_tree"]
             .as_str()
-            .is_some_and(|tree| tree.contains("handle"))
+            .is_some_and(|tree| tree.contains("handle")),
+        "{compact}"
     );
     assert!(compact.get("icfg_nodes").is_none());
 }

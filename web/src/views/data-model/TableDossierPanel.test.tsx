@@ -122,18 +122,19 @@ describe("TableDossierPanel L3 表档案", () => {
     expect((implicit.match(/>多域共写</g) ?? [])).toHaveLength(1);
   });
 
-  it("跨视图：携带表名跳接口契约自动筛选；返回数据全景", () => {
+  it("跨视图：从表档案返回统一 Flow 的 L1 入口全景；返回数据全景", () => {
     const recipes: ViewRecipe[] = [];
     const element = TableDossierPanel(makeProps({ onRecipe: (next) => recipes.push(next) }));
     const all = hostElements(element);
-    const toContracts = all.find((node) => node.type === "button" && String(node.props.className).includes("data-to-contracts"))!;
-    (toContracts.props.onClick as () => void)();
+    const toFlow = all.find((node) => node.type === "button" && String(node.props.className).includes("data-to-contracts"))!;
+    (toFlow.props.onClick as () => void)();
     expect(recipes[0]).toMatchObject({
-      view: "contracts",
-      contractSearch: "orders",
-      contractDisplay: "overview",
-      contractEndpoint: null,
-      contractGroup: null,
+      view: "flow",
+      flowLevel: "overview",
+      flowGroup: null,
+      flowTopic: null,
+      focus: null,
+      flowSignal: null,
     });
     const back = all.find((node) => node.type === "button" && String(node.props.className).includes("data-back-overview"))!;
     (back.props.onClick as () => void)();
@@ -169,5 +170,27 @@ describe("TableDossierPanel L3 表档案", () => {
     (writer.props.onClick as () => void)();
     expect(sources.at(-1)).toEqual(["src/billing/orders.ts", 44]);
     expect(nodes.length === 0 || nodes.at(-1)?.label === "createOrder").toBe(true);
+  });
+
+  it("单表读写方条目提供「查看执行流 →」，直跳对应入口 L3 而不是回到入口全景", () => {
+    const recipes: ViewRecipe[] = [];
+    const element = TableDossierPanel(makeProps({ onRecipe: (next) => recipes.push(next) }));
+    const all = hostElements(element);
+    const flowLink = all.find((node) => (
+      node.type === "button" && String(node.props.className).includes("data-party-flow")
+    ))!;
+    expect(flowLink).toBeTruthy();
+    (flowLink.props.onClick as () => void)();
+    expect(recipes[0]).toMatchObject({
+      view: "flow",
+      flowLevel: "entry",
+      flowGroup: null,
+      flowTopic: null,
+      flowSignal: null,
+    });
+    expect(typeof recipes[0]?.focus).toBe("string");
+    expect(recipes[0]!.focus!.length).toBeGreaterThan(0);
+    const html = renderToStaticMarkup(<TableDossierPanel {...makeProps()} />);
+    expect(html).toContain("查看执行流 →");
   });
 });

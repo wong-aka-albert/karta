@@ -51,4 +51,31 @@ describe("画布统一平移与缩放策略", () => {
     expect(scaledCanvasZoom(39, WHEEL_ZOOM_STEP, 1, 40)).toBe(40);
     expect(scaledCanvasZoom(1, 1 / WHEEL_ZOOM_STEP, 1, 40)).toBe(1);
   });
+
+  it("低倍率下滚轮不会卡死在 4px：4px 能继续缩小到 3px，也能放大回 5px", () => {
+    expect(scaledCanvasZoom(4, 1 / WHEEL_ZOOM_STEP, 1, 36)).toBe(3);
+    expect(scaledCanvasZoom(4, WHEEL_ZOOM_STEP, 1, 36)).toBe(5);
+    expect(scaledCanvasZoom(2, 1 / WHEEL_ZOOM_STEP, 1, 36)).toBe(1);
+    expect(scaledCanvasZoom(1, WHEEL_ZOOM_STEP, 1, 36)).toBe(2);
+  });
+
+  it("从任意可达尺寸连续滚轮都严格朝目标方向前进，直到上下限（不存在死区）", () => {
+    for (let start = 1; start <= 36; start += 1) {
+      for (let cell = start; cell > 1;) {
+        const next = scaledCanvasZoom(cell, 1 / WHEEL_ZOOM_STEP, 1, 36);
+        expect(next).toBeLessThan(cell);
+        cell = next;
+      }
+      for (let cell = start; cell < 36;) {
+        const next = scaledCanvasZoom(cell, WHEEL_ZOOM_STEP, 1, 36);
+        expect(next).toBeGreaterThan(cell);
+        cell = next;
+      }
+    }
+  });
+
+  it("按钮 1.25 倍率同样不会在 1px 卡住", () => {
+    expect(scaledCanvasZoom(1, 1.25, 1, 36)).toBe(2);
+    expect(scaledCanvasZoom(5, 1 / 1.25, 1, 36)).toBe(4);
+  });
 });

@@ -313,7 +313,7 @@ describe("web/src 分层与视图分域守卫（案例 03 + 案例 09）", () =>
     expect(violations).toEqual([]);
   });
 
-  it("App 只消费唯一视图 registry，registry 显式覆盖十个平级视图", () => {
+  it("App 只消费唯一视图 registry，registry 显式覆盖八个活动视图", () => {
     const app = FILES.find((file) => file.path === "App.tsx");
     const registry = FILES.find((file) => file.path === "views/registry/index.tsx");
     expect(app).toBeDefined();
@@ -332,11 +332,12 @@ describe("web/src 分层与视图分域守卫（案例 03 + 案例 09）", () =>
     expect(app!.text).toContain("{slots.canvas}");
     expect(app!.text).toContain("detail={slots.right}");
     for (const key of [
-      "architecture", "dsm", "contracts", "data_model", "events", "butterfly",
+      "architecture", "dsm", "data_model", "butterfly",
       "domain_governance", "treemap", "alignment", "flow",
     ]) {
       expect(registry!.text).toMatch(new RegExp(`\\b${key}[,:]`));
     }
+    expect(registry!.text).toContain("as Record<ActiveViewKind, ViewModule>");
     expect(registry!.text).not.toContain("boundaries");
   });
 });

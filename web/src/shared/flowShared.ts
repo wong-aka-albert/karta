@@ -25,7 +25,7 @@ import type {
   SequenceEvent,
 } from "../api/types";
 import type { InspectorFlowFacts, InspectorNode } from "./ui";
-import { endpointPresentation } from "./ui";
+import { endpointPresentation, truncateReasonLabel } from "./ui";
 import { isIrreversibleEffect, SWIMLANE_LABELS } from "./flowSemantics";
 
 /**
@@ -119,7 +119,7 @@ export function laneLabel(lane: FlowLane): string {
 export function analysisModeLabel(mode: FlowAnalysisMode): string {
   switch (mode) {
     case "full_icfg":
-      return "完整 ICFG";
+      return "完整控制流";
     case "cached_snapshot":
       return "预构快照";
     case "degraded_summary_only":
@@ -145,20 +145,21 @@ export function flowBanners(view: BusinessFlowView): FlowBanner[] {
       tone: "degraded",
       title: "当前为摘要降级模式",
       detail: view.upgrade_hint
-        ?? "没有可用的 CFG / ICFG 快照：这里只展示请求管道与跨过程副作用摘要，分支与回滚路径需要 Native Bridge 或预构快照。",
+        ? flowHintText(view.upgrade_hint)
+        : "当前没有可用的完整控制流快照：这里只展示请求管道与跨过程副作用摘要，分支与回滚路径需要连接本地服务或生成预构快照。",
     });
   } else if (view.analysis_mode === "cached_snapshot") {
     banners.push({
       tone: "info",
-      title: "来自预构 ICFG 快照",
-      detail: view.upgrade_hint ?? "结论来自 `.karta/flow-snapshots` 快照；源码改动后请重新生成快照。",
+      title: "来自预构控制流快照",
+      detail: view.upgrade_hint ? flowHintText(view.upgrade_hint) : "结论来自预构控制流快照；源码改动后请重新生成快照。",
     });
   }
   if (view.truncated) {
     banners.push({
       tone: "warning",
       title: "结果已按预算截断",
-      detail: `${view.truncate_reason ?? "budget"}：调高左栏的深度/节点预算可看到更完整的分支。`,
+      detail: `${truncateReasonLabel(view.truncate_reason)}：调高左栏的深度/节点预算可看到更完整的分支。`,
     });
   }
   if (view.source_stale_warning !== null) {
@@ -197,8 +198,57 @@ export function effectKindLabel(kind: string): string {
     case "state_mut":
       return "改状态";
     default:
-      return kind;
+      return "副作用";
   }
+}
+
+/**
+ * 把后端 `upgrade_hint` 的运行时术语整理成面向用户的中文说明。
+ * 不隐藏降级事实，只把内部类型名 / 原始枚举翻译成可读口径。
+ */
+export function flowHintText(hint: string): string {
+  return hint
+    .replaceAll("RequestPipelineIr + EffectSummaryTable", "请求管道与副作用摘要")
+    .replaceAll("RequestPipelineIr", "请求管道")
+    .replaceAll("EffectSummaryTable", "副作用摘要")
+    .replaceAll("BusinessFlowView", "业务流程视图")
+    .replaceAll("预构 ICFG 快照", "预构控制流快照")
+    .replaceAll("完整 CFG/ICFG", "完整控制流分支")
+    .replaceAll("ICFG", "控制流图")
+    .replaceAll("CFG", "控制流")
+    .replaceAll("flow snapshots", "流程快照")
+    .replaceAll("Native", "本地服务")
+    .replaceAll("cached_snapshot", "预构快照")
+    .replaceAll("degraded_summary_only", "摘要降级")
+    .replaceAll("full_icfg", "完整控制流")
+    .replaceAll("schema < 2", "版本过旧")
+    .replaceAll("snapshot_mode", "快照模式")
+    .replaceAll("flow-snapshots", "流程快照")
+    .replaceAll("`", "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([，。；：、（）“”])\s*/g, "$1")
+    .replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, "$1")
+    .trim();
+}
+
+/** 同代结算的一致性风险说明：已知英文风险类名翻译为中文，其余中文事实原样保留。 */
+export function consistencyRiskText(risk: string): string {
+  if (risk.startsWith("IrreversibleConsistencyRisk: transaction executor escaped")) {
+    return "事务执行器逃逸：数据库回滚无法撤销已经提交的写入。";
+  }
+  if (risk.startsWith("IrreversibleConsistencyRisk: effect survives database rollback")) {
+    return "副作用在数据库回滚后仍会生效。";
+  }
+  if (risk.startsWith("SpringCheckedException:")) {
+    const match = /checked exception (\S+) commits without rollback/.exec(risk);
+    return match
+      ? `受检异常 ${match[1]} 默认提交，不随事务回滚。`
+      : "受检异常默认提交，不随事务回滚。";
+  }
+  if (risk.startsWith("IrreversibleConsistencyRisk")) {
+    return "事务回滚无法抵消已生效的写入或消息。";
+  }
+  return risk;
 }
 
 /** 副作用视觉分组：读（蓝）/ 写（琥珀）/ 事务与回滚（红）/ 纯提示（灰）。 */
@@ -215,6 +265,27 @@ export function effectTone(effect: Pick<FlowEffect, "kind" | "status" | "consist
   return "muted";
 }
 
+/**
+ * 事件/副作用资源对用户展示的名称：事件后端 ID `event:<broker>:<topic>` 只露 topic；
+ * 其它族（表名、缓存键族、外部 URL）原样保留。空资源返回空串，调用方不再拼尾点。
+ */
+export function flowEffectResourceLabel(kind: string, resource: string): string {
+  const trimmed = resource.trim();
+  if (!trimmed) return "";
+  if (kind === "event_emit") {
+    const match = /^event:[^:]+:(.+)$/.exec(trimmed);
+    if (match?.[1]) return match[1].trim();
+  }
+  return trimmed;
+}
+
+/** 单条副作用的人类可读标签：`写表 orders` / `发事件 order.created`；空资源不出现尾随分隔符。 */
+export function flowEffectLabel(kind: string, resource: string): string {
+  const label = effectKindLabel(kind);
+  const name = flowEffectResourceLabel(kind, resource);
+  return name ? `${label} ${name}` : label;
+}
+
 export function effectSignatureText(effect: FlowEffect): string {
   const modality = effect.modality === "must" ? "必经" : "可能";
   const status = effect.status === "rolled_back"
@@ -224,13 +295,13 @@ export function effectSignatureText(effect: FlowEffect): string {
       : effect.transactional_outbox
         ? "已提交（Outbox）"
         : "已提交";
-  return `${effectKindLabel(effect.kind)} · ${effect.resource} · ${modality} · ${status}`;
+  return `${flowEffectLabel(effect.kind, effect.resource)} · ${modality} · ${status}`;
 }
 
-/** 一组副作用的紧凑摘要（卡片徽章用）：`读表 users · 发事件 kafka:user.read`。 */
+/** 一组副作用的紧凑摘要（卡片徽章用）：`读表 users · 发事件 order.created`。 */
 export function effectsSummary(effects: readonly FlowEffect[], limit = 2): string {
   if (effects.length === 0) return "";
-  const shown = effects.slice(0, limit).map((effect) => `${effectKindLabel(effect.kind)} ${effect.resource}`);
+  const shown = effects.slice(0, limit).map((effect) => flowEffectLabel(effect.kind, effect.resource));
   const rest = effects.length - shown.length;
   return rest > 0 ? `${shown.join(" · ")} +${rest}` : shown.join(" · ");
 }

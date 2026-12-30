@@ -147,6 +147,11 @@ fn respond(request: tiny_http::Request, response: ApiResponse) -> std::io::Resul
     if let Ok(header) = Header::from_bytes("X-Content-Type-Options", "nosniff") {
         outgoing.add_header(header);
     }
+    if let Some(generation) = response.generation
+        && let Ok(header) = Header::from_bytes("X-Karta-Generation", generation.to_string())
+    {
+        outgoing.add_header(header);
+    }
     // 每个响应独立写出后关闭连接：同一连接上不会出现两个写线程并发写字节
     // （HTTP/1.1 pipelining 被排除），回环上新建连接的成本可忽略。
     if let Ok(header) = Header::from_bytes("Connection", "close") {

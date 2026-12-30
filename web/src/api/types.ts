@@ -60,18 +60,22 @@ export type NodeKind =
   | "unknown";
 
 export type Confidence = "EXTRACTED" | "INFERRED";
-/** URL 中的扁平 `v=` 值；大类导航只做 UI 分组，不改这里的语义。 */
-export type ViewKind =
+/** 工作台当前可路由的 8 个一等视图。 */
+export type ActiveViewKind =
   | "architecture"
   | "dsm"
-  | "contracts"
   | "data_model"
-  | "events"
   | "treemap"
   | "flow"
   | "butterfly"
   | "domain_governance"
   | "alignment";
+
+/**
+ * URL 中的扁平 `v=` 值：只接受八个活动视图。
+ * 旧 `contracts` / `events` 深链由路由解析回落到统一 Flow。
+ */
+export type ViewKind = ActiveViewKind;
 export type ContextSide = "inbound" | "focus" | "outbound";
 
 export interface GraphNode {
@@ -533,6 +537,19 @@ export interface BusinessFlowNode {
   dispatch_provenance: DispatchProvenance | null;
   /** 早退/异常出口抛出的异常类型（`IOException` 等）；老快照缺省按 null 理解。 */
   exception_type?: string | null;
+  /** 可按需展开的被调函数稳定 ID；None 表示不可继续展开。 */
+  expand_target?: string | null;
+  /** 所有可达路径唯一归属的事务 `TxBegin` 节点 ID。 */
+  tx_scope?: string | null;
+  /** 语义压缩合并的原始节点位置列表。 */
+  merged_spans?: FlowMergedSpan[];
+}
+
+export interface FlowMergedSpan {
+  id: string;
+  label: string;
+  file: string;
+  line: number;
 }
 
 /** ICFG 边。 */
@@ -614,6 +631,17 @@ export interface BusinessFlowView {
   truncate_reason: string | null;
   upgrade_hint: string | null;
   source_stale_warning: string | null;
+  /** 独立核心任务 Top 50（已剔除 Contracts handler / Events 参与方）。 */
+  tasks?: EntryCandidate[];
+  task_total?: number;
+  task_truncated?: boolean;
+  /** 规范入口 ID → 风险位；覆盖全部 Contracts endpoint 与核心任务。 */
+  entry_risks?: Record<string, EntryRiskFlags>;
+}
+
+export interface EntryRiskFlags {
+  has_write_effect: boolean;
+  has_consistency_risk: boolean;
 }
 
 /** Native 预构的离线业务流快照包。 */
@@ -634,6 +662,8 @@ export interface FlowParams extends ViewFilters {
   max_nodes: number;
   include_callers: boolean;
   show_pure: boolean;
+  /** 当前按需展开的被调函数稳定 ID（非 URL 持久状态）。 */
+  expanded?: string[];
 }
 
 export interface EntryCandidate {
@@ -647,6 +677,8 @@ export interface EntryCandidate {
   signature?: string;
   reachable_groups: number;
   out_degree: number;
+  has_write_effect?: boolean;
+  has_consistency_risk?: boolean;
 }
 
 export type DomainRole = "port" | "adapter" | "state_enum" | "alias" | "entity";
@@ -1667,6 +1699,12 @@ export interface IndexStatus {
   coverage: Record<string, Coverage>;
   warnings: string[];
   stale?: { changed: number; removed: number; sample: string[] };
+  hot_reload?: {
+    enabled: boolean;
+    generation: number;
+    state: "ready" | "static" | "error";
+    error?: string | null;
+  };
 }
 
 export interface UnresolvedRef {
@@ -1863,6 +1901,8 @@ export interface ContributingView {
 export interface DataClient {
   readonly mode: "http" | "wasm";
   readonly capabilities: ClientCapabilities;
+  /** HTTP Bridge 响应头带出的最新图代次；静态离线引擎没有代次。 */
+  readonly generation?: number | undefined;
   status(): Promise<IndexStatus>;
   search(query: string, kind?: string, limit?: number): Promise<{ hits: SymbolHit[] }>;
   /** 路径端点物理目录树：null=仓库根，目录=直接子项，文件=文件内真实符号。 */

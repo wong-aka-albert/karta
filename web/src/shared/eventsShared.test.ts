@@ -109,7 +109,7 @@ describe("事件流的展示口径", () => {
   });
 
   it("筛选可用性与 toggle 保持稳定顺序", () => {
-    const base = { ...defaultRecipe(), view: "events" as const };
+    const base = defaultRecipe();
     expect(hasEventFilters(base)).toBe(false);
     expect(hasEventFilters({ ...base, eventsBrokers: ["kafka"] })).toBe(true);
     expect(hasEventFilters({ ...base, eventsTopicPrefix: "order." })).toBe(true);
